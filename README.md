@@ -2,32 +2,40 @@
 
 [日本語](README_ja.md)
 
-Castloop is a self-hosted, public podcast hosting service for your Cloudflare account. Edit Show and Episode metadata in TOML, manage your podcast with a standalone CLI, and distribute an RSS feed and MP3 audio to podcast apps.
+**Serverless podcast hosting on Cloudflare.** Castloop lets independent podcasters host a public podcast in their own Cloudflare account and publish it to podcast apps with RSS and MP3 delivery.
 
-The administrator deploys Castloop to their own Cloudflare account. Source metadata and media are kept in a private R2 bucket; separate delivery objects are served through a Worker or, with a custom domain, through Cloudflare's CDN. You can start with a `workers.dev` URL and no custom domain. Castloop is designed with Cloudflare's free allowances in mind, although usage and costs depend on your workload and account.
+You manage Shows and Episodes from a standalone command-line tool. Metadata is written in TOML; Castloop stores source files in private R2 buckets and publishes a feed, cover art, and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
 
-Castloop is under development. A Free-plan test installation has published real podcast audio and artwork to a podcast app, and other operations have been exercised with test data. Installation, least-privilege credentials and some recovery paths still need more verification; see [verification](docs/verification.md).
+## What Castloop provides
+
+- A self-hosted setup deployed to your Cloudflare account.
+- A standalone CLI for managing Show and Episode metadata and audio.
+- Automatic RSS feed generation and scheduled Episode publication.
+- Private R2 source storage, separate from public delivery.
+- No Castloop-hosted account or application server.
+
+Castloop is an early-stage project. It has been exercised in a Cloudflare Free-plan test account, including listening to a published feed in a podcast app. Some deployment, permissions, and recovery paths still need broader verification. See [verification notes](docs/verification.md) before relying on it for an existing show.
 
 ## Get started
 
-Follow the [installation guide](docs/installation.md) to build the CLI, deploy the Workers and publish your first Show and Episode. The initial setup uses `workers.dev` and does not require a custom domain.
+1. Follow the [installation guide](docs/installation.md) to build the CLI and deploy Castloop to Cloudflare. The initial setup uses `workers.dev` and does not require a custom domain.
+2. After installation, follow the [first Show and Episode guide](docs/getting-started.md) to create a Show, upload its cover, publish an Episode, and add the feed to a podcast app.
 
-Once installed, the usual workflow is:
-
-1. Run `castloop show new`, edit the generated Show TOML and push it. Upload a cover image and set `publish = true`.
-2. Run `castloop episode new <show-id>`, edit and push the Episode TOML, then upload its MP3 with `castloop episode upload-audio <show-id> <episode-id> <file.mp3>`.
-3. Set the Episode's publication date and `publish = true`, then push. Castloop updates the RSS feed; future-dated Episodes are scheduled automatically.
-
-Use `castloop pull` to retrieve current metadata without downloading audio, and `castloop check --show <show-id> --delivery` to check publication and delivery. See the [operations guide](docs/operations.md) for updates, deletion, recovery and backups.
+The Japanese versions are available: [インストール手順](docs/installation_ja.md) and [ShowとEpisodeを公開する](docs/getting-started_ja.md).
 
 ## Documentation
 
-- [Installation](docs/installation.md) — prerequisites, Cloudflare setup and the first podcast.
-- [Deployment and permissions](docs/deployment.md) — configuration details, credential scopes and optional services.
-- [Operations](docs/operations.md) — metadata, publication, troubleshooting and retention.
+- [Installation](docs/installation.md) — Cloudflare setup, deployment, and CLI configuration.
+- [Getting started](docs/getting-started.md) — create and publish your first Show and Episode.
+- [Deployment and permissions](docs/deployment.md) — configuration, credentials, and optional services.
+- [Operations](docs/operations.md) — updates, withdrawals, troubleshooting, recovery, and backups.
 - [Custom-domain migration and restore](docs/migration-and-restore.md).
-- [Verification](docs/verification.md) — tests performed and remaining limitations.
-- [MVP design](docs/designs/castloop-mvp.md) — architecture and design decisions.
+- [Verification notes](docs/verification.md) — what has been tested and known limitations.
+- [MVP design](docs/designs/castloop-mvp.md) — architecture and product decisions.
+
+## Releases
+
+Download the standalone CLI for Linux x86-64, Windows x86-64, or macOS arm64 from [GitHub Releases](https://github.com/simosako/castloop-v3/releases). The project is under active development; review the documentation and verification notes before deploying.
 
 ## License
 
@@ -46,6 +54,4 @@ bun run test:workers
 bun run typecheck
 ```
 
-The compiled CLI is `dist/castloop`. Cross-compiled release targets require testing on their native platforms before they can be claimed as supported.
-
-Pushing a tag named `v*` (for example, `v1.0.0`) runs native builds for Linux x86-64, Windows x86-64 and macOS arm64. After all three binaries pass their version smoke checks, GitHub Actions creates a release containing the binaries and `SHA256SUMS`.
+Pushing a `v*` tag builds release binaries for Linux x86-64, Windows x86-64, and macOS arm64 and publishes them with `SHA256SUMS`.

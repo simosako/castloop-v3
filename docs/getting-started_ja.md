@@ -1,0 +1,114 @@
+# 最初のShowとEpisodeを公開する
+
+[English](getting-started.md)
+
+このガイドは、[インストール手順](installation_ja.md)に従ってCastloopをデプロイし、CLIワークスペースと認証情報の設定を終えた後から始まります。Showを作成し、Episodeを公開して、Podcastアプリでフィードを開くまでを説明します。`<show-id>` や `/path/to/file` のようなプレースホルダーは、自分の値に置き換えてください。
+
+## 1. Showを作成する
+
+CastloopのワークスペースでShowを作成します。
+
+```sh
+castloop show new
+```
+
+`s-abcdefgh` のようなIDが表示され、`<show-id>/show.toml` が作成されます。ファイルをエディターで開き、生成された `schema_version` と `id` は維持して、公開情報を入力します。例：
+
+```toml
+schema_version = 1
+id = "s-abcdefgh"
+publish = false
+title = "わたしのPodcast"
+description = "インディーズ音楽について話します。"
+website = "https://example.com/podcast"
+language = "ja"
+author = "山田花子"
+artwork = "cover.jpg"
+categories = [{ name = "Music" }]
+explicit = false
+timezone = "Asia/Tokyo"
+type = "episodic"
+```
+
+`website` にはPodcastに対応する実在のHTTPSウェブサイトを指定します。`timezone` は `Asia/Tokyo` や `America/Los_Angeles` のようなIANAタイムゾーン名を指定してください。TOMLとカバー画像を準備する間は `publish = false` のままにします。Castloopのスキーマにない項目、TOMLの構文エラー、型の違う値があるとpushは中止されます。
+
+ShowのTOMLをpushします。
+
+```sh
+castloop push --show <show-id>
+```
+
+ドラフトは非公開の管理バケットに保存されます。まだカバー画像をアップロードしていないため、公開に必要な項目が不足しているという検証メッセージが表示される場合があります。この段階では想定どおりです。1辺あたり1400〜3000ピクセルで、透過なしの正方形RGB JPEGまたはPNG画像をアップロードします。
+
+```sh
+castloop show upload-cover <show-id> /path/to/cover.jpg
+```
+
+ローカル画像の拡張子は `show.toml` の `artwork` ファイル名（`.jpg` または `.png`）と一致させてください。次に `show.toml` の `publish = true` に変更し、再度pushします。
+
+```sh
+castloop push --show <show-id>
+```
+
+Showのメタデータとカバー画像の検証が通り、配信が完了するとEpisodeを公開できる状態になります。
+
+## 2. Episodeを作成し、音源を追加する
+
+ShowにEpisodeを作成します。
+
+```sh
+castloop episode new <show-id>
+```
+
+`e-abcdefgh` のようなEpisode IDが表示され、`<show-id>/<episode-id>/episode.toml` が作成されます。ファイルを編集し、生成された `schema_version`、`id`、`show_id` は維持します。タイトル、説明、公開日時を入力してください。すぐに公開する場合は、過去のTOMLローカル日時を指定します。オフセットを指定しない日時はShowのタイムゾーンで解釈されます。
+
+```toml
+schema_version = 1
+id = "e-abcdefgh"
+show_id = "s-abcdefgh"
+publish = false
+title = "第1回：はじめまして"
+description = "番組の紹介と、これから取り上げる内容について話します。"
+published_at = 2025-01-01T12:00:00
+episode_type = "full"
+```
+
+EpisodeのTOMLをpushしてから、MP3をアップロードします。
+
+```sh
+castloop push --show <show-id>
+castloop episode upload-audio <show-id> <episode-id> /path/to/episode.mp3
+```
+
+最初のpushでは音源がないというメッセージが表示され、終了コード `2` になることがあります。正しい形式のEpisode TOMLはドラフトとして保存されますが、Episodeはまだ公開されません。アップロードが成功したら `episode.toml` の `publish = true` に変更し、もう一度pushします。
+
+```sh
+castloop push --show <show-id>
+```
+
+Castloopは公開前にShow、Episode、音源を検証します。メタデータが不正または不足しているEpisodeはフィードに含まれず、音源も公開されません。未来の `published_at` を指定すると自動的に予約され、指定時刻から1〜2分ほど遅れて公開される場合があります。
+
+## 3. フィードを確認して聴く
+
+公開状態を確認し、公開フィードと音源へのアクセスを検査します。
+
+```sh
+castloop check --show <show-id> --delivery
+```
+
+インストール時に表示された配信用WorkerのURLを確認します。フィードURLは次の形式です。
+
+```text
+https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
+```
+
+プレースホルダーを、自分の環境のWorker名、`workers.dev` サブドメイン、Show IDに置き換えます。URLをブラウザーで開いてRSS XMLを確認するか、Podcastアプリの「URLで追加」「URLで登録」などの機能に貼り付けてください。フィード、カバー画像、公開済み音源は誰でもアクセスできます。
+
+検証エラーが表示されたら、対象の項目やファイルを確認し、TOMLを修正するか不足ファイルを追加して `castloop push --show <show-id>` を再実行します。配信が保留または失敗している場合は `castloop check --show <show-id>` を確認し、[運用ガイド（英語）](operations.md)の復旧手順に従ってください。
+
+## 次に読むもの
+
+- `castloop episode new <show-id>` で次のEpisodeを追加できます。
+- 別のコンピューターでメタデータを編集する前に `castloop pull --show <show-id>` を実行してください。
+- 編集、音源差し替え、Episodeの公開停止、復旧、バックアップについては[運用ガイド（英語）](operations.md)を参照してください。
+- 独自ドメインを使う場合は[独自ドメインへの移行ガイド（英語）](migration-and-restore.md)を参照してください。

@@ -2,7 +2,7 @@
 
 [English](installation.md)
 
-この手順書では、自分のCloudflareアカウントにCastloopをデプロイし、`workers.dev` のURLを使ってShowとEpisodeを公開します。独自ドメインは任意です。
+この手順書では、自分のCloudflareアカウントにCastloopをデプロイし、`workers.dev` URLを使うCLIワークスペースを設定します。独自ドメインは任意です。設定後、[スタートガイド](getting-started_ja.md)に沿ってShowとEpisodeを公開してください。
 
 Castloopは開発中です。この手順書のデプロイと公開の流れは、分離したCloudflareアカウント環境で検証しています。ただし認証情報と認証方法には[検証記録（英語）](verification.md)に記載した違いがあります。既存のPodcastで利用する前に、テスト環境で試してください。
 
@@ -216,66 +216,6 @@ castloop auth set r2_secret_access_key
 
 代わりに `castloop auth set admin_token` を使って同じトークンを対話形式で保存することもできます。`auth set` で入力した認証情報はワークスペースとは別の `$XDG_CONFIG_HOME/castloop/credentials.toml` に保存されます。`XDG_CONFIG_HOME` が未設定の場合は `~/.config/castloop/credentials.toml` です。環境変数を使う方法は[運用ガイド（英語）](operations.md#workspace-and-credentials)を参照してください。
 
-## 6. ShowとEpisodeの公開
+## 6. 最初のShowとEpisodeを公開する
 
-以下のコマンドでは、`<show-id>`、`<episode-id>`、ファイルパスの例を自分の値に置き換えてください。Showを作成します。
-
-```sh
-castloop show new
-```
-
-コマンドは `s-xxxxxxxx` のようなShow IDを表示し、`<show-id>/show.toml` を作成します。ファイルを編集し、タイトル、説明、HTTPSのWebサイト、言語、作者、カバー画像のファイル名、カテゴリ、explicitフラグ、タイムゾーンを入力します。ここでは `publish = false` のままにします。`artwork` のファイル名は、カバー画像に合わせて `.jpg` または `.png` で終わるようにしてください。
-
-たとえば、生成された `id` を維持し、次のフィールドに自分の値を入力します。
-
-```toml
-title = "My podcast"
-description = "A podcast about technology."
-website = "https://example.com"
-language = "en"
-author = "Podcast host"
-artwork = "cover.jpg"
-categories = [{ name = "Technology" }]
-explicit = false
-timezone = "UTC"
-type = "episodic"
-```
-
-```sh
-castloop push --show <show-id>
-castloop show upload-cover <show-id> /path/to/cover.jpg
-```
-
-最初のpushではカバー画像がないことが報告される場合がありますが、構文とスキーマが正しいドラフトは保存されます。Showが非公開の間は、カバー画像のアップロードで配信待ちが報告される場合があります。`show.toml` の `publish = true` を設定して再度pushします。
-
-```sh
-castloop push --show <show-id>
-```
-
-Episodeを作成し、`<show-id>/<episode-id>/episode.toml` を編集します。
-
-```sh
-castloop episode new <show-id>
-```
-
-タイトル、説明、公開日時を入力します。最初のテストでは、`published_at = 2025-01-01T12:00:00` のようにShowのタイムゾーンにおける過去のローカルTOML日時を指定し、最初は `publish = false` のままにします。メタデータをpushし、MP3をアップロードします。
-
-```sh
-castloop push --show <show-id>
-castloop episode upload-audio <show-id> <episode-id> /path/to/episode.mp3
-```
-
-最初のEpisodeのpushではドラフトが保存されますが、音源がないという検証エラーが報告され、終了コード2が返ります。音源が受理されたら、EpisodeのTOMLに `publish = true` を設定して再度pushします。ドラフトが未完成の間、CLIは配信待ちや配信ブロックを報告する場合があります。再実行する前に、受理結果と検証メッセージを確認してください。未来の公開日時を指定するとEpisodeが予約されます。フィードは自動的に更新されます。
-
-```sh
-castloop push --show <show-id>
-castloop check --show <show-id> --delivery
-```
-
-次のURLのプレースホルダーを配信Worker名、workers.devサブドメイン、Show IDに置き換え、Podcastアプリに追加します。
-
-```text
-https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
-```
-
-フィード、カバー画像、公開済み音源は誰でもアクセスできます。コマンドで検証エラーが報告された場合は、TOMLを修正して再度pushしてください。配信が失敗または待機中の場合は、`castloop check --show <show-id>` で確認し、原因を修正してから `castloop recover <show-id>` を実行します。詳しくは[運用ガイド（英語）](operations.md)を参照してください。`castloop export` はメタデータとオブジェクト参照を保存しますが、音源などのファイル本体は保存しません。非公開の元ファイルは別途保持してください。
+インストールとCLI設定が完了しました。[スタートガイド](getting-started_ja.md)に進み、Showを作成してカバー画像をアップロードし、Episodeを公開して、Podcastアプリにフィードを登録してください。更新、トラブルシューティング、復旧、バックアップについては[運用ガイド（英語）](operations.md)を参照してください。

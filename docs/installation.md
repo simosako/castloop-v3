@@ -2,7 +2,7 @@
 
 [日本語](installation_ja.md)
 
-This guide deploys Castloop to your Cloudflare account using a `workers.dev` URL, then publishes a Show and Episode. A custom domain is optional.
+This guide deploys Castloop to your Cloudflare account using a `workers.dev` URL and configures the CLI workspace. A custom domain is optional. After setup, follow the [getting-started guide](getting-started.md) to publish a Show and Episode.
 
 Castloop is under development. The guide's deployment and publishing flow has been exercised in an isolated Cloudflare account, with the credential and authentication differences noted in [verification](verification.md). Try a test installation before relying on it for an existing podcast.
 
@@ -216,66 +216,6 @@ castloop auth set r2_secret_access_key
 
 Alternatively, use `castloop auth set admin_token` to store the same token interactively. Credentials entered with `auth set` are stored separately from the workspace under `$XDG_CONFIG_HOME/castloop/credentials.toml`, or `~/.config/castloop/credentials.toml` by default. See [operations](operations.md#workspace-and-credentials) for environment-variable alternatives.
 
-## 6. Publish a Show and Episode
+## 6. Publish your first Show and Episode
 
-In the commands below, replace `<show-id>`, `<episode-id>` and the example file paths with your own values. Create a Show:
-
-```sh
-castloop show new
-```
-
-The command prints a Show ID such as `s-xxxxxxxx` and creates `<show-id>/show.toml`. Edit the file and fill in the title, description, HTTPS website, language, author, artwork filename, category, explicit flag and timezone. Keep `publish = false` for now. The `artwork` filename should end in `.jpg` or `.png` to match your cover.
-
-For example, fill the generated fields with your own values; keep the generated `id`:
-
-```toml
-title = "My podcast"
-description = "A podcast about technology."
-website = "https://example.com"
-language = "en"
-author = "Podcast host"
-artwork = "cover.jpg"
-categories = [{ name = "Technology" }]
-explicit = false
-timezone = "UTC"
-type = "episodic"
-```
-
-```sh
-castloop push --show <show-id>
-castloop show upload-cover <show-id> /path/to/cover.jpg
-```
-
-The first push may report that the cover is missing; the structurally valid draft is still saved. Cover upload may report delivery pending while the Show is unpublished. Set `publish = true` in `show.toml` and push again:
-
-```sh
-castloop push --show <show-id>
-```
-
-Create an Episode and edit `<show-id>/<episode-id>/episode.toml`:
-
-```sh
-castloop episode new <show-id>
-```
-
-Fill in its title, description and publication date. For the first test, use a past local TOML datetime in the Show timezone, for example `published_at = 2025-01-01T12:00:00`, and leave `publish = false` initially. Push the metadata, then upload the MP3:
-
-```sh
-castloop push --show <show-id>
-castloop episode upload-audio <show-id> <episode-id> /path/to/episode.mp3
-```
-
-The initial Episode push saves the draft but reports a missing audio validation issue and exits with code 2. Once audio is accepted, set `publish = true` in the Episode TOML and push again. The CLI can report pending or blocked delivery while a draft is incomplete; check the reported acceptance and validation messages before retrying. A future publication date schedules the Episode. The feed is updated automatically.
-
-```sh
-castloop push --show <show-id>
-castloop check --show <show-id> --delivery
-```
-
-Replace the placeholders with your delivery Worker name, workers.dev subdomain and Show ID, then add this URL to a podcast app:
-
-```text
-https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
-```
-
-The feed, artwork and published audio are public. If a command reports a validation error, correct the TOML and push again. For failed or pending delivery, inspect `castloop check --show <show-id>` and use `castloop recover <show-id>` after correcting the cause. See [operations](operations.md) for details. `castloop export` preserves metadata and object references, not the media bodies; preserve private source objects separately.
+Installation and CLI configuration are complete. Continue with the [getting-started guide](getting-started.md) to create a Show, upload its cover, publish an Episode, and add the feed to a podcast app. For updates, troubleshooting, recovery and backups, see the [operations guide](operations.md).
