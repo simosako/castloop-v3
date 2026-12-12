@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
+import { finishDirect, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
-import { episodeSchema, newGuid, parseToml, showIdPattern, showSchema, type Operation } from "@castloop/domain";
+import { guardedOperationSchema, resolvePublicationTime, episodeSchema, newGuid, parseToml, showIdPattern, showSchema, type Operation } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
-import { collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type OperationResponse } from "./api";
+import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type OperationResponse } from "./api";
 import { applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { createR2Client, listCandidateShows, putR2Metadata, readR2Metadata } from "./r2";
 import { CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, reportAcceptedLocalFailure, uploadAudio, uploadCover } from "./operations";
@@ -49,9 +50,10 @@ shows.command("list").description("List shows discovered in the management bucke
     console.log(JSON.stringify({ version: 1, shows: [], issues: [], incomplete: true, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: 1 }));
   }
 });
-shows.command("new").description("Create a local show draft").action(async () => {
+shows.command("new").description("Create a local show draft").option("--json").action(async (options: {json?: boolean}) => {
   const id = await newShow(process.cwd());
-  console.log(`Created ${id}/show.toml`);
+  if (options.json) console.log(JSON.stringify({ version: 1, command: "show.new", data: {show_id: id}, issues: [], next_action: null, exit_code: 0 }));
+  else console.log(`Created ${id}/show.toml`);
 });
 shows.command("delete <show>").description("Delete a show and request withdrawal").option("--yes", "confirm deletion").option("--json", "output a machine-readable result").action(async (show: string, options: { yes?: boolean; json?: boolean }) => {
   await deleteEntity(process.cwd(), show, undefined, options.yes, options.json);
@@ -60,9 +62,11 @@ shows.command("upload-cover <show> <path>").description("Inspect and upload show
   await uploadCover(process.cwd(), show, path, options.json);
 });
 const episodes = program.command("episode").description("Manage episodes");
-episodes.command("new <show>").description("Create a local episode draft").action(async (show: string) => {
+registerManagement(shows, episodes);
+episodes.command("new <show>").description("Create a local episode draft").option("--json").action(async (show: string, options: {json?: boolean}) => {
   const id = await newEpisode(process.cwd(), show);
-  console.log(`Created ${show}/${id}/episode.toml`);
+  if (options.json) console.log(JSON.stringify({ version: 1, command: "episode.new", data: {show_id: show, episode_id: id}, issues: [], next_action: null, exit_code: 0 }));
+  else console.log(`Created ${show}/${id}/episode.toml`);
 });
 episodes.command("upload-audio <show> <episode> <path>").description("Inspect and upload episode audio").option("--json", "output a machine-readable result").action(async (show: string, episode: string, path: string, options: { json?: boolean }) => {
   await uploadAudio(process.cwd(), show, episode, path, options.json);
@@ -162,7 +166,7 @@ delivery.command("migrate <show>").requiredOption("--to <origin>", "configured H
   .action(async (show: string, options: { to: string; yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, options.to, options.yes, options.json));
 delivery.command("rollback <show>").option("--yes", "confirm rollback without a prompt").option("--json", "output a machine-readable result")
   .action(async (show: string, options: { yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, undefined, options.yes, options.json));
-program.command("push").description("Upload changed TOML metadata").option("--show <show>", "show ID").option("--yes", "confirm a show stop").option("--json", "output a machine-readable result").action(async (options: { show?: string; yes?: boolean; json?: boolean }) => {
+program.command("push").description("Upload changed TOML metadata").option("--show <show>", "show ID").option("--yes", "confirm a show stop").option("--force", "withdraw published Episodes moved into the future").option("--json", "output a machine-readable result").action(async (options: { show?: string; force?: boolean; yes?: boolean; json?: boolean }) => {
   const reports: Record<string, unknown>[] = [], normalizations: { path: string; timezone: string; backup: string | null }[] = [], idChanges: { show_id: string; old_episode_id: string; new_episode_id: string; backup: string }[] = [];
   const showIdChanges: { old_show_id: string; new_show_id: string; backups: string[] }[] = [];
   const log = (message: string) => { if (!options.json) console.log(message); };
@@ -210,16 +214,28 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
       const episodes = [];
       for (const file of plan.episodes) {
         const baseline = plan.baseline?.files[`${file.episodeId}/episode.toml`];
+        let priorEpisode: ReturnType<typeof episodeSchema.parse> | undefined;
         let previousTimezone: string | undefined;
         if (baseline) {
           const old = await readR2Metadata(client, config.management_bucket, baseline.ref);
-          previousTimezone = episodeSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(old.bytes))).timezone;
+          priorEpisode = episodeSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(old.bytes)));
+          previousTimezone = priorEpisode.timezone;
         }
         const preview = prepareTimezoneNormalization(file.bytes, baseline ? undefined : show.timezone, previousTimezone);
-        episodes.push({ file, baseline, preview });
+        const next = episodeSchema.parse(parseToml(new TextDecoder().decode(preview.normalized)));
+        let at: number | null = null;
+        if (priorEpisode && next.publish && next.published_at && (next.timezone ?? show.timezone) &&
+          (!priorEpisode.publish || String(next.published_at) !== String(priorEpisode.published_at) || next.timezone !== priorEpisode.timezone)) {
+          try {
+            const time = resolvePublicationTime(next.published_at, next.timezone ?? show.timezone!);
+            if (time > Date.now()) at = time;
+          } catch { /* Preserve invalid drafts for the Worker's readiness report. */ }
+        }
+        episodes.push({ file, baseline, preview, at });
       }
       preparedPlans.push({ plan, confirmed, episodes });
     }
+    if (preparedPlans.length) await requireGuards(config.management_url, secrets.admin_token, preparedPlans[0]!.plan.showId);
     // Normalization can rewrite comments/formatting; preserve every original before upload.
     for (const prepared of preparedPlans) for (const episode of prepared.episodes) {
       if (!episode.preview.insertedTimezone) continue;
@@ -235,15 +251,17 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
       let result: OperationResponse | undefined, receiptSaved = false;
       try {
         const showRef = plan.show ? await putR2Metadata(client, config.management_bucket, `${plan.showId}/_versions/${operationId}/show.toml`, plan.show.bytes) : null;
-        const episodeEdits: Extract<Operation, { action: "metadata.batch" }>["payload"]["episodes"] = [];
+        const episodeEdits = [];
         for (const episode of episodes) {
           const episodeId = episode.file.episodeId!;
           const ref = await putR2Metadata(client, config.management_bucket, `${plan.showId}/${episodeId}/_versions/${operationId}/episode.toml`, episode.preview.normalized);
           const metadata = { ...ref, sha256: ref.sha256! };
-          episodeEdits.push(episode.baseline ? { mode: "update", episode_id: episodeId, metadata } : { mode: "create", episode_id: episodeId, metadata, guid: newGuid() });
+          episodeEdits.push(episode.baseline ? { mode: "update", episode_id: episodeId, metadata,
+            original_sha256: episode.baseline.sha256, intent: episode.at === null ? "edit" : "schedule",
+            proposed_at_ms: episode.at, ...(episode.at !== null && options.force ? { confirm_withdrawal: true } : {}) } : { mode: "create", episode_id: episodeId, metadata, guid: newGuid() });
         }
-        const operation: Operation = { protocol_version: 1, operation_id: operationId, expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
-          payload: { ...(showRef ? { show: { mode: plan.baseline ? "update" as const : "create" as const, metadata: { ...showRef, sha256: showRef.sha256! } } } : {}), episodes: episodeEdits, ...(confirmed ? { confirm_show_stop: true as const } : {}) } };
+        const operation = guardedOperationSchema.parse({ protocol_version: 1, operation_id: operationId, expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
+          payload: { ...(showRef ? { show: { ...(plan.baseline ? {mode: "update", original_sha256: plan.baseline.files["show.toml"]!.sha256} : {mode: "create"}), metadata: { ...showRef, sha256: showRef.sha256! } } } : {}), episodes: episodeEdits, ...(confirmed ? { confirm_show_stop: true as const } : {}) } });
         await savePendingOperation(root, plan.showId, operation);
         receiptSaved = true;
         try { result = await submitOperation(config.management_url, secrets.admin_token, plan.showId, operation); }
@@ -305,7 +323,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           acceptance: result?.acceptance ?? (rejection ? "rejected" : error instanceof UncertainOperationError ? "unknown" : "not_submitted"),
           receipt_retained: receiptSaved, error: { message, ...(rejection ? { code: rejection.code, status: rejection.status, ...(rejection.path ? { path: rejection.path } : {}) } : {}) } });
         report(`${plan.showId}: ${message}`);
-        const code = error instanceof RejectedOperationError ? error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
+        const code = error instanceof RejectedOperationError ? error.code === "confirmation_required" ? 4 : error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
         process.exitCode = Math.max(Number(process.exitCode ?? 0), code);
       }
     }
@@ -345,13 +363,15 @@ operations.command("retry <operation-id>").description("Replay a saved operation
     const config = await readConfig(root);
     const secrets = await readSecrets(credentialsDirectory());
     if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
-    result = await submitOperation(config.management_url, secrets.admin_token, receipt.show_id, receipt.operation);
-    const baselineUpdated = await recordAcceptedOperation(root, receipt.show_id, receipt.operation, result.accepted_revision);
+    result = await submitOperation(config.management_url, secrets.admin_token, receipt.show_id, receipt.operation, undefined, true);
+    const local_refresh = receipt.local_hash === undefined ? undefined :
+      await finishDirect(root, config.management_url, secrets.admin_token, receipt, result.accepted_revision);
+    const baselineUpdated = local_refresh === undefined ? await recordAcceptedOperation(root, receipt.show_id, receipt.operation, result.accepted_revision) : local_refresh === "updated";
     await removePendingOperation(root, operationId);
     receiptSaved = false;
     if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
     else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked" && receipt.operation.action !== "restore")) process.exitCode = 1;
-    if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, result, baseline_updated: baselineUpdated, exit_code: process.exitCode ?? 0 }));
+    if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, result, local_refresh, baseline_updated: baselineUpdated, exit_code: process.exitCode ?? 0 }));
     else {
       console.log(`Operation ${operationId} accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
       if (result.delivery === "pending") console.log(`Delivery is incomplete; run castloop check --show ${showId}, then castloop recover ${showId} if still pending.`);
@@ -365,7 +385,7 @@ operations.command("retry <operation-id>").description("Replay a saved operation
     }
     if (!options.json) { reportAcceptedLocalFailure(result, receiptSaved); throw error; }
     const rejection = error instanceof RejectedReceiptCleanupError ? error.rejection : error instanceof RejectedOperationError ? error : undefined;
-    const code = error instanceof UsageError ? 2 : error instanceof RejectedOperationError ? error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
+    const code = error instanceof UsageError ? 2 : error instanceof RejectedOperationError ? error.code === "confirmation_required" ? 4 : error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
     console.log(JSON.stringify({ version: 1, show_id: showId ?? null, operation_id: operationId, ...(result ? { result } : {}),
       acceptance: result?.acceptance ?? (rejection ? "rejected" : error instanceof UncertainOperationError ? "unknown" : "not_submitted"),
       receipt_retained: receiptSaved, error: { message: error instanceof Error ? error.message : String(error), ...(rejection ? { code: rejection.code, status: rejection.status, ...(rejection.path ? { path: rejection.path } : {}) } : {}) }, exit_code: code }));
@@ -394,6 +414,9 @@ operations.command("abandon <operation-id>").description("Stop retrying an uncer
 
 try { await program.parseAsync(); }
 catch (error) {
-  if (error instanceof CommanderError) process.exitCode = error.code === "castloop.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
+  if (process.argv.includes("--json") && !(error instanceof CommanderError && (error.exitCode === 0 || error.code === "castloop.recoveryRequired"))) {
+    printFailure(process.argv.slice(2, 4).join("."), error instanceof CommanderError ? new UsageError(error.message) : error, true);
+  }
+  else if (error instanceof CommanderError) process.exitCode = error.code === "castloop.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
   else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
 }

@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { episodeIdPattern, newId, operationFingerprint, operationSchema, showIdPattern, showSchema, parseToml, type Operation } from "@castloop/domain";
+import { episodeIdPattern, newId, operationFingerprint, compatibleOperationSchema, showIdPattern, showSchema, parseToml, type Operation } from "@castloop/domain";
 import { episodeTemplate, showTemplate } from "./templates";
 import type { RejectedOperationError } from "./api";
 import { UsageError } from "./errors";
@@ -117,15 +117,15 @@ export async function installPulledFile(path: string, contents: Uint8Array, back
   }
 }
 
-export interface PendingOperation { version: 1; show_id: string; operation: Operation; fingerprint: string }
+export interface PendingOperation { version: 1; show_id: string; operation: Operation; fingerprint: string; local_hash?: string | null }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Persist the exact finalized operation before sending it to the management API. */
-export async function savePendingOperation(root: string, showId: string, raw: Operation): Promise<PendingOperation> {
+export async function savePendingOperation(root: string, showId: string, raw: Operation, local_hash?: string | null): Promise<PendingOperation> {
   if (!showIdPattern.test(showId)) throw new Error("Invalid show ID");
   await assertWorkspace(root);
-  const operation = operationSchema.parse(raw);
-  const receipt: PendingOperation = { version: 1, show_id: showId, operation, fingerprint: await operationFingerprint(showId, operation) };
+  const operation = compatibleOperationSchema.parse(raw);
+  const receipt: PendingOperation = { ...(local_hash !== undefined ? { local_hash } : {}), version: 1, show_id: showId, operation, fingerprint: await operationFingerprint(showId, operation) };
   const directory = join(root, ".castloop", "pending");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, `${operation.operation_id}.json`);
@@ -150,9 +150,11 @@ export async function readPendingOperation(root: string, operationId: string): P
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pending operation");
   const record = value as Record<string, unknown>;
   if (record.version !== 1 || typeof record.show_id !== "string" || !showIdPattern.test(record.show_id) || typeof record.fingerprint !== "string") throw new Error("Invalid pending operation");
-  const operation = operationSchema.parse(record.operation);
+  const operation = compatibleOperationSchema.parse(record.operation);
   if (operation.operation_id !== operationId || await operationFingerprint(record.show_id, operation) !== record.fingerprint) throw new Error("Pending operation identity or fingerprint mismatch");
-  return { version: 1, show_id: record.show_id, operation, fingerprint: record.fingerprint };
+  const local = record.local_hash;
+  if (local !== undefined && local !== null && (typeof local !== "string" || !/^[0-9a-f]{64}$/.test(local))) throw new Error("Invalid local observation");
+  return { version: 1, show_id: record.show_id, operation, fingerprint: record.fingerprint, ...(local !== undefined ? { local_hash: local } : {}) };
 }
 
 /** A new push must not disguise an earlier, possibly accepted, uncertain request. */

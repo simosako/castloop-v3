@@ -1,4 +1,4 @@
-import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, operationSchema, recoverRequestSchema, showExportSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type Operation, type RecoverRequest } from "@castloop/domain";
+import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, compatibleOperationSchema, hasMetadataGuards, capabilitiesSchema, recoverRequestSchema, showExportSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type Operation, type RecoverRequest } from "@castloop/domain";
 
 export interface SnapshotEpisode { episode_id: string; metadata: ObjectRef; guid: string; deleted: boolean }
 export interface SnapshotPage { protocol_version: 1; show_id: string; revision: number; show: { metadata: ObjectRef; deleted: boolean }; episodes: SnapshotEpisode[]; next_cursor: string | null }
@@ -285,8 +285,8 @@ export async function submitRecovery(origin: string, token: string, showId: stri
 }
 
 /** Do not treat a connection failure or an invalid response as a rejected mutation. */
-export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: (url: URL, options: RequestInit) => Promise<Response> = (url, options) => fetch(url, options)): Promise<OperationResponse> {
-  const operation = operationSchema.parse(input);
+export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: (url: URL, options: RequestInit) => Promise<Response> = (url, options) => fetch(url, options), retry = false): Promise<OperationResponse> {
+  const operation = compatibleOperationSchema.parse(input);
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
@@ -298,7 +298,7 @@ export async function submitOperation(origin: string, token: string, showId: str
   let payload: unknown;
   try {
     const route = operation.action === "restore" || operation.action === "restore-resume" ? operation.action : "operations";
-    response = await transport(new URL(`/v1/shows/${showId}/${route}`, base), { method: "POST", redirect: "error", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
+    response = await transport(new URL(`/v1/shows/${showId}/${route}${retry && route === "operations" ? "?retry=1" : ""}`, base), { method: "POST", redirect: "error", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body });
     const reader = response.body?.getReader();
     if (!reader) throw new Error("Missing response body");
     const chunks: Uint8Array[] = [];
@@ -323,12 +323,36 @@ export async function submitOperation(origin: string, token: string, showId: str
     const issue = result.issues[0] as { code?: unknown; message?: unknown; path?: unknown };
     if (typeof issue?.code === "string" && typeof issue.message === "string") throw new RejectedOperationError(issue.message, response.status, issue.code, typeof issue.path === "string" ? issue.path : "", result.operation_id === operation.operation_id);
   }
+  if (response.status === 409 && result.acceptance === "uncertain") throw new UncertainOperationError("Receipt displaced. Inspect the remote state and pull before editing.");
   const deliveries = ["applied", "scheduled", "pending", "blocked", "failed"];
   if (!response.ok || result.protocol_version !== 1 || result.operation_id !== operation.operation_id ||
     (result.acceptance !== "accepted" && result.acceptance !== "already_accepted") || !Number.isSafeInteger(result.accepted_revision) ||
-    result.accepted_revision !== operation.expected_revision + 1 || !Array.isArray(result.validation_issues) || typeof result.delivery !== "string" || !deliveries.includes(result.delivery) ||
+    (hasMetadataGuards(operation) ? Number(result.accepted_revision) <= operation.expected_revision : result.accepted_revision !== operation.expected_revision + 1) || !Array.isArray(result.validation_issues) || typeof result.delivery !== "string" || !deliveries.includes(result.delivery) ||
     !result.validation_issues.every((item: unknown) => item && typeof item === "object" && typeof (item as Record<string, unknown>).code === "string" && typeof (item as Record<string, unknown>).path === "string" && typeof (item as Record<string, unknown>).message === "string" && ["error", "warning"].includes(String((item as Record<string, unknown>).severity)))) {
     throw new UncertainOperationError("Operation outcome is uncertain; retry the saved operation");
   }
   return result as unknown as OperationResponse;
+}
+
+export async function managementRequest(origin: string, token: string, show: string, resource: string, body?: unknown) {
+  const url = inventoryUrl(origin, token, show);
+  const [path, query] = resource.split("?");
+  url.pathname = path === "capabilities" ? "/v1/capabilities" : `/v1/shows/${show}/${path}`;
+  url.search = query ?? "";
+  const response = await fetch(url, { method: body === undefined ? "GET" : "POST", redirect: "error",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const result = await boundedJson(response, 2 * 1024 * 1024);
+  if (!response.ok) {
+    const issue = (result as { issues?: { code: string; message: string }[] })?.issues?.[0];
+    throw new RejectedOperationError(issue?.message ?? "Management request failed", response.status, issue?.code ?? "request_failed");
+  }
+  return result;
+}
+
+export async function requireGuards(origin: string, token: string, show: string) {
+  try { capabilitiesSchema.parse(await managementRequest(origin, token, show, "capabilities")); }
+  catch (e) {
+    if (e instanceof RejectedOperationError && e.status !== 404) throw e;
+    throw new Error("unsupported_worker: check the connection and upgrade the management Worker before writing");
+  }
 }

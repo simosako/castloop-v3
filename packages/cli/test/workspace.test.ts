@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, savePendingOperation } from "../src/workspace";
-import { applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
+import { refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
 import type { Operation } from "@castloop/domain";
 
 const dirs: string[] = [];
@@ -330,4 +330,28 @@ test("push preflight groups changed show and episode metadata in one show plan",
   const plan = (await planMetadataPush(root, showId))[0]!;
   expect(plan.show).not.toBeNull();
   expect(plan.episodes.map(file => file.episodeId)).toEqual([episodeId]);
+});
+
+test("guarded refresh and retry retain local edits and tolerate unrelated revision gaps", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  await initWorkspace(root);
+  const showId = await newShow(root), path = join(root, showId, "show.toml");
+  const original = createHash("sha256").update(await readFile(path)).digest("hex");
+  const sha256 = createHash("sha256").update("new").digest("hex");
+  const metadata = { key: "key", etag: '"etag"', size: 3, sha256 };
+  const op = { protocol_version: 1 as const, operation_id: crypto.randomUUID(), expected_revision: 7,
+    action: "metadata.batch" as const, payload: { show: { mode: "update" as const, metadata, original_sha256: original }, episodes: [] } };
+  await savePendingOperation(root, showId, op, original);
+  expect((await readPendingOperation(root, op.operation_id)).local_hash).toBe(original);
+  await writeFile(path, "local edit");
+  expect(await refreshTarget(path, original, "new", sha256)).toBe(false);
+  expect(await readFile(path, "utf8")).toBe("local edit");
+  await rm(path);
+  expect(await refreshTarget(path, original, "new", sha256)).toBe(false);
+  await writeFile(path, "new");
+  expect(await refreshTarget(path, original, "new", sha256)).toBe(true);
+  expect(await recordAcceptedOperation(root, showId, op, 9)).toBe(true);
+  const state = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+  expect(state.shows[showId].files["show.toml"].sha256).toBe(sha256);
+  expect(state.shows[showId].revision).not.toBe(9);
 });

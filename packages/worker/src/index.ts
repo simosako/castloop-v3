@@ -1,7 +1,7 @@
 import { managementRead } from "./management";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { configuredHttpsOrigin } from "@castloop/domain";
-import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
+import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, guardedOperationSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
 import { supportedRecords, commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
 import { MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
 import { applyCandidate, hasCurrentWithdrawal, stoppedWithdrawalIdentity, withdrawDeletedShow } from "./publication";
@@ -470,6 +470,9 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!(await isAuthorized(request, env.ADMIN_TOKEN))) return issue(401, "unauthorized", "Authentication required");
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/v1/capabilities") {
+      return Response.json({ protocol_version: 1, guarded_metadata: 1 }, { headers: { "Cache-Control": "no-store" } });
+    }
     const scoped = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/(.+)$/.exec(url.pathname);
     if (scoped) {
       const [, showId, resource] = scoped;
@@ -632,6 +635,8 @@ export default {
       catch (error) { return rejected(error instanceof BodyTooLarge ? 413 : 400, error instanceof BodyTooLarge ? "size_limit" : "malformed_input", "Invalid or oversized request body", null); }
       const parsed = compatibleOperationSchema.safeParse(body);
       if (!parsed.success) return rejected(400, "malformed_input", "Invalid operation", null);
+      if (parsed.data.action === "metadata.batch" && !guardedOperationSchema.safeParse(body).success)
+        return rejected(400, "missing_guard", "Use an updated CLI with original metadata hashes", parsed.data.operation_id);
       try {
         const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data, url.search === "?retry=1");
         if (!result.ok && result.code === "outcome_uncertain") return Response.json({ protocol_version: 1, operation_id: parsed.data.operation_id, acceptance: "uncertain", issues: [{ code: result.code, message: result.message, path: "", severity: "error" }] }, { status: 409, headers: { "Cache-Control": "no-store" } });

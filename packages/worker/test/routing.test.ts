@@ -79,7 +79,7 @@ test("show metadata acceptance stores drafts, requires stop confirmation and rec
   await env.DELIVERY_BUCKET.put(`${showId}/e-01234567/audio.mp3`, "previous audio");
   const secondId = "22345678-1234-4234-8234-123456789abc";
   const secondRef = await prepare(secondId, false);
-  const stop = { protocol_version: 1, operation_id: secondId, expected_revision: 1, action: "metadata.batch", payload: { show: { mode: "update", metadata: secondRef }, episodes: [] } };
+  const stop = { protocol_version: 1, operation_id: secondId, expected_revision: 1, action: "metadata.batch", payload: { show: { mode: "update", original_sha256: firstRef.sha256, metadata: secondRef }, episodes: [] } };
   const declined = await SELF.fetch(path, { method: "POST", headers, body: JSON.stringify(stop) });
   expect(declined.status).toBe(400);
   expect(await declined.json()).toMatchObject({ acceptance: "rejected" });
@@ -187,8 +187,9 @@ test("stopped-show withdrawal stays recoverable after an unrelated invalid metad
     const object = await env.MANAGEMENT_BUCKET.put(key, bytes);
     return { key, etag: object!.httpEtag, size: bytes.length, sha256 };
   };
-  const send = (operationId: string, revision: number, metadata: object, mode: "create" | "update", confirmed = false) => SELF.fetch(`${endpoint}/operations`, { method: "POST", headers,
-    body: JSON.stringify({ protocol_version: 1, operation_id: operationId, expected_revision: revision, action: "metadata.batch", payload: { show: { mode, metadata }, episodes: [], ...(confirmed ? { confirm_show_stop: true } : {}) } }) });
+  let previousHash: string;
+  const send = (operationId: string, revision: number, metadata: {sha256: string}, mode: "create" | "update", confirmed = false) => SELF.fetch(`${endpoint}/operations`, { method: "POST", headers,
+    body: JSON.stringify({ protocol_version: 1, operation_id: operationId, expected_revision: revision, action: "metadata.batch", payload: { show: { mode, ...(mode === "update" ? { original_sha256: previousHash } : {}), metadata }, episodes: [], ...(confirmed ? { confirm_show_stop: true } : {}) } }) }).then(response => { previousHash = metadata.sha256; return response; });
   const id1 = "12345678-1234-4234-8234-123456789abc";
   expect((await send(id1, 0, await prepare(id1, true, "initial"), "create")).status).toBe(200);
   await env.DELIVERY_BUCKET.put(`${showId}/feed.xml`, "old feed");
@@ -357,7 +358,7 @@ test("accepted show and audio changes invoke the publication executor through th
     await send(12, id("d"), "episode.delete", { episode_id: cancelled, confirmed: true });
     await runInDurableObject(stub, async (_instance: ShowDO, state) => { expect(await state.storage.getAlarm()).toBeNull(); });
     const invalidShow = await put(`${showId}/_versions/${id("e")}/show.toml`, `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = ""\n`);
-    expect(await send(13, id("e"), "metadata.batch", { show: { mode: "update", metadata: invalidShow }, episodes: [] })).toMatchObject({ delivery: "blocked" });
+    expect(await send(13, id("e"), "metadata.batch", { show: { mode: "update", original_sha256: show.sha256, metadata: invalidShow }, episodes: [] })).toMatchObject({ delivery: "blocked" });
     await env.DELIVERY_BUCKET.put(`${showId}/${episodeId}/audio.mp3`, "public audio");
     expect(await send(14, id("f"), "episode.delete", { episode_id: episodeId, confirmed: true })).toMatchObject({ delivery: "failed" });
     expect(await env.DELIVERY_BUCKET.head(`${showId}/${episodeId}/audio.mp3`)).toBeNull();
@@ -386,7 +387,7 @@ test("accepted show and audio changes invoke the publication executor through th
     expect(await exported.json()).toMatchObject({ show_id: showId, source_revision: 16 });
     const repairId = crypto.randomUUID();
     const repaired = await put(`${showId}/_versions/${repairId}/show.toml`, `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Show"\ndescription = "Description"\nwebsite = "https://example.com"\nlanguage = "en"\ntimezone = "UTC"\nartwork = "cover.png"\ncategories = [{name="Technology"}]\nexplicit = false\n`);
-    await send(16, repairId, "metadata.batch", { show: { mode: "update", metadata: repaired }, episodes: [] });
+    await send(16, repairId, "metadata.batch", { show: { mode: "update", original_sha256: invalidShow.sha256, metadata: repaired }, episodes: [] });
     const reservedId = "e-56789abc", reservedGuid = "urn:uuid:ffffffff-ffff-4fff-8fff-ffffffffffff", reservedAt = secondAt + 2 * 60 * 60 * 1000;
     const reserveOp = crypto.randomUUID();
     const reservedMetadata = await put(`${showId}/${reservedId}/_versions/${reserveOp}/episode.toml`, laterText(reservedId, reservedAt));

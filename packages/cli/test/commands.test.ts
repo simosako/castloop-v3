@@ -115,6 +115,7 @@ test("standalone push retains and replays the exact intent after an uncertain re
   let sha = "";
   const requests: unknown[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
@@ -219,6 +220,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
   let blockRemoval = true;
   let targetId = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/snapshot")) return Response.json({ protocol_version: 1, show_id: targetId, revision: 1, show: { metadata: { key: "key", etag: '"etag"', size: 1, sha256: "a".repeat(64) }, deleted: false }, episodes: [], next_cursor: null });
     if (url.pathname.endsWith("/operations")) {
@@ -264,6 +266,7 @@ test("reports accepted metadata when a subsequent local baseline update fails", 
   const statePath = join(root, ".castloop", "state.json");
   let stored: Uint8Array<ArrayBuffer> | undefined, digest = "", requests = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     if (new URL(request.url).pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
       requests++;
@@ -360,6 +363,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   let accepted: { payload: { episodes: { episode_id: string; guid: string; metadata: { key: string } }[] } } | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string; metadata: { key: string } }[] } };
@@ -407,6 +411,7 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   const sent: { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string }[] } }[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as typeof sent[number]; sent.push(operation);
@@ -494,6 +499,7 @@ test("push verifies an occupied Show ID and retries with a new ID and updated Ep
   const sent: { show: string; operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string }[] } }[] = [];
   let oldShow = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/snapshot")) return Response.json({ protocol_version: 1, show_id: oldShow, revision: 2, show: { metadata: { key: "old", etag: '"etag"', size: 1, sha256: "a".repeat(64) }, deleted: false }, episodes: [], next_cursor: null });
     if (url.pathname.endsWith("/operations")) {
@@ -1119,5 +1125,47 @@ test("recover submits the latest snapshot revision and reports the observed resu
     expect(staleCode).toBe(3);
     expect(staleError).toBe("");
     expect(JSON.parse(staleOutput)).toMatchObject({ exit_code: 3, error: { code: "revision_conflict", status: 409 } });
+  } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
+});
+
+test("management CLI reads without a local copy, rejects dirty files and previews without staging", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-direct-"));
+  const show = "s-01234567", episode = "e-01234567", sha256 = "a".repeat(64);
+  const state = { protocol_version: 1, show_id: show, revision: 3, publish: true, restore_hold: false, withdrawal: null };
+  const row = { status: "scheduled", episode_id: episode, title: "日本語", episode_number: 2, published_at_ms: 1900000000000, sha256 };
+  let preview = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
+    if (path.endsWith("/" + episode)) return Response.json({ ...state, ...row, guid: "guid", audio: null, issues: [],
+      audio_url: null, feed_url: null, toml: `schema_version=1\nid="${episode}"\nshow_id="${show}"\ntimezone="UTC"\ntitle="日本語"\n` });
+    if (path.endsWith("/preview")) {
+      preview++;
+      return Response.json({ protocol_version: 1, observed_at_ms: 1, changes: [
+        { episode_id: episode, fields: ["description"], feed: "none", audio: "none", consent: "none" }] });
+    }
+    throw new Error("Unexpected upload");
+  } });
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "episode", ...args, "--json"],
+      { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
+    const response = JSON.parse(await new Response(child.stdout).text());
+    expect(response.exit_code).toBe(await child.exited);
+    return response;
+  };
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", server.url.origin);
+    expect((await run("list", show, "--limit", "1")).data.episodes).toEqual([row]);
+    expect((await run("list", show, "--unknown")).exit_code).toBe(2);
+    expect((await run("update", show, episode, "--title", "test", "--if-hash", "b".repeat(64))).exit_code).toBe(3);
+    const result = await run("update", show, episode, "--description", "A\nB", "--dry-run");
+    expect(result.exit_code).toBe(0);
+    expect(result.data.toml).toContain("description");
+    expect(await readdir(root)).toEqual([".castloop"]);
+    await newShow(root, () => show);
+    await newEpisode(root, show, () => episode);
+    expect((await run("update", show, episode, "--title", "blocked")).exit_code).toBe(3);
+    expect(preview).toBe(1);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });

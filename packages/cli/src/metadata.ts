@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
+import { hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
 import { collectSnapshot } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
@@ -342,15 +342,18 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
 
 /** Advance the local baseline only after a structurally valid acceptance response. */
 export async function recordAcceptedOperation(root: string, showId: string, operation: Operation, acceptedRevision: number): Promise<boolean> {
-  if (!showIdPattern.test(showId) || acceptedRevision !== operation.expected_revision + 1) throw new Error("Accepted operation identity or revision is invalid");
+  const guarded = hasMetadataGuards(operation);
+  if (!showIdPattern.test(showId) || !Number.isSafeInteger(acceptedRevision) ||
+    (guarded ? acceptedRevision <= operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
   if (operation.action === "restore" || operation.action === "restore-resume") return false;
   const path = join(root, ".castloop", "state.json");
   const state = parseState(JSON.parse(await readFile(path, "utf8")));
   const old = state.shows[showId];
   // An operation based on a fresh remote snapshot must not make an older local
   // TOML baseline look current. The administrator must pull that snapshot first.
-  if (old && old.revision === acceptedRevision) return true;
-  if ((old?.revision ?? 0) !== operation.expected_revision) return false;
+  if (old && old.revision > acceptedRevision) return false;
+  if (!guarded && old && old.revision === acceptedRevision) return true;
+  if (!guarded && (old?.revision ?? 0) !== operation.expected_revision) return false;
   const files = { ...(old?.files ?? {}) };
   if (operation.action === "metadata.batch") {
     if (operation.payload.show) {
@@ -367,11 +370,34 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
   } else if (operation.action === "show.delete") {
     for (const [key, file] of Object.entries(files)) files[key] = { ...file, deleted: true };
   }
-  state.shows[showId] = { revision: acceptedRevision, files };
+  const contiguous = (old?.revision ?? 0) + 1 === acceptedRevision;
+  state.shows[showId] = { revision: contiguous ? acceptedRevision : old?.revision ?? 0, files };
   const temporary = `${path}.${crypto.randomUUID()}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { flag: "wx" });
     await rename(temporary, path);
   } finally { await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
   return true;
+}
+
+export async function localObservation(root: string, showId: string, relative: string) {
+  const bytes = await readOptional(join(root, showId, relative));
+  const state = parseState(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")));
+  return { local: bytes ? digest(bytes) : null, baseline: state.shows[showId]?.files[relative]?.sha256 };
+}
+
+/** Write the temporary file before the last local check. Keep the final check and rename adjacent. */
+export async function refreshTarget(path: string, initial: string, contents: string, expected: string) {
+  const bytes = Buffer.from(contents);
+  if (digest(bytes) !== expected) return false;
+  const temp = path + "." + crypto.randomUUID() + ".tmp";
+  await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
+  try {
+    const current = await readOptional(path);
+    if (!current) return false;
+    if (current.equals(bytes)) return true;
+    if (digest(current) !== initial) return false;
+    await rename(temp, path);
+    return true;
+  } finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
 }

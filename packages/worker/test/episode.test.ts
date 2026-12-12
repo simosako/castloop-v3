@@ -60,7 +60,7 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
   const changedShow = await put(`${show}/_versions/${batchId}/show.toml`, showText("Asia/Tokyo", "Not committed"));
   const malformedEpisode = await put(`${show}/${ep}/_versions/${batchId}/episode.toml`, `schema_version = 1\nid = "${ep}"\nshow_id = "${show}"\ntitle = 123\n`);
   const batch = { protocol_version: 1, operation_id: batchId, expected_revision: 4, action: "metadata.batch", payload: {
-    show: { mode: "update", metadata: changedShow }, episodes: [{ mode: "update", episode_id: ep, metadata: malformedEpisode }],
+    show: { mode: "update", original_sha256: s0.sha256, metadata: changedShow }, episodes: [{ mode: "update", episode_id: ep, original_sha256: e0.sha256, intent: "edit", proposed_at_ms: null, metadata: malformedEpisode }],
   } };
   const rejectedBatch = await SELF.fetch(path, { method: "POST", headers, body: JSON.stringify(batch) });
   expect(rejectedBatch.status).toBe(400);

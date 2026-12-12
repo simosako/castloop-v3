@@ -170,3 +170,9 @@ export const guardedResponseSchema = z.discriminatedUnion("acceptance", [
 
 /** Parse either representation without dropping the fields bound to a guarded fingerprint. */
 export const compatibleOperationSchema = z.union([guardedOperationSchema, operationSchema]);
+
+export function hasMetadataGuards(operation: Operation): boolean {
+  return operation.action === "metadata.batch" &&
+    (operation.payload.show?.mode === "update" || operation.payload.episodes.some(item => item.mode === "update")) &&
+    guardedOperationSchema.safeParse(operation).success;
+}
