@@ -190,7 +190,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const scheduledDraft = await run(first, "episode", "new", showId!);
     const scheduledId = scheduledDraft.output.match(/e-[0-9abcdefghjkmnpqrstvwxyz]{8}/)?.[0];
     expect(scheduledId).toBeDefined();
-    const release = new Date(Date.now() + 12000).toISOString();
+    const release = new Date(Date.now() + 3600000).toISOString();
     await writeFile(join(first, showId!, scheduledId!, "episode.toml"), `schema_version = 1\nid = "${scheduledId}"\nshow_id = "${showId}"\npublish = true\ntitle = "Scheduled episode"\ndescription = "Future release"\npublished_at = ${release}\n`);
     const scheduledMeta = await run(first, "push", "--show", showId!, "--json");
     expect(JSON.parse(scheduledMeta.output)).toMatchObject({ shows: [{ result: { acceptance: "accepted" } }] });
@@ -198,6 +198,19 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: scheduledAudio.code, body: JSON.parse(scheduledAudio.output) }).toMatchObject({ code: 0, body: { result: { acceptance: "accepted", delivery: "scheduled" } } });
     expect((await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).status).toBe(404);
     expect(await (await fetch(`${origin}/public/${showId}/feed.xml`)).text()).not.toContain("Scheduled episode");
+    const showEdit = await run(first, "show", "update", showId!, "--title", "Show with a reservation", "--json");
+    expect(JSON.parse(showEdit.output).data).toMatchObject({ delivery: "applied", local_refresh: "updated" });
+    const info = await run(first, "episode", "info", showId!, scheduledId!, "--json");
+    const details = JSON.parse(info.output).data;
+    expect(details).toMatchObject({ status: "scheduled", episode_id: scheduledId });
+    const list = await run(first, "episode", "list", showId!, "--status", "scheduled", "--search", "SCHEDULED", "--limit", "1", "--json");
+    expect(JSON.parse(list.output).data.episodes).toMatchObject([{ episode_id: scheduledId, status: "scheduled" }]);
+    const move = ["episode", "schedule", showId!, scheduledId!, "--at", new Date(Date.now() + 8000).toISOString(), "--if-hash", details.sha256, "--json"];
+    const schedulePreview = await run(first, ...move, "--dry-run");
+    expect(JSON.parse(schedulePreview.output)).toMatchObject({ exit_code: 0, data: { changes: [{ fields: ["published_at"] }] } });
+    const moved = await run(first, ...move);
+    expect(JSON.parse(moved.output)).toMatchObject({ exit_code: 0, data: { delivery: "scheduled", local_refresh: "updated" } });
+    expect((await run(second, ...move)).code).toBe(3);
     const deadline = Date.now() + 30000;
     let releasedFeed = "";
     do {
@@ -206,6 +219,18 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     } while (!releasedFeed.includes("Scheduled episode") && Date.now() < deadline);
     expect(releasedFeed).toContain("Scheduled episode");
     expect(Buffer.from(await (await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).arrayBuffer())).toEqual(await readFile(audioPath));
+    const published = await run(second, "episode", "info", showId!, scheduledId!, "--json");
+    expect(JSON.parse(published.output).data).toMatchObject({ status: "published", guid: details.guid });
+    const later = ["episode", "schedule", showId!, scheduledId!, "--at", release, "--json"];
+    expect((await run(first, ...later)).code).toBe(4);
+    expect((await run(first, ...later, "--force")).code).toBe(0);
+    expect((await run(first, "episode", "unpublish", showId!, scheduledId!, "--json")).code).toBe(0);
+    const cancelled = await run(first, "episode", "info", showId!, scheduledId!, "--json");
+    expect(JSON.parse(cancelled.output).data.status).toBe("unpublished");
+    expect((await run(first, ...later)).code).toBe(0);
+    expect((await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).status).toBe(404);
+    expect((await run(first, "episode", "publish", showId!, scheduledId!, "--json")).code).toBe(0);
+    expect(await (await fetch(`${origin}/public/${showId}/feed.xml`)).text()).toContain(details.guid);
     const snapshotPath = join(base, "snapshot.json");
     const exported = await run(first, "export", snapshotPath, "--show", showId!, "--json");
     expect({ code: exported.code, body: JSON.parse(exported.output) }).toMatchObject({ code: 0, body: { shows: [showId] } });
@@ -256,4 +281,4 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: latest.code, body: JSON.parse(latest.output) }).toMatchObject({ code: 0, body: { shows: [{ revision: 2 }] } });
     expect(await readFile(join(first, otherId!, "show.toml"), "utf8")).toBe(newer);
   } finally { await rm(base, { recursive: true, force: true }); }
-}, 60000);
+}, 120000);

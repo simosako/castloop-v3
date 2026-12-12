@@ -1,5 +1,7 @@
 # Deployment preparation
 
+For CLI management start with a [fresh installation](installation.md). Deploy the matching Workers before switching clients. Check authenticated `castloop show list` and `castloop show info <show-id>` on a test Show. Before rolling back, stop edits and reconcile pending operation receipts in every workspace. Only the latest receipt per Show is retained on the server. Never point a legacy Worker at version 2 data.
+
 Castloop has been exercised in an isolated Cloudflare test installation, with important checks still outstanding. Follow [verification](verification.md); the configuration below describes the implementation rather than a production deployment guarantee.
 
 Create separate management and delivery R2 buckets. Keep `r2.dev` access disabled. Bind both buckets to the management Worker; bind only the delivery bucket to the delivery Worker. The optional custom domain is attached to the delivery bucket, with Cloudflare cache rules for the public podcast paths and no caching of error responses. Configure an incomplete-multipart lifecycle; do not expire completed accepted objects. A custom domain makes its public podcast objects accessible through that domain, so the delivery bucket must contain only intended public material.

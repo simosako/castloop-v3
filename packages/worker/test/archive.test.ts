@@ -6,9 +6,10 @@ import { canonicalJson, parseToml } from "@castloop/domain";
 import type { ShowDO } from "../src";
 import { prepareCandidate } from "../src/candidate";
 import { applyCandidate } from "../src/publication";
+import { managementRead } from "../src/management";
 import { checkShow } from "../src/show";
 
-test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bounded object reads", async () => {
+test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bounded object reads", async () => {
   const showId = "s-fghjkmnp", op = "12345678-1234-4234-8234-123456789abc";
   const objects = new Map<string, { bytes: Uint8Array; etag: string; sha256: string }>();
   let gets = 0, heads = 0;
@@ -36,7 +37,7 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
     const control = { record_version: 2, show_id: showId, revision: 1, metadata: show, cover: { logical_name: "cover.png", ref: cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
-    for (let index = 0; index < 2000; index++) {
+    for (let index = 0; index < 3000; index++) {
       const id = `e-${index.toString(16).padStart(8, "0")}`;
       const text = `schema_version = 1\nid = "${id}"\nshow_id = "${showId}"\npublish = true\ntitle = "Episode ${index}"\ndescription = "Details"\ntimezone = "UTC"\npublished_at = 2020-01-01T00:00:00Z\n`;
       const metadata = await add(`${showId}/${id}/_versions/${op}/episode.toml`, text);
@@ -44,11 +45,11 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
       asset(metadata); asset(audio);
       const parsed = parseToml(text) as { published_at: unknown };
       const guid = `urn:uuid:episode-${index}`;
-      const record = { record_version: 2, title: null, episode_number: null, status: "draft", episode_id: id, guid, metadata, audio: { ref: audio, facts: { mime: "audio/mpeg", duration_ms: 1000 } },
+      const record = { record_version: 2, title: `Episode ${index}`, episode_number: index + 1, status: "scheduled", episode_id: id, guid, metadata, audio: { ref: audio, facts: { mime: "audio/mpeg", duration_ms: 1000 } },
         time: { timezone: "UTC", input_signature: canonicalJson({ published_at: String(parsed.published_at), timezone: "UTC" }), instant_ms: 1577836800000 }, publish: true, deleted: false };
       sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", id, guid, JSON.stringify(record));
       sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", id, JSON.stringify({ target: id, state: "pending", desired_identity: `identity-${index}` }));
-      if (index === 99 || index === 999 || index === 1999) {
+      if (index === 99 || index === 999 || index === 2999) {
         if (index === 99) {
           const first = `${showId}/e-00000000/_versions/${op}/episode.toml`;
           const second = `${showId}/e-00000001/_versions/${op}/episode.toml`;
@@ -83,6 +84,32 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
           try { await expect(checkShow(state.storage, changing, showId)).rejects.toThrow("Show changed during check"); }
           finally { sql.exec("UPDATE show_control SET revision = 1, record_json = ? WHERE singleton = 1", JSON.stringify(control)); }
         }
+        for (const search of ["Episode", `Episode ${index}`, "absent"]) {
+          const started = performance.now();
+          gets = heads = 0;
+          let pages = 0, cursor: string | null = null;
+          const ids = new Set<string>();
+          const page_ms: number[] = [];
+          do {
+            const params = new URLSearchParams({ search });
+            if (cursor) params.set("cursor", cursor);
+            const beforePage = performance.now();
+            const page = await managementRead(state.storage, bucket, showId, "episodes", params.toString());
+            page_ms.push(performance.now() - beforePage);
+            if (!("episodes" in page)) throw new Error("Expected a page");
+            for (const row of page.episodes) {
+              expect(ids.has(row.episode_id)).toBe(false);
+              ids.add(row.episode_id);
+            }
+            cursor = page.next_cursor;
+            pages++;
+          } while (cursor);
+          expect(ids.size).toBe(search === "Episode" ? index + 1 : search === "absent" ? 0 : 1);
+          expect(heads).toBe(0);
+          expect(gets).toBe(pages); // Only the Show TOML
+          console.log(JSON.stringify({ archive: index + 1, search, pages, page_ms, gets, episode_rows_loaded: (index + 1) * pages,
+            elapsed_ms: performance.now() - started }));
+        }
         gets = 0; heads = 0;
         const start = performance.now();
         const candidate = await prepareCandidate(state.storage, bucket, showId, Date.now());
@@ -107,7 +134,7 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
             expect(purges).toEqual([[`/${showId}/`], [`/${showId}/feed.xml`]]);
             expect(delivered.get(`${showId}/feed.xml`)).toBe(candidate.feed);
             expect(sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM delivery_refs").one().count).toBe(index + 2);
-          } else if (index === 1999) {
+          } else if (index === 2999) {
             expect(result).toBe("failed");
             expect(copies).toBe(0);
             expect(groups).toEqual([]);

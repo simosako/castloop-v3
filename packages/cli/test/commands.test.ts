@@ -1156,7 +1156,7 @@ test("management CLI reads without a local copy, rejects dirty files and preview
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    expect((await run("list", show, "--limit", "1")).data.episodes).toEqual([row]);
+    expect((await run("list", show, "--limit", "1")).data.episodes).toEqual([{ ...row, published_at: new Date(row.published_at_ms).toISOString() }]);
     expect((await run("list", show, "--unknown")).exit_code).toBe(2);
     expect((await run("update", show, episode, "--title", "test", "--if-hash", "b".repeat(64))).exit_code).toBe(3);
     const result = await run("update", show, episode, "--description", "A\nB", "--dry-run");

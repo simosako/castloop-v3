@@ -133,10 +133,10 @@ function inventoryUrl(origin: string, token: string, showId: string): URL {
   return new URL(`/v1/shows/${showId}/inventory`, base);
 }
 
-export async function fetchShows(origin: string, token: string): Promise<{ shows: { show_id: string; revision: number; deleted: boolean }[]; issues: { path: string; message: string }[] }> {
+export async function fetchShows(origin: string, token: string): Promise<{ shows: { show_id: string; revision: number; deleted: boolean; restore_hold?: boolean; sha256?: string }[]; issues: { path: string; message: string }[] }> {
   const url = inventoryUrl(origin, token, "s-00000000");
   url.pathname = "/v1/shows";
-  const shows: { show_id: string; revision: number; deleted: boolean }[] = [], issues: { path: string; message: string }[] = [];
+  const shows: { show_id: string; revision: number; deleted: boolean; restore_hold?: boolean; sha256?: string }[] = [], issues: { path: string; message: string }[] = [];
   const seen = new Set<string>(), cursors = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -146,6 +146,8 @@ export async function fetchShows(origin: string, token: string): Promise<{ shows
     if (!response.ok || !raw || raw.protocol_version !== 1 || !Array.isArray(raw.shows) || !Array.isArray(raw.issues) || typeof raw.incomplete !== "boolean" || !(raw.next_cursor === null || typeof raw.next_cursor === "string") || raw.incomplete !== (raw.issues.length > 0)) throw new Error(`Invalid show listing response (HTTP ${response.status})`);
     for (const item of raw.shows) {
       if (!item || typeof item !== "object" || typeof item.show_id !== "string" || !showIdPattern.test(item.show_id) || seen.has(item.show_id) || !Number.isSafeInteger(item.revision) || item.revision < 1 || typeof item.deleted !== "boolean") throw new Error("Invalid show listing entry");
+      if ((item.restore_hold !== undefined && typeof item.restore_hold !== "boolean") ||
+          (item.sha256 !== undefined && (typeof item.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(item.sha256)))) throw new Error("Invalid Show metadata");
       seen.add(item.show_id); shows.push(item);
     }
     for (const item of raw.issues) {

@@ -1,0 +1,24 @@
+---
+name: castloop
+description: Inspect and manage podcast Shows, Episodes, schedules and delivery using the Castloop CLI in a configured administrator workspace.
+---
+
+# Manage a podcast with Castloop
+
+Use the installed CLI from the intended workspace. Keep credentials and private metadata out of reports. See [operations](../../docs/operations.md) for command examples.
+
+1. Discover IDs with `castloop show list --json`. Check partial errors and deletion. Run `castloop show info <show> --json` before interpreting Episode status. Inspect `data.publish`, `restore_hold` and `withdrawal`. A stopped Show or restore hold blocks release. If withdrawal is incomplete, warn that listeners may still have access. Never infer access from Episode status alone.
+2. Find the next reservation with `castloop episode list <show> --status scheduled --sort oldest --limit 1 --json`. Use `--search` for title substrings. For description searches, inspect local TOML after a workspace pull, checking for local changes and backups. Read the specific target with `castloop episode info <show> <episode> --json`.
+3. For direct edits use the target's `data.sha256` as `--if-hash`. Preview with `--dry-run --json`, check the resolved UTC instant and consent, then submit the same arguments without `--dry-run`. Never auto-push dirty files. On conflict reread, compare and revisit the proposed change. Ask the administrator before withdrawing public content. Use `--force` only for explicitly authorized rescheduling of a published Episode. Show stop requires explicit `--yes` in JSON mode.
+4. Read the JSON result, exit code, issues and next action. Preserve uncertain operation IDs for `castloop operation retry <id>`. For accepted changes with unfinished delivery inspect `castloop check --show <show> --delivery --json` before recovery. This samples the advertised feed and one audio range. Verify the target enclosure separately if necessary.
+
+| Episode status | Interpretation |
+| --- | --- |
+| draft | Publication off, preparation incomplete |
+| unpublished | Ready, publication off |
+| scheduled | Waiting for release, possibly overdue |
+| publishing | Started, completion unconfirmed |
+| published | Audio and feed inclusion confirmed at release |
+| error | Inspect validation or delivery failure |
+
+The scheduled instant is the earliest start. Processing and podcast app refresh can add delay. Never resubmit solely because the time has passed. A successful reservation exits 0. It does not prove delivery.

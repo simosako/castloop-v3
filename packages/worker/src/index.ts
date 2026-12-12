@@ -62,6 +62,14 @@ export class ShowDO extends DurableObject<Env> {
     return { state: "redirect", base: current.current_delivery.base };
   }
 
+  listing(showId: string) {
+    if (!this.compatible()) return { ok: false as const, code: "unsupported_data_version", message: "Unsupported Show data" };
+    const control = readShowControl(this.ctx.storage, showId);
+    if (!control?.metadata || !control.revision) return null;
+    return { ok: true as const, data: { show_id: showId, revision: control.revision, deleted: control.deleted,
+      restore_hold: control.restore_hold, sha256: control.metadata.sha256! } };
+  }
+
   snapshot(showId: string, cursor?: string) {
     if (!this.compatible()) return { ok: false as const, status: 409, code: "unsupported_data_version", message: "Unsupported Show data" };
     try { return { ok: true as const, data: readSnapshot(this.ctx.storage, showId, cursor) }; }
@@ -225,7 +233,17 @@ export class ShowDO extends DurableObject<Env> {
         : await acceptShowMetadata(this.ctx.storage, this.env.MANAGEMENT_BUCKET, this.env.DELIVERY_BASE, showId, operation, replay);
       if (data.acceptance === "accepted") {
         let delivery: "applied" | "scheduled" | "failed" | "pending" | "blocked" = "pending";
-        try { delivery = await this.runPublication(showId, "acceptance"); }
+        try {
+          delivery = await this.runPublication(showId, "acceptance");
+          // A reservation elsewhere in the Show does not make this operation scheduled.
+          if (delivery === "scheduled") {
+            const targets = operation.action === "metadata.batch" ? operation.payload.episodes.map(item => item.episode_id)
+              : operation.action === "audio.set" ? [operation.payload.episode_id] : [];
+            if (!targets.some(id => this.ctx.storage.sql.exec(
+              "SELECT 1 FROM episodes WHERE episode_id = ? AND json_extract(record_json, '$.status') = 'scheduled'", id
+            ).toArray().length)) delivery = "applied";
+          }
+        }
         catch (error) {
           // Acceptance already committed. Never turn an executor exception into
           // a rejected operation or encourage replay under a fresh identity.
@@ -539,15 +557,16 @@ export default {
       try {
         const page = await env.MANAGEMENT_BUCKET.list({ delimiter: "/", limit: 100, ...(cursor ? { cursor } : {}) });
         if (page.truncated && (!page.cursor || page.cursor === cursor)) throw new Error("Listing cursor did not advance");
-        const shows: { show_id: string; revision: number; deleted: boolean }[] = [];
+        const shows: { show_id: string; revision: number; deleted: boolean; restore_hold: boolean; sha256: string }[] = [];
         const issues: { code: string; path: string; message: string; severity: "error" }[] = [];
         for (const prefix of page.delimitedPrefixes) {
           const showId = prefix.endsWith("/") ? prefix.slice(0, -1) : "";
           if (!showIdPattern.test(showId)) continue;
           try {
-            const result = await env.SHOWS.getByName(showId).snapshot(showId);
-            if (result.ok) shows.push({ show_id: showId, revision: result.data.revision, deleted: result.data.show.deleted });
-            else if (result.status !== 404) issues.push({ code: result.code, path: showId, message: result.message, severity: "error" });
+            const result = await env.SHOWS.getByName(showId).listing(showId);
+            if (!result) continue;
+            if (result.ok) shows.push(result.data);
+            else issues.push({ code: result.code, path: showId, message: result.message, severity: "error" });
           } catch { issues.push({ code: "dependency_unavailable", path: showId, message: "Show state is unavailable", severity: "error" }); }
         }
         return Response.json({ protocol_version: 1, shows, incomplete: issues.length > 0, issues, next_cursor: page.truncated ? page.cursor : null }, { headers: { "Cache-Control": "no-store" } });

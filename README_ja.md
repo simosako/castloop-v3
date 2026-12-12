@@ -23,6 +23,18 @@ Castloopは開発初期のプロジェクトです。Cloudflare無料プラン�
 
 英語版はこちらです：[Installation](docs/installation.md)、[Getting started](docs/getting-started.md)。
 
+## 予約を確認・変更する
+
+開発版のCLIとWorkerを同じコミットから導入してください。v0.1.0のデータには対応していません。[手順書](docs/getting-started_ja.md)に沿って音源を登録したら、IDと日時を置き換えて実行します。
+
+```sh
+castloop show list
+castloop episode list <show-id> --status scheduled --sort oldest
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
+```
+
+実際に予約するときは `--dry-run` を外します。自動化には [Agent向けガイド](skills/castloop/SKILL.md)を参照してください。
+
 ## ドキュメント
 
 - [インストール手順](docs/installation_ja.md) — Cloudflareの準備、デプロイ、CLI設定。

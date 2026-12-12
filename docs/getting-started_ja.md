@@ -106,6 +106,21 @@ https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
 
 検証エラーが表示されたら、対象の項目やファイルを確認し、TOMLを修正するか不足ファイルを追加して `castloop push --show <show-id>` を再実行します。配信が保留または失敗している場合は `castloop check --show <show-id>` を確認し、[運用ガイド（英語）](operations.md)の復旧手順に従ってください。
 
+## 4. 次のEpisodeを予約する
+
+手順2を繰り返し、MP3をアップロードしたところで止めます。今回は `publish = false` のまま、CLIから予約します。IDと日時を置き換えてください。オフセットを省くとEpisodeのタイムゾーンを使い、未設定ならShowの設定を引き継ぎます。最初のコマンドはプレビューです。表示されたUTC日時を確認してから2行目を実行してください。
+
+```sh
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00
+castloop episode list <show-id> --status scheduled --sort oldest --limit 5
+castloop episode info <show-id> <episode-id>
+```
+
+予約を変更するときは新しい日時で再度 `schedule` を実行します。取り消すときだけ `castloop episode unpublish <show-id> <episode-id>` を実行します。管理用の音源は残ります。
+
+予約時刻は公開処理を開始できる最も早い時刻です。PCを閉じても処理は進みます。Showの公開停止中や復元保留中は配信されません。`publishing` の間は処理中です。`published` になってもアプリの更新には時間がかかります。遅い場合は予約を入れ直す前に `castloop check --show <show-id> --delivery` とフィードを確認してください。
+
 ## 次に読むもの
 
 - `castloop episode new <show-id>` で次のEpisodeを追加できます。

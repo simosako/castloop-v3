@@ -1,5 +1,7 @@
 # Install Castloop on Cloudflare
 
+**Fresh installation required for CLI management.** Build the CLI and Workers from the same commit and use new resources and a new workspace. Existing v0.1.0 records and exports are unsupported. Keep any old deployment and backups separate.
+
 [日本語](installation_ja.md)
 
 This guide deploys Castloop to your Cloudflare account using a `workers.dev` URL and configures the CLI workspace. A custom domain is optional. After setup, follow the [getting-started guide](getting-started.md) to publish a Show and Episode.

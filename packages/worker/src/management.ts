@@ -15,6 +15,13 @@ function records(sql: SqlStorage) {
     .map(row => JSON.parse(row.record_json) as EpisodeRecord).filter(row => !row.deleted);
 }
 
+function episodeRecord(sql: SqlStorage, id: string) {
+  const row = sql.exec<{ record_json: string }>("SELECT record_json FROM episodes WHERE episode_id = ?", id).toArray()[0];
+  if (!row) return;
+  const record = JSON.parse(row.record_json) as EpisodeRecord;
+  return record.deleted ? undefined : record;
+}
+
 function summary(record: EpisodeRecord): EpisodeSummary {
   return { episode_id: record.episode_id, episode_number: record.episode_number, status: record.status,
     title: record.title, published_at_ms: record.time?.instant_ms ?? null, sha256: record.metadata.sha256! };
@@ -44,9 +51,9 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
   const root = control.current_delivery.base + "/" + showId;
   const feed_url = root + "/feed.xml";
   const observed_at_ms = Date.now();
-  const rows = records(storage.sql);
   const issues = (items: { path: string; message: string }[]) => items.map(item => ({ ...item, severity: "error", code: "publication_invalid" }));
   if (resource === "info") {
+    const rows = records(storage.sql);
     const counts = Object.fromEntries(episodeStatusSchema.options.map(key => [key, 0]));
     for (const row of rows) counts[row.status]++;
     const next = selectEpisodes(rows.map(summary), { status: "scheduled", sort: "oldest", limit: 1 }, show.timezone ?? "UTC");
@@ -64,6 +71,7 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
     if (!parsed.success) throw new ValidationFailure("Invalid Episode query");
     const { cursor, limit = 100, ...filters } = parsed.data;
     const prior = cursor ? decodeCursor(cursor) : null;
+    const rows = records(storage.sql);
     const query_hash = await hash(filters);
     const delivery_hash = await hash([base, rows.map(row => row.status)]);
     if (prior && (prior.show_id !== showId || prior.query_hash !== query_hash)) throw new ValidationFailure("Cursor does not match query");
@@ -102,7 +110,7 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
         audio: stop ? "remove" : proposedShow.publish && !show.publish ? "write" : "none" });
     }
     for (const item of payload.episodes) {
-      const row = rows.find(r => r.episode_id === item.episode_id);
+      const row = episodeRecord(storage.sql, item.episode_id);
       if (item.mode === "update" && !row || item.mode === "create" && row) throw new RevisionConflict("Episode identity changed");
       if (item.mode === "update") checkGuard(item.original_sha256, row?.metadata, item.episode_id);
       const next = episodeSchema.parse(parseToml(item.toml));
@@ -117,9 +125,10 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
       if (item.toml !== old) changes.push({ episode_id: item.episode_id, fields: fields(old, item.toml), consent: force ? "force" : "none",
         feed: active && (live || due) ? "write" : "none", audio: !active ? "none" : live && !due ? "remove" : !live && due ? "write" : "none" });
     }
+    if (readShowControl(storage, showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");
     return { protocol_version: 1, observed_at_ms, changes };
   }
-  const row = rows.find(r => resource === "episodes/" + r.episode_id);
+  const row = episodeRecord(storage.sql, resource.slice("episodes/".length));
   if (!row) throw new SnapshotNotFound("Episode not found");
   const toml = await readEpisode(row);
   if (readShowControl(storage, showId)?.revision !== control.revision) throw new RevisionConflict("Episode changed during read");

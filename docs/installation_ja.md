@@ -1,5 +1,7 @@
 # CloudflareへのCastloop導入
 
+**新しいCLI管理機能には新規インストールが必要です。** 同一コミットからCLIとWorkerをビルドし、新規リソースと新規ワークスペースを使います。v0.1.0のデータやエクスポートは非対応です。旧環境とバックアップは別に保管してください。
+
 [English](installation.md)
 
 この手順書では、自分のCloudflareアカウントにCastloopをデプロイし、`workers.dev` URLを使うCLIワークスペースを設定します。独自ドメインは任意です。設定後、[スタートガイド](getting-started_ja.md)に沿ってShowとEpisodeを公開してください。

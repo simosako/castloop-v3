@@ -126,6 +126,24 @@ A local export/cleanup interleaving test changes the selected Show source after 
 
 A restore/cleanup interleaving test claims a required source after the restore's object check begins but before its SQL commit. The restore is rejected, the Show remains absent, and the claim remains recorded. The cleanup claim is injected through the local R2 test wrapper; this does not exercise remote R2 races.
 
+## CLI management verification
+
+Run the local integration suite below with matching CLI and Worker builds. The management run passed 131 assertions. The two-workspace test verifies preview, stale hash rejection, scheduled release, RSS and MP3 availability, forced rescheduling, cancellation and stable GUID after republication. Check authenticated Show info on a fresh installation. The management tests also exercise rejection of mixed record versions and changed page selections. Verify the target feed item and enclosure separately from app refresh.
+
+```sh
+node_modules/.bin/vitest run --config packages/worker/vitest.config.ts packages/worker/test/archive.test.ts packages/worker/test/management.test.ts --reporter=verbose
+```
+
+Local archive run with 100 rows per page and mock R2. Full search matched every title. The last title matched once. The absent term matched nothing. Times are elapsed milliseconds from one run.
+
+| Episodes | Full pages | Full page range | Full total | Last title | Absent | Episode rows loaded across full search |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 3 | 6 | 2 | 2 | 100 |
+| 1,000 | 10 | 5–21 | 100 | 7 | 5 | 10,000 |
+| 3,000 | 30 | 14–22 | 532 | 17 | 18 | 90,000 |
+
+Each page reads one Show TOML, zero Episode TOMLs and zero media probes. Each last-title or absent query takes one page. The handler loads all Episode records per page to check the selection and sort matches. Counts are fixture size times pages, excluding routing, compatibility and control queries. Use a small `--limit` for interactive discovery. CPU, peak memory and billed SQL reads were unavailable. Measure them on a disposable deployment before claiming Free-plan capacity. These results cover listing only.
+
 ## Environment for live testing
 
 The administrator has authorized agents to use `bunx wrangler` to create and debug a Cloudflare test environment, and to use either the project's generated fixtures or the podcast samples described below for live tests. Use a clearly identified test installation and avoid modifying unrelated resources.
@@ -197,7 +215,7 @@ The administrator may explicitly abandon an unresolved operation after confirmat
 
 The CLI also blocks workspace and remote mutations while an interrupted local ID change is unresolved. `operation recover-local` restores the files without contacting a server; `push` runs the same recovery before continuing. A standalone CLI test verifies that an audio upload is stopped before it inspects or uploads a file.
 
-The design specifies machine-readable JSON mode for CLI outcomes. `castloop check --json` emits versioned reports including the full check result, errors and optional delivery probes; `castloop push --json` reports per-Show acceptance, delivery, uncertain receipts and local timezone normalization; `castloop operation retry <id> --json` reports acceptance separately from delivery and distinguishes uncertain responses. `show delete`, `episode delete`, `delivery migrate` and `delivery rollback` also accept `--json`, requiring `--yes` for confirmation. Show cover and Episode audio uploads accept `--json` and report uncertain operation IDs; `recover --json` returns the observed revision and result. `pull`, `show list`, `inventory`, `export`, `restore`, `restore-resume`, and `cleanup` also support JSON. Local setup and draft creation commands have human-readable output only. Do not rely on human-readable text as a stable structured interface.
+The design specifies machine-readable JSON mode for CLI outcomes. `castloop check --json` emits versioned reports including the full check result, errors and optional delivery probes; `castloop push --json` reports per-Show acceptance, delivery, uncertain receipts and local timezone normalization; `castloop operation retry <id> --json` reports acceptance separately from delivery and distinguishes uncertain responses. `show delete`, `episode delete`, `delivery migrate` and `delivery rollback` also accept `--json`, requiring `--yes` for confirmation. Show cover and Episode audio uploads accept `--json` and report uncertain operation IDs; `recover --json` returns the observed revision and result. `pull`, `show list`, `inventory`, `export`, `restore`, `restore-resume`, and `cleanup` also support JSON. Show and Episode draft creation and direct management commands also accept `--json`. Do not rely on human-readable text as a stable structured interface.
 
 CLI tests cover accepted changes with pending delivery for push, deletion, media upload and receipt retry: the accepted revision remains visible but the command exits with code 1 until delivery is complete. Human-readable output directs the administrator to check and, if necessary, recover the Show.
 

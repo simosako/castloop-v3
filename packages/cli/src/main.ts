@@ -40,7 +40,7 @@ shows.command("list").description("List shows discovered in the management bucke
   if (result.issues.length) process.exitCode = 1;
   if (options.json) console.log(JSON.stringify({ version: 1, shows: listed, issues: result.issues, incomplete: result.issues.length > 0, exit_code: process.exitCode ?? 0 }));
   else {
-    for (const show of listed) console.log(`${show.show_id} revision=${show.revision}${show.deleted ? " deleted" : ""}`);
+    for (const show of listed) console.log(`${show.show_id} revision=${show.revision}${show.deleted ? " deleted" : show.restore_hold ? " (restore hold)" : ""}`);
     for (const item of result.issues) console.error(`${item.path}: ${item.message}`);
     if (result.issues.length) console.error("Show listing is incomplete.");
   }

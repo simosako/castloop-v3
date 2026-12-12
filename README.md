@@ -23,6 +23,18 @@ Castloop is an early-stage project. It has been exercised in a Cloudflare Free-p
 
 The Japanese versions are available: [インストール手順](docs/installation_ja.md) and [ShowとEpisodeを公開する](docs/getting-started_ja.md).
 
+## Manage a release
+
+Use a fresh installation with the CLI and Workers built from the same checkout. These commands require newer data than v0.1.0. After [uploading audio](docs/getting-started.md), substitute your IDs and a future release time.
+
+```sh
+castloop show list
+castloop episode list <show-id> --status scheduled --sort oldest
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
+```
+
+Remove `--dry-run` to save. For automation see the [agent guide](skills/castloop/SKILL.md).
+
 ## Documentation
 
 - [Installation](docs/installation.md) — Cloudflare setup, deployment, and CLI configuration.

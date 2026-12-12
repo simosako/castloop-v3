@@ -9,10 +9,10 @@ const headers = { authorization: "Bearer local-test-token", "content-type": "app
 const show = "s-abcd0123", base = "https://example.test/v1/shows/" + show + "/";
 const post = (path: string, data: unknown) => SELF.fetch(base + path, { headers, method: "POST", body: JSON.stringify(data) });
 const get = (path: string) => SELF.fetch(base + path, { headers });
-const toml = (title: string) => `schema_version=1\nid="${show}"\ntitle="${title}"\npublish=false\n`;
-async function batch(title: string, revision: number, guard?: string) {
+const toml = (title: string, id = show) => `schema_version=1\nid="${id}"\ntitle="${title}"\npublish=false\n`;
+async function batch(title: string, revision: number, guard?: string, id = show) {
   const operation_id = crypto.randomUUID();
-  const key = `${show}/_versions/${operation_id}/show.toml`, bytes = new TextEncoder().encode(toml(title));
+  const key = `${id}/_versions/${operation_id}/show.toml`, bytes = new TextEncoder().encode(toml(title, id));
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
   const obj = await env.MANAGEMENT_BUCKET.put(key, bytes);
   return { protocol_version: 1, action: "metadata.batch", operation_id, expected_revision: revision,
@@ -52,4 +52,29 @@ test("mixed versions fail before filtering, cleanup and alarm processing", async
     expect(await (await get(path)).json()).toMatchObject({ issues: [{code: "unsupported_data_version"}] });
   }
   expect((await post("cleanup/claim", {})).status).toBe(409);
+});
+
+test("an alarm changing delivery without changing revision invalidates the next page", async () => {
+  const id = "s-12345678";
+  const url = base.replace(show, id);
+  const get = (path: string) => SELF.fetch(url + path, { headers });
+  const operation = await batch("original", 0, undefined, id);
+  expect((await SELF.fetch(url + "operations", { headers, method: "POST", body: JSON.stringify(operation) })).status).toBe(200);
+  const stub = env.SHOWS.getByName(id);
+  await runInDurableObject(stub, async (_instance: ShowDO, state) => {
+    for (const episode_id of ["e-12345678", "e-12345679"]) {
+      const row = { record_version: 2, episode_id, title: episode_id, episode_number: null,
+        metadata: { sha256: "a".repeat(64) }, status: "scheduled", time: { instant_ms: 1000 } };
+      state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episode_id, episode_id, JSON.stringify(row));
+    }
+  });
+  const first = episodePageSchema.parse(await (await get("episodes?limit=1")).json());
+  expect(first.next_cursor).toBeTruthy();
+  const next = "episodes?limit=1&cursor=" + first.next_cursor;
+  expect((await get(next + "&status=scheduled")).status).toBe(400);
+  expect((await get(next)).status).toBe(200);
+  await runInDurableObject(stub, async (_instance: ShowDO, state) => {
+    state.storage.sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.status', 'publishing')");
+  });
+  expect((await get(next)).status).toBe(409);
 });

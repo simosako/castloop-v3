@@ -44,6 +44,10 @@ function formatTime(value: number | null) {
   return value === null ? "-" : new Date(value).toISOString();
 }
 
+function withDate(row: EpisodeSummary) {
+  return { ...row, published_at: row.published_at_ms === null ? null : formatTime(row.published_at_ms) };
+}
+
 function printShow(info: {show_id: string; publish: boolean; restore_hold: boolean; withdrawal: string | null}) {
   console.log(`${info.show_id}  ${info.publish ? "enabled" : "unpublished"}${info.restore_hold ? " (restore hold)" : ""}`);
   if (info.withdrawal && info.withdrawal !== "applied")
@@ -85,7 +89,8 @@ function dateInput(value: string) {
   if (!/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:\d\d)?$/.test(value))
     throw new UsageError("Use an ISO date and time, optionally with a UTC offset");
   const normalized = value.replace(" ", "T").replace(/(T\d\d:\d\d)(?=Z|[+-]|$)/, "$1:00");
-  return parseToml("at = " + normalized).at as Temporal.PlainDateTime | Temporal.ZonedDateTime;
+  try { return parseToml("at = " + normalized).at as Temporal.PlainDateTime | Temporal.ZonedDateTime; }
+  catch { throw new UsageError("Invalid publication date or time"); }
 }
 
 export function printFailure(command: string, error: unknown, json: boolean, operationId?: string) {
@@ -121,7 +126,7 @@ async function manage(action: string, show: string, episode: string | undefined,
         printShow(page);
         for (const row of page.episodes) console.log(row.status.padEnd(12), formatTime(row.published_at_ms), row.episode_id, row.title ?? "-");
       }
-      return output(page);
+      return output({ ...page, episodes: page.episodes.map(withDate) });
     }
     const relative = episode ? episode + "/episode.toml" : "show.toml";
     const observed = action === "info" ? null : await localObservation(root, show, relative);
@@ -139,7 +144,8 @@ async function manage(action: string, show: string, episode: string | undefined,
         console.log(current.toml);
         for (const issue of current.issues) console.error(issue.path, issue.message);
       }
-      return output(current, 0, null, current.issues);
+      return output("episode_id" in current ? withDate(current) : { ...current,
+        next_reservation: current.next_reservation && withDate(current.next_reservation) }, 0, null, current.issues);
     }
     await assertNoPendingOperations(root, [show]);
     if (observed.local !== null && observed.local !== (observed.baseline ?? current.sha256))
@@ -186,9 +192,11 @@ async function manage(action: string, show: string, episode: string | undefined,
     const payload = <T>(source: T) => episode ? { episodes: [{ ...edit, ...source }] } : { show: { ...edit, ...source }, episodes: [] };
     const body = previewRequestSchema.parse({ protocol_version: 1, payload: payload({ toml }) });
     const preview = previewResponseSchema.parse(await managementRequest(origin, token, show, "preview", body));
+    const proposed_at = proposed_at_ms === null ? null : formatTime(proposed_at_ms);
     if (opts.dryRun) {
+      if (!opts.json && proposed_at) console.log("Publication time:", proposed_at);
       if (!opts.json) for (const c of preview.changes) console.log(c.fields.join(", "), "feed:", c.feed, "audio:", c.audio, "consent:", c.consent);
-      return output({ ...preview, proposed_at_ms, toml });
+      return output({ ...preview, proposed_at_ms, proposed_at, toml });
     }
     for (const change of preview.changes) {
       if (change.consent === "force" && !opts.force) throw new CancelledOperation("Rescheduling a published Episode requires --force");
@@ -221,7 +229,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       for (const issue of result.validation_issues) console.error(issue.path, issue.message);
       if (next) console.error(next);
     }
-    output({ ...result, show_id: show, episode_id: episode, proposed_at_ms, sha256: ref.sha256, local_refresh }, exit, next, result.validation_issues);
+    output({ ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: ref.sha256, local_refresh }, exit, next, result.validation_issues);
   } catch (error) { printFailure(command, error, !!opts.json, pending); }
 }
 

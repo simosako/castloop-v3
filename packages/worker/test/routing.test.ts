@@ -24,7 +24,7 @@ test("show listing verifies discovered prefixes against durable state", async ()
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   const body = await response.json() as { shows: { show_id: string; revision: number; deleted: boolean }[]; incomplete: boolean };
-  expect(body.shows).toEqual(expect.arrayContaining([{ show_id: live, revision: 1, deleted: false }, { show_id: deleted, revision: 1, deleted: true }]));
+  expect(body.shows).toEqual(expect.arrayContaining([{ show_id: live, revision: 1, deleted: false, restore_hold: false, sha256: ref.sha256 }, { show_id: deleted, revision: 1, deleted: true, restore_hold: false, sha256: ref.sha256 }]));
   expect(body.shows.some(item => item.show_id === orphan)).toBe(false);
   expect(body.incomplete).toBe(false);
   expect((await SELF.fetch("https://example.test/v1/shows?bad=1", { headers: { authorization: "Bearer local-test-token" } })).status).toBe(400);

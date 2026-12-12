@@ -106,6 +106,21 @@ Open the URL in a browser to inspect the RSS XML, or paste it into your podcast 
 
 If validation fails, read the reported field or file, correct the TOML or replace the missing asset, and run `castloop push --show <show-id>` again. If delivery remains pending or fails, inspect `castloop check --show <show-id>` and follow the recovery guidance in the [operations guide](operations.md).
 
+## 4. Schedule another Episode
+
+Repeat step 2 through the MP3 upload. Leave `publish = false` in the draft. Replace the IDs and pick a future time. A time without an offset uses the Episode timezone, defaulting to the Show timezone. Run the preview first and check the UTC time before running the second command.
+
+```sh
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
+castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00
+castloop episode list <show-id> --status scheduled --sort oldest --limit 5
+castloop episode info <show-id> <episode-id>
+```
+
+Run `schedule` again to move the reservation. To cancel it, run `castloop episode unpublish <show-id> <episode-id>`. Your private audio stays in place.
+
+The time is the earliest publication can start. Your computer can be offline. A stopped Show or restore hold prevents release. Processing takes time (`publishing`), and apps refresh independently after `published`. If it looks late, inspect the feed and run `castloop check --show <show-id> --delivery` before changing the reservation.
+
 ## Next steps
 
 - Add another Episode with `castloop episode new <show-id>`.

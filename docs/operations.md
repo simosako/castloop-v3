@@ -17,11 +17,36 @@ Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `castloop
 5. Run `castloop episode upload-audio <show> <episode> <path>` to select an MP3. Set Episode `publish = true` and a `published_at` TOML datetime, then push. An incomplete Episode remains saved but is not published. Future dates use a per-Show Durable Object alarm; local times use the Show timezone unless the Episode has its own timezone. Explicit UTC offsets are supported.
 6. Run `castloop check --show <show>` to inspect validation and delivery status. Add `--delivery` to probe the published feed and an audio range, or `--json` for a machine-readable check report. A delivery failure requires explicit `castloop recover <show>`; `--episode <episode>` limits recovery to one Episode when no migration is pending.
 
-The source TOML is authoritative. Edit it and push rather than using title-specific commands. `castloop push --json` reports each Show's acceptance and delivery result, including retained operation IDs when the outcome is uncertain. `castloop pull --show <show>` fetches metadata without downloading MP3s. If both local and remote TOML changed, the existing local file is retained as a `.bak` file and the remote file is installed. Compare and edit before pushing. A missing local file is not a deletion request. `pull`, `show list`, `inventory`, `export`, `restore`, `restore-resume`, and `cleanup` also support `--json`; the output includes partial failures and, for an uncertain restore, the retained operation ID. JSON restore and resume, and cleanup with `--apply`, require `--yes` for confirmation.
+The selected private TOML is authoritative. Direct edits update that same source. `castloop push --json` reports each Show's acceptance and delivery result, including retained operation IDs when the outcome is uncertain. `castloop pull --show <show>` fetches metadata without downloading MP3s. If both local and remote TOML changed, the existing local file is retained as a `.bak` file and the remote file is installed. Compare and edit before pushing. A missing local file is not a deletion request. `pull`, `show list`, `inventory`, `export`, `restore`, `restore-resume`, and `cleanup` also support `--json`; the output includes partial failures and, for an uncertain restore, the retained operation ID. JSON restore and resume, and cleanup with `--apply`, require `--yes` for confirmation.
 
 If a large audio upload is interrupted, the CLI attempts to abort its multipart transfer and reports that the configured R2 incomplete-multipart lifecycle handles any remaining parts. A hard termination or an unavailable R2 service can prevent the abort request from completing. Configure that lifecycle as described in [deployment](deployment.md).
 
 The CLI uses exit code 2 for invalid command arguments and local validation errors, 1 for operational or transport failures and accepted operations whose delivery remains pending, 3 for revision or identity conflicts, and 4 for a cancelled or missing confirmation. Code 0 indicates success. A pending result means the intent was saved, but publication or withdrawal has not finished: check its status and recover it if it remains pending. An explicitly empty `--show` is invalid; omit the option to target discovered shows.
+
+## Inspect and change a release
+
+Replace placeholders with IDs from the first two commands. Use a future date.
+
+```sh
+castloop show list
+castloop episode list <show> --sort newest --limit 10
+castloop show info <show> --json
+castloop episode info <show> <episode> --json
+castloop episode list <show> --status scheduled --sort oldest --limit 1 --json
+castloop episode list <show> --search interview --after 2030-01-01 --before 2030-02-01
+castloop episode schedule <show> <episode> --at 2030-01-03T10:00:00 --dry-run
+castloop episode schedule <show> <episode> --at 2030-01-03T10:00:00
+```
+
+Filters combine. Use `--episode-id` for an ID and `--episode-number` for the editorial number. Title search matches literal substrings with English case folding. Run `castloop pull --show <show>` and then `rg -i interview <show> -g episode.toml` to search descriptions locally. The date example selects January 2 through 31 in the Show timezone. Both named days are excluded. For finer boundaries supply timestamps with offsets. Undated rows sort last and are omitted from date ranges. The default order is newest first. A positive limit applies across pages in both formats. If the selection changes, repeat the list.
+
+Check Show publication, withdrawal and restore hold first. A stopped Show retains Episode statuses. Incomplete withdrawal can leave public files accessible. With publication off, an Episode is `draft` if incomplete and `unpublished` if ready. A `scheduled` release waits until at least its requested instant. `publishing` means work began and `published` confirms audio and feed inclusion. Inspect `error` with `check`. Podcast apps poll independently. See the [agent guide](../skills/castloop/SKILL.md) for automation.
+
+- Use `show update <show>` or `episode update <show> <episode>` with `--title` and/or one of `--description`, `--description-file <file>` and `--description-file -` (stdin). Add `--if-hash <sha256>` using the target info result. Direct edits read remote TOML into memory. An absent local file stays absent. Resolve unpushed edits to the target first. If local refresh is skipped, inspect the files and pull before editing again.
+- Use `episode publish <show> <episode>` for immediate publication or `episode unpublish <show> <episode>` to cancel or withdraw. The GUID stays fixed. Rescheduling a published release withdraws it until due and requires `--force` on schedule or push. This cannot bypass conflicts, validation or unresolved delivery.
+- Use `show publish <show>` to enable a Show and `show unpublish <show>` to withdraw it. Confirm the stop with `--yes` in scripts. Preview direct changes with `--dry-run`. The server checks again at submission.
+
+Direct management commands support `--json` without prompts. Exit 0 includes unchanged edits and valid future reservations. Exit 1 covers operational failure, uncertain acceptance or unfinished immediate delivery. Exit 2 means usage or validation error, 3 means conflict and 4 means missing or cancelled confirmation. Read acceptance before retrying. For a late reservation check the Show, then use `check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
 
 ## Withdrawal and recovery
 
