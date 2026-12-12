@@ -34,14 +34,14 @@ test("metadata snapshot pages bind cursor to show and revision", async () => {
   await runInDurableObject(stub, (_instance: ShowDO, state) => {
     const showId = "s-01234567";
     const ref = { key: "key", etag: '"opaque"', size: 1, sha256: "a".repeat(64) };
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1,
       last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.transactionSync(() => {
       state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
       for (let i = 0; i < 101; i++) {
         const episode_id = `e-${i.toString(16).padStart(8, "0")}`;
         const guid = `urn:uuid:${i}`;
-        state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episode_id, guid, JSON.stringify({ episode_id, guid, metadata: ref, deleted: i === 100 }));
+        state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episode_id, guid, JSON.stringify({ record_version: 2, episode_id, guid, metadata: ref, deleted: i === 100 }));
       }
     });
     const first = readSnapshot(state.storage, showId);
@@ -82,7 +82,7 @@ test("acceptance is atomic, recognizes duplicate receipts and rejects stale or r
   const showId = "s-01234567";
   const operation: Operation = { protocol_version: 1, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
   const makeControl = (revision: number): ShowControl => ({
-    record_version: 1, show_id: showId, revision, metadata: null, cover: null, deleted: true,
+    record_version: 2, show_id: showId, revision, metadata: null, cover: null, deleted: true,
     accepted_at: 1, last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 },
     pending_delivery: null, restore_hold: false,
   });

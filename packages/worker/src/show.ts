@@ -1,4 +1,4 @@
-import { canonicalJson, checkEpisodeReadiness, checkShowReadiness, episodeSchema, parseToml, resolvePublicationTime, showSchema, type ObjectRef, type Operation } from "@castloop/domain";
+import { scheduleConflict, guardedOperationSchema, canonicalJson, checkEpisodeReadiness, checkShowReadiness, episodeSchema, parseToml, resolvePublicationTime, showSchema, type ObjectRef, type Operation } from "@castloop/domain";
 import { mediaDigestMatches, readMetadataSource, verifySourceRef } from "./objects";
 import { commitAcceptance, CreationCollision, IdentityConflict, lookupReceipt, nextScheduledAlarm, readShowControl, RevisionConflict, SnapshotChanged, SnapshotNotFound, type MutationIssue, type ShowControl } from "./storage";
 import { stoppedWithdrawalIdentity } from "./publication";
@@ -56,6 +56,7 @@ async function acceptAudio(storage: DurableObjectStorage, bucket: R2Bucket, show
     if (!current || current.deleted || !current.metadata) throw new IdentityConflict("Show does not exist or is deleted");
     const currentRow = sql.exec<{ guid: string; record_json: string }>("SELECT guid, record_json FROM episodes WHERE episode_id = ?", episode_id).toArray()[0];
     if (!currentRow || currentRow.guid !== episodeRecord.guid || (JSON.parse(currentRow.record_json) as EpisodeRecord).deleted) throw new IdentityConflict("Episode does not exist or is deleted");
+    episodeRecord.status = selectedStatus(episodeRecord, JSON.parse(currentRow.record_json), show.type === "serial");
     registerSource(sql, audio, object, operation.operation_id, "audio", facts, episode_id);
     sql.exec("UPDATE episodes SET record_json = ? WHERE episode_id = ?", JSON.stringify(episodeRecord), episode_id);
     setTargetPending(sql, episode_id, desiredIdentity);
@@ -67,7 +68,7 @@ async function acceptAudio(storage: DurableObjectStorage, bucket: R2Bucket, show
 }
 
 export interface EpisodeRecord {
-  record_version: 1; episode_id: string; guid: string; metadata: ObjectRef;
+  record_version: 2; title: string | null; episode_number: number | null; status: import("@castloop/domain").EpisodeStatus; episode_id: string; guid: string; metadata: ObjectRef;
   audio: { ref: ObjectRef; facts: { mime: "audio/mpeg"; duration_ms: number } } | null;
   time: { timezone: string; input_signature: string; instant_ms: number } | null;
   publish: boolean; deleted: boolean;
@@ -245,7 +246,7 @@ async function acceptCover(storage: DurableObjectStorage, bucket: R2Bucket, show
 }
 
 /** Accept supported source revisions; unavailable actions are explicitly rejected. */
-export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: R2Bucket, deliveryBase: string, showId: string, operation: Operation) {
+export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: R2Bucket, deliveryBase: string, showId: string, operation: Operation, replay = false, secondAttempt = false): Promise<import("./storage").AcceptanceResult> {
   const receipt = await lookupReceipt(storage, showId, operation);
   if (receipt) return receipt;
   if (operation.action === "cover.set") return acceptCover(storage, bucket, showId, operation);
@@ -255,13 +256,19 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
   if (!operation.payload.show && !operation.payload.episodes.length) throw new ValidationFailure("Metadata batch has no changes");
   const edit = operation.payload.show;
   const before = readShowControl(storage, showId);
-  if ((before?.revision ?? 0) !== operation.expected_revision) {
+  const guarded = guardedOperationSchema.safeParse(operation);
+  const guards = guarded.success && (guarded.data.payload.show?.mode === "update" || guarded.data.payload.episodes.some(item => item.mode === "update")) ? guarded.data.payload : undefined;
+  const preparedRevision = before?.revision ?? 0;
+  if (operation.expected_revision > preparedRevision || ((!guards || replay) && preparedRevision !== operation.expected_revision)) {
     const retry = await lookupReceipt(storage, showId, operation);
     if (retry) return retry;
+    if (replay && guards) throw new UncertainReplay("Receipt displaced. Inspect the Show and pull before another edit.");
     throw new RevisionConflict("Show revision changed; pull before retrying");
   }
   if (edit?.mode === "create" && before && before.revision > 0) throw new IdentityConflict("Show ID is already in use");
   if ((!edit || edit.mode === "update") && (!before || before.revision === 0 || before.deleted || !before.metadata)) throw new IdentityConflict("Show does not exist or is deleted");
+  const showGuard = guards?.show?.mode === "update" ? guards.show.original_sha256 : undefined;
+  checkGuard(showGuard, before?.metadata, "show.toml");
   const previousShow = before?.metadata ? await loadSelectedShow(bucket, before, showId) : null;
   const existingCover = before?.cover;
   if (operation.payload.episodes.length && previousShow && checkShowReadiness(previousShow, existingCover && existingCover.logical_name === previousShow.artwork ? existingCover.facts : undefined).length) {
@@ -313,12 +320,29 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
     const audioFacts = audio ? { mime: audio.facts.mime, durationMs: audio.facts.duration_ms, size: audio.ref.size } : undefined;
     for (const issue of checkEpisodeReadiness({ ...episode, ...(timezone ? { timezone } : {}) }, show, audioFacts, { acceptedTimeMatches })) issues.push({ code: "publication_invalid", path: `episodes.${episode.id}.${issue.path}`, message: issue.message, severity: "error" });
     const baseIssues = checkEpisodeReadiness({ ...episode, ...(timezone ? { timezone } : {}) }, { ...show, type: "episodic" }, audioFacts, { acceptedTimeMatches });
-    const record: EpisodeRecord = { record_version: 1, episode_id: episode.id, guid: episodeEdit.mode === "create" ? episodeEdit.guid : previous!.guid,
+    const record: EpisodeRecord = { record_version: 2, title: episode.title ?? null, episode_number: episode.episode_number ?? null, status: "draft", episode_id: episode.id, guid: episodeEdit.mode === "create" ? episodeEdit.guid : previous!.guid,
       metadata: episodeEdit.metadata, audio, time, publish: episode.publish ?? false, deleted: false,
       scheduling: { ready: baseIssues.length === 0 && time !== null, serial_ready: !!episode.episode_number } };
     preparedEpisodes.push({ edit: episodeEdit, object, record, desiredIdentity: await episodeIdentity(record) });
   }
-  return commitAcceptance(storage, showId, operation, (sql, current, revision) => {
+  const updates = new Map(guards?.episodes.map(item => [item.episode_id, item]));
+  try {
+    return await commitAcceptance(storage, showId, operation, (sql, current, revision) => {
+    checkGuard(showGuard, current?.metadata, "show.toml");
+    let changed = !!edit && edit.metadata.sha256 !== current?.metadata?.sha256;
+    for (const { record } of preparedEpisodes) {
+      const row = sql.exec<{ record_json: string; state: string | null }>("SELECT e.record_json, o.state FROM episodes e LEFT JOIN publication_outcomes o ON o.target=e.episode_id WHERE e.episode_id=?", record.episode_id).toArray()[0];
+      const previous: EpisodeRecord | null = row ? JSON.parse(row.record_json) : null;
+      const guard = updates.get(record.episode_id);
+      if (guard?.mode === "update" && previous) {
+        checkGuard(guard.original_sha256, previous.metadata, record.episode_id);
+        if (releaseDecision(previous, record.time?.instant_ms ?? null, record.publish, guard, row?.state === "failed", Date.now()))
+          throw new MissingConsent("Rescheduling a published Episode requires --force");
+      }
+      changed ||= !previous || previous.metadata.sha256 !== record.metadata.sha256;
+      record.status = selectedStatus(record, previous, show.type === "serial");
+    }
+    if (guards && !changed) throw new Unchanged(preparedRevision);
     if (edit?.mode === "create" && current && current.revision > 0) throw new IdentityConflict("Show ID is already in use");
     if ((!edit || edit.mode === "update") && (!current || current.deleted || !current.metadata)) throw new IdentityConflict("Show does not exist or is deleted");
     if (wasPublishedIntent && show.publish !== true && operation.payload.confirm_show_stop !== true) throw new ValidationFailure("Stopping an enabled show requires confirmation");
@@ -346,12 +370,52 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
         ON CONFLICT(episode_id) DO UPDATE SET record_json = excluded.record_json`, prepared.record.episode_id, prepared.record.guid, JSON.stringify(prepared.record));
       setTargetPending(sql, prepared.record.episode_id, prepared.desiredIdentity);
     }
-    const control: ShowControl = current ?? { record_version: 1, show_id: showId, revision: 0, metadata: null, cover: null, deleted: false,
+    const control: ShowControl = current ?? { record_version: 2, show_id: showId, revision: 0, metadata: null, cover: null, deleted: false,
       accepted_at: null, last_receipt: null, current_delivery: { base: initialBase!, previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     control.revision = revision;
     if (edit) control.metadata = edit.metadata;
     control.accepted_at = Date.now();
     control.scheduling = { enabled: show.publish === true && showIssues.length === 0, serial: show.type === "serial" };
     return { control, issues, delivery: show.publish === true && issues.length ? "blocked" as const : "pending" as const, alarm: nextScheduledAlarm(sql, control, Date.now()) };
-  });
+    }, preparedRevision);
+  } catch (error) {
+    if (error instanceof RevisionConflict && guards && readShowControl(storage, showId)?.revision !== preparedRevision) {
+      if (replay) throw new UncertainReplay("Receipt displaced. Inspect current metadata.");
+      if (!secondAttempt) return acceptShowMetadata(storage, bucket, deliveryBase, showId, operation, false, true);
+    }
+    throw error;
+  }
+}
+
+export class MissingConsent extends Error {}
+export class UncertainReplay extends Error {}
+export class Unchanged extends Error {
+  constructor(readonly revision: number) { super("No changes"); }
+}
+export function checkGuard(hash: string | undefined, ref: ObjectRef | null | undefined, path: string) {
+  if (hash !== undefined && hash !== ref?.sha256) throw new RevisionConflict(`${path} changed. Pull before editing.`);
+}
+
+export function releaseDecision(previous: EpisodeRecord, proposed: number | null, publish: boolean,
+  guard: { intent: string; proposed_at_ms: number | null; confirm_withdrawal?: boolean }, failed: boolean, now: number) {
+  if ((guard.intent === "schedule" || guard.intent === "publish") && (!publish || proposed === null || guard.proposed_at_ms !== proposed))
+    throw new ValidationFailure("Publication instant does not match intent");
+  if (guard.intent === "unpublish" && publish) throw new ValidationFailure("Unpublish requires publish = false");
+  if (guard.intent === "publish" && proposed !== null && proposed > now) throw new ValidationFailure("Publish requires a due instant");
+  const moved = previous.time?.instant_ms !== proposed || !previous.publish;
+  const scheduling = guard.intent === "schedule" || (publish && moved && proposed !== null && proposed > now);
+  if (!scheduling) return false;
+  const conflict = scheduleConflict(previous.status, proposed!, now, !!guard.confirm_withdrawal, failed);
+  if (conflict === "invalid_time") throw new ValidationFailure("Proposed reservation must be in the future");
+  if (conflict === "delivery_unresolved") throw new RevisionConflict("Delivery unresolved. Check and recover before moving this Episode.");
+  return conflict === "force_required";
+}
+
+function selectedStatus(record: EpisodeRecord, previous: EpisodeRecord | null, serial: boolean): EpisodeRecord["status"] {
+  const ready = record.scheduling?.ready && (!serial || record.scheduling.serial_ready);
+  if (!record.publish) return ready ? "unpublished" : "draft";
+  if (!ready) return "error";
+  if (previous?.publish && previous.time?.instant_ms === record.time?.instant_ms &&
+    (previous.status === "published" || previous.status === "publishing")) return previous.status;
+  return "scheduled";
 }

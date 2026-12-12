@@ -1,4 +1,4 @@
-import { episodeIdPattern, operationFingerprint, operationSchema, showIdPattern, type ObjectRef, type Operation } from "@castloop/domain";
+import { episodeIdPattern, operationFingerprint, compatibleOperationSchema, showIdPattern, type ObjectRef, type Operation } from "@castloop/domain";
 
 /** The JSON columns hold versioned logical records from the shared protocol. */
 export function initializeSchema(storage: DurableObjectStorage): void {
@@ -39,7 +39,7 @@ export interface AcceptanceResult {
   acceptance: "accepted" | "already_accepted"; validation_issues: MutationIssue[]; delivery: DeliveryStatus;
 }
 export interface ShowControl {
-  record_version: 1; show_id: string; revision: number; metadata: ObjectRef | null;
+  record_version: 2; show_id: string; revision: number; metadata: ObjectRef | null;
   cover: { logical_name: string; ref: ObjectRef; facts: { mime: "image/jpeg" | "image/png"; width: number; height: number; color: "rgb"; alpha: false } } | null;
   deleted: boolean; accepted_at: number | null;
   last_receipt: { operation_id: string; fingerprint: string; response: AcceptanceResult } | null;
@@ -144,9 +144,10 @@ export async function commitAcceptance(
   apply: (sql: SqlStorage, current: ShowControl | null, revision: number) => {
     control: ShowControl; issues: MutationIssue[]; delivery: DeliveryStatus; alarm?: number | null;
   },
+  preparedRevision = raw.expected_revision,
 ): Promise<AcceptanceResult> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid show ID");
-  const operation = operationSchema.parse(raw);
+  const operation = compatibleOperationSchema.parse(raw);
   const fingerprint = await operationFingerprint(showId, operation);
   return storage.transaction(async () => {
     const sql = storage.sql;
@@ -159,7 +160,7 @@ export async function commitAcceptance(
       return { ...receipt.response, acceptance: "already_accepted" };
     }
     const revision = row?.revision ?? 0;
-    if (operation.expected_revision !== revision) throw new RevisionConflict("Show revision changed; pull before retrying");
+    if (preparedRevision !== revision) throw new RevisionConflict("Show revision changed; pull before retrying");
     if (revision >= Number.MAX_SAFE_INTEGER) throw new RevisionConflict("Show revision limit reached");
     const plan = apply(sql, current, revision + 1);
     if (plan.control.show_id !== showId || plan.control.revision !== revision + 1) throw new IdentityConflict("Mutation plan has inconsistent identity or revision");
@@ -176,4 +177,10 @@ export async function commitAcceptance(
     }
     return response;
   });
+}
+
+/** Reject incompatible Shows before any management route (including cleanup) or alarm. */
+export function supportedRecords(sql: SqlStorage): boolean {
+  return !sql.exec(`SELECT 1 FROM show_control WHERE json_extract(record_json, '$.record_version') IS NOT 2
+    UNION ALL SELECT 1 FROM episodes WHERE json_extract(record_json, '$.record_version') IS NOT 2 LIMIT 1`).toArray().length;
 }

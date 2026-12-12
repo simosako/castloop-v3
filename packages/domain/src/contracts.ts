@@ -167,3 +167,6 @@ export const guardedResponseSchema = z.discriminatedUnion("acceptance", [
   z.strictObject({ ...protocol, operation_id: uuid.nullable(), acceptance: z.literal("rejected"), issues: z.array(issue).min(1) }),
   z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.literal("uncertain"), issues: z.array(issue).min(1) }),
 ]);
+
+/** Parse either representation without dropping the fields bound to a guarded fingerprint. */
+export const compatibleOperationSchema = z.union([guardedOperationSchema, operationSchema]);

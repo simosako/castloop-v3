@@ -867,7 +867,7 @@ test("export writes a metadata-only envelope and refuses to overwrite an existin
   const ref = { key, etag: '"etag"', size: 7, sha256: "a".repeat(64) };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname !== `/v1/shows/${showId}/export` || request.headers.get("authorization") !== "Bearer admin-test") return new Response(null, { status: 401 });
-    return Response.json({ snapshot_version: 1, show_id: showId, source_revision: 3, show_control: { record_version: 1, show_id: showId, revision: 3, metadata: ref, cover: null, deleted: false, accepted_at: 1,
+    return Response.json({ snapshot_version: 2, show_id: showId, source_revision: 3, show_control: { record_version: 2, show_id: showId, revision: 3, metadata: ref, cover: null, deleted: false, accepted_at: 1,
       last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false }, episodes: [],
       source_assets: [{ record_version: 1, episode_id: null, kind: "show_toml", operation_id: "12345678-1234-4234-8234-123456789abc", ref, stored_at: 1, registered_at: 1, facts: null, state: "present", claim_operation_id: null }], publication_outcomes: [], delivery_refs: [], required_objects: [ref], historical_missing_or_deleted: [] });
   } });
@@ -885,7 +885,7 @@ test("export writes a metadata-only envelope and refuses to overwrite an existin
     expect({ code: first.code, error: first.error }).toEqual({ code: 0, error: "" });
     expect(first.output).toContain("Source objects remain in R2");
     const original = await readFile(path, "utf8");
-    expect(JSON.parse(original)).toMatchObject({ format_version: 1, installation: { management_bucket: "private-source", delivery_bucket: "private-delivery" }, shows: [{ show_id: showId, required_objects: [ref] }] });
+    expect(JSON.parse(original)).toMatchObject({ format_version: 2, installation: { management_bucket: "private-source", delivery_bucket: "private-delivery" }, shows: [{ show_id: showId, required_objects: [ref] }] });
     expect(original).not.toContain("admin-test");
     expect((await run()).code).toBe(1);
     expect(await readFile(path, "utf8")).toBe(original);
@@ -903,10 +903,10 @@ test("restore previews a stopped target and replays the same staged request afte
   const root = await mkdtemp(join(tmpdir(), "castloop-restore-command-"));
   const showId = "s-01234567", sourceId = "12345678-1234-4234-8234-123456789abc";
   const ref = { key: `${showId}/_versions/${sourceId}/show.toml`, etag: '"source"', size: 7, sha256: "a".repeat(64) };
-  const control = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
+  const control = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
     current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
   const asset = { record_version: 1, episode_id: null, kind: "show_toml", operation_id: sourceId, ref, stored_at: 1, registered_at: 1, facts: null, state: "present", claim_operation_id: null };
-  const snapshot = { snapshot_version: 1, show_id: showId, source_revision: 1, show_control: control, episodes: [], source_assets: [asset], publication_outcomes: [], delivery_refs: [], required_objects: [ref], historical_missing_or_deleted: [] };
+  const snapshot = { snapshot_version: 2, show_id: showId, source_revision: 1, show_control: control, episodes: [], source_assets: [asset], publication_outcomes: [], delivery_refs: [], required_objects: [ref], historical_missing_or_deleted: [] };
   let stored: Uint8Array | undefined, digest = "", stagePath = "";
   const requests: unknown[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -927,7 +927,7 @@ test("restore previews a stopped target and replays the same staged request afte
     await initWorkspace(root);
     for (const [name, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "source-bucket"], ["delivery_bucket", "delivery-bucket"]]) await setConfigValue(root, name!, value!);
     const path = join(root, "snapshot.json");
-    await writeFile(path, JSON.stringify({ format_version: 1, created_at: 1, installation: { management_origin: server.url.origin, management_bucket: "source-bucket", delivery_bucket: "delivery-bucket" }, shows: [snapshot] }));
+    await writeFile(path, JSON.stringify({ format_version: 2, created_at: 1, installation: { management_origin: server.url.origin, management_bucket: "source-bucket", delivery_bucket: "delivery-bucket" }, shows: [snapshot] }));
     const binary = resolve(import.meta.dir, "../../../dist/castloop");
     async function run(...args: string[]) {
       const process = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });

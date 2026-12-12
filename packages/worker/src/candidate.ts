@@ -45,7 +45,7 @@ export async function prepareCandidate(storage: DurableObjectStorage, bucket: R2
       "SELECT e.episode_id, e.guid, e.record_json, o.state, o.record_json AS outcome_json FROM episodes e LEFT JOIN publication_outcomes o ON o.target = e.episode_id ORDER BY e.episode_id").toArray();
     const episodes: CapturedEpisode[] = rows.map(row => {
       const record = JSON.parse(row.record_json) as EpisodeRecord;
-      if (record.record_version !== 1 || record.episode_id !== row.episode_id || record.guid !== row.guid || typeof record.deleted !== "boolean" || typeof record.publish !== "boolean") throw new IdentityConflict("Episode record identity is inconsistent");
+      if (record.record_version !== 2 || record.episode_id !== row.episode_id || record.guid !== row.guid || typeof record.deleted !== "boolean" || typeof record.publish !== "boolean") throw new IdentityConflict("Episode record identity is inconsistent");
       const outcome = row.outcome_json ? JSON.parse(row.outcome_json) as { target?: string; state?: string; desired_identity?: string } : null;
       if (!outcome || outcome.target !== record.episode_id || outcome.state !== row.state || typeof outcome.desired_identity !== "string") throw new IdentityConflict("Episode publication outcome is inconsistent");
       return { record, failed: row.state === "failed", desiredIdentity: outcome.desired_identity };

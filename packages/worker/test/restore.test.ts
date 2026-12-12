@@ -19,7 +19,7 @@ test("restore validates sources and safety guards, then installs a held snapshot
   const coverFacts = { mime: "image/png" as const, width: 1400, height: 1400, color: "rgb" as const, alpha: false as const };
   const stub = env.SHOWS.getByName(showId);
   const snapshot = await runInDurableObject(stub, async (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: { logical_name: "cover.png", ref: coverRef, facts: coverFacts }, deleted: false, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: { logical_name: "cover.png", ref: coverRef, facts: coverFacts }, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     const asset = { record_version: 1, episode_id: null, kind: "show_toml", operation_id: sourceId, ref, stored_at: 1, registered_at: 1, facts: null, state: "present", claim_operation_id: null };
@@ -33,7 +33,7 @@ test("restore validates sources and safety guards, then installs a held snapshot
     expect(state.storage.sql.exec("SELECT * FROM source_pins").toArray()).toHaveLength(0);
   });
   await env.MANAGEMENT_BUCKET.put(coverKey, "cover", { customMetadata: { sha256: coverSha } });
-  const envelope = { format_version: 1, created_at: 1, installation: { management_origin: "https://management.example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [snapshot] };
+  const envelope = { format_version: 2, created_at: 1, installation: { management_origin: "https://management.example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [snapshot] };
   const bytes = new TextEncoder().encode(JSON.stringify(envelope));
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), value => value.toString(16).padStart(2, "0")).join("");
   const stagedKey = `${showId}/_maintenance/${restoreId}/restore.json`;
@@ -87,7 +87,7 @@ test("resuming a restored deleted show keeps it withdrawn and does not schedule"
   const ref = { key: `${showId}/old.toml`, etag: '"etag"', size: 3, sha256: "a".repeat(64) };
   const stub = env.SHOWS.getByName(showId);
   await runInDurableObject(stub, (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: true, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: true, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: true };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
   });
@@ -110,7 +110,7 @@ test("restore rejects a source claimed for cleanup during validation", async () 
   const object = await env.MANAGEMENT_BUCKET.put(key, "source");
   const ref = { key, etag: object!.httpEtag, size: object!.size, sha256: "a".repeat(64) };
   await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     const asset = { record_version: 1, episode_id: null, kind: "show_toml", operation_id: sourceId, ref, stored_at: 1, registered_at: 1, facts: null, state: "present", claim_operation_id: null };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
@@ -118,7 +118,7 @@ test("restore rejects a source claimed for cleanup during validation", async () 
     const snapshot = await exportShow(state.storage, env.MANAGEMENT_BUCKET, showId);
     // Model restoration into an absent Show with an existing inventoried source.
     state.storage.sql.exec("DELETE FROM show_control");
-    const envelope = { format_version: 1, created_at: 1, installation: { management_origin: "https://management.example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [snapshot] };
+    const envelope = { format_version: 2, created_at: 1, installation: { management_origin: "https://management.example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [snapshot] };
     const bytes = new TextEncoder().encode(JSON.stringify(envelope));
     const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), value => value.toString(16).padStart(2, "0")).join("");
     const stagedKey = `${showId}/_maintenance/${restoreId}/restore.json`;

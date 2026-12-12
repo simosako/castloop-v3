@@ -135,6 +135,9 @@ export async function applyCandidate(storage: DurableObjectStorage, bucket: R2Bu
     const outcome: Outcome = { record_version: 1, target: "feed", desired_identity: feedIdentity, applied_identity: prior?.applied_identity ?? null,
       attempt_revision: null, state: "pending", trigger, error: null, notification: null };
     storage.sql.exec("INSERT INTO publication_outcomes (target, state, record_json) VALUES ('feed', 'pending', ?) ON CONFLICT(target) DO UPDATE SET state = excluded.state, record_json = excluded.record_json", JSON.stringify(outcome));
+    for (const id of unresolvedEligible) {
+      storage.sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.status', 'publishing') WHERE episode_id=? AND json_extract(record_json, '$.status') != 'published'", id);
+    }
     return { refs, unresolvedEligible, unresolvedWithdrawal, skip: false, recoverCover: prior?.state !== "applied" };
   });
   if (!before) return "pending";
@@ -272,6 +275,9 @@ export async function applyCandidate(storage: DurableObjectStorage, bucket: R2Bu
           outcome.notification = null;
         }
       }
+      const status = failure || item.state === "failed" || item.state === "invalid" ? "error"
+        : item.state === "eligible" ? "published" : item.state === "scheduled" ? "scheduled" : null;
+      if (status) storage.sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.status', ?) WHERE episode_id=? AND json_extract(record_json, '$.status') != ?", status, item.id, status);
       storage.sql.exec("UPDATE publication_outcomes SET state = ?, record_json = ? WHERE target = ?", outcome.state, JSON.stringify(outcome), item.id);
     }
     if (!failure) {

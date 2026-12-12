@@ -20,8 +20,8 @@ export async function exportShows(root: string, destination: string, onlyShow?: 
   for (const showId of ids) shows.push(await fetchShowExport(config.management_url, secrets.admin_token, showId));
   const created_at = Date.now();
   const installation = { management_origin: config.management_url, management_bucket: config.management_bucket, delivery_bucket: config.delivery_bucket };
-  for (const show of shows) if (Buffer.byteLength(JSON.stringify({ format_version: 1, created_at, installation, shows: [show] })) > 16 * 1024 * 1024) throw new Error(`Show ${show.show_id} export exceeds the 16 MiB restore limit`);
-  const output = JSON.stringify({ format_version: 1, created_at, installation, shows }, null, 2) + "\n";
+  for (const show of shows) if (Buffer.byteLength(JSON.stringify({ format_version: 2, created_at, installation, shows: [show] })) > 16 * 1024 * 1024) throw new Error(`Show ${show.show_id} export exceeds the 16 MiB restore limit`);
+  const output = JSON.stringify({ format_version: 2, created_at, installation, shows }, null, 2) + "\n";
   const temp = `${destination}.${crypto.randomUUID()}.tmp`;
   try {
     await writeFile(temp, output, { flag: "wx", mode: 0o600 });

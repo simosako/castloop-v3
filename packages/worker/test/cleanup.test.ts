@@ -18,7 +18,7 @@ test("cleanup retires only old unreferenced sources and completes only after con
   }));
   const stub = env.SHOWS.getByName(showId);
   await runInDurableObject(stub, async (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: refs[0]!, cover: null, deleted: false, accepted_at: 1,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: refs[0]!, cover: null, deleted: false, accepted_at: 1,
       last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     for (let i = 0; i < refs.length; i++) {
@@ -28,7 +28,7 @@ test("cleanup retires only old unreferenced sources and completes only after con
     }
     state.storage.sql.exec("INSERT INTO delivery_refs VALUES ('feed', ?)", JSON.stringify({ sources: [refs[1]] }));
     state.storage.sql.exec("INSERT INTO source_pins VALUES (?, 'active')", refs[2]!.key);
-    const episode = { record_version: 1, episode_id: episodeId, guid: "guid", metadata: refs[3], audio: null, deleted: false, publish: false, time: null };
+    const episode = { record_version: 2, title: null, episode_number: null, status: "draft", episode_id: episodeId, guid: "guid", metadata: refs[3], audio: null, deleted: false, publish: false, time: null };
     state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episodeId, "guid", JSON.stringify(episode));
     const result = claimCleanup(state.storage, showId, cleanupId, refs, 2, now);
     expect(result.claimed).toEqual([refs[5]]);
@@ -49,7 +49,7 @@ test("cleanup fails closed for incomplete Show withdrawal and malformed delivery
   const object = await env.MANAGEMENT_BUCKET.put(key, "old");
   const ref = { key, etag: object!.httpEtag, size: object!.size, sha256: "a".repeat(64) };
   await runInDurableObject(env.SHOWS.getByName(showId), (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: true, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: true, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     const asset = { record_version: 1, episode_id: null, kind: "show_toml", operation_id: operationId, ref, stored_at: 0, state: "present", claim_operation_id: null };
@@ -67,10 +67,10 @@ test("deleted Episode sources stay protected until its withdrawal succeeds", asy
   const object = await env.MANAGEMENT_BUCKET.put(key, "audio");
   const ref = { key, etag: object!.httpEtag, size: object!.size, sha256: "a".repeat(64) };
   await runInDurableObject(env.SHOWS.getByName(showId), (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
-    const episode = { record_version: 1, episode_id: episodeId, guid: "guid", metadata: ref, audio: { ref }, deleted: true, publish: false, time: null };
+    const episode = { record_version: 2, title: null, episode_number: null, status: "draft", episode_id: episodeId, guid: "guid", metadata: ref, audio: { ref }, deleted: true, publish: false, time: null };
     state.storage.sql.exec("INSERT INTO episodes VALUES (?, 'guid', ?)", episodeId, JSON.stringify(episode));
     const asset = { record_version: 1, episode_id: episodeId, kind: "audio", operation_id: operationId, ref, stored_at: 0, state: "present", claim_operation_id: null };
     state.storage.sql.exec("INSERT INTO source_assets VALUES (?, 'present', NULL, ?)", key, JSON.stringify(asset));

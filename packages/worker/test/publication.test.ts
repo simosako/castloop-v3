@@ -9,7 +9,7 @@ import { applyCandidate, withdrawDeletedShow } from "../src/publication";
 function seed(state: DurableObjectState, showId: string, deleted: boolean): void {
   const ref = { key: "source", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   const response = { protocol_version: 1 as const, operation_id: "12345678-1234-4234-8234-123456789abc", accepted_revision: 1, acceptance: "accepted" as const, validation_issues: [], delivery: "pending" as const };
-  const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted, accepted_at: 1,
+  const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted, accepted_at: 1,
     last_receipt: { operation_id: response.operation_id, fingerprint: "hash", response }, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
   const outcome = { record_version: 1, target: "show-withdrawal", desired_identity: "a".repeat(64), applied_identity: null, attempt_revision: null, state: "pending", trigger: "acceptance", error: null, notification: null };
   state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
@@ -60,7 +60,7 @@ test("an alarm overlapping an older batch retains a due reservation", async () =
     const control = JSON.parse(state.storage.sql.exec<{ record_json: string }>("SELECT record_json FROM show_control").one().record_json) as ShowControl;
     control.scheduling = { enabled: true, serial: false };
     state.storage.sql.exec("UPDATE show_control SET record_json = ?", JSON.stringify(control));
-    state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episodeId, "stable-guid", JSON.stringify({ deleted: false, publish: true, time: { instant_ms: Date.now() - 1000 }, scheduling: { ready: true, serial_ready: true } }));
+    state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episodeId, "stable-guid", JSON.stringify({ record_version: 2, deleted: false, publish: true, time: { instant_ms: Date.now() - 1000 }, scheduling: { ready: true, serial_ready: true } }));
     state.storage.sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", episodeId, JSON.stringify({ target: episodeId, state: "pending" }));
     Object.assign(instance, { runner: Promise.resolve("pending") });
     await instance.alarm();

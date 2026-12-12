@@ -13,7 +13,7 @@ test("show listing verifies discovered prefixes against durable state", async ()
   for (const [showId, isDeleted] of [[live, false], [deleted, true]] as const) {
     await env.MANAGEMENT_BUCKET.put(`${showId}/source`, "private");
     await runInDurableObject(env.SHOWS.getByName(showId), (_instance: ShowDO, state) => {
-      const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: isDeleted, accepted_at: 1,
+      const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: isDeleted, accepted_at: 1,
         last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
       state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     });
@@ -40,7 +40,7 @@ test("snapshot endpoint requires a token and reads the deterministically address
   const stub = env.SHOWS.getByName(showId);
   await runInDurableObject(stub, (_instance: ShowDO, state) => {
     const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false,
       accepted_at: 1, last_receipt: null, current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, ?, ?)", showId, 1, JSON.stringify(control));
   });
@@ -398,7 +398,7 @@ test("accepted show and audio changes invoke the publication executor through th
     await send(19, crypto.randomUUID(), "show.delete", { confirmed: true });
     expect(await env.DELIVERY_BUCKET.head(`${showId}/feed.xml`)).toBeNull();
     const restoreId = crypto.randomUUID();
-    const envelope = JSON.stringify({ format_version: 1, created_at: Date.now(), installation: { management_origin: "https://example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [sourceSnapshot] });
+    const envelope = JSON.stringify({ format_version: 2, created_at: Date.now(), installation: { management_origin: "https://example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [sourceSnapshot] });
     const staged = await put(`${showId}/_maintenance/${restoreId}/restore.json`, envelope);
     const restored = await SELF.fetch(`https://example.test/v1/shows/${showId}/restore`, { method: "POST", headers,
       body: JSON.stringify({ protocol_version: 1, operation_id: restoreId, expected_revision: 20, snapshot: staged, replace: true, confirmed: true }) });

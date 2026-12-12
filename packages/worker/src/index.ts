@@ -1,8 +1,9 @@
+import { managementRead } from "./management";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { configuredHttpsOrigin } from "@castloop/domain";
-import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, operationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
-import { commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
-import { acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
+import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
+import { supportedRecords, commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
+import { MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
 import { applyCandidate, hasCurrentWithdrawal, stoppedWithdrawalIdentity, withdrawDeletedShow } from "./publication";
 import { prepareCandidate } from "./candidate";
 import { SourceIdentityError, SourceMetadataError } from "./objects";
@@ -36,6 +37,20 @@ export class ShowDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => initializeSchema(ctx.storage));
   }
 
+  compatible() { return supportedRecords(this.ctx.storage.sql); }
+
+  async management(showId: string, resource: string, query: string, preview?: unknown) {
+    try {
+      return { ok: true as const, data: await managementRead(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, resource, query, preview) };
+    } catch (error) {
+      if (error instanceof SnapshotNotFound) return { ok: false as const, status: 404, code: "not_found", message: error.message };
+      if (error instanceof RevisionConflict) return { ok: false as const, status: 409, code: "selection_changed", message: error.message };
+      if (error instanceof ValidationFailure || error instanceof RangeError || (error instanceof Error && error.name === "ZodError"))
+        return { ok: false as const, status: 400, code: "malformed_input", message: error.message };
+      throw error;
+    }
+  }
+
   async publicRoute(showId: string): Promise<{ state: "serve" | "missing" | "redirect"; base: string | null }> {
     const control = readShowControl(this.ctx.storage, showId);
     if (!control?.metadata || !control.revision || control.deleted || control.restore_hold) return { state: "missing", base: null };
@@ -48,6 +63,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   snapshot(showId: string, cursor?: string) {
+    if (!this.compatible()) return { ok: false as const, status: 409, code: "unsupported_data_version", message: "Unsupported Show data" };
     try { return { ok: true as const, data: readSnapshot(this.ctx.storage, showId, cursor) }; }
     catch (error) {
       if (error instanceof SnapshotChanged) return { ok: false as const, status: 409, code: "snapshot_revision_changed", message: error.message };
@@ -201,12 +217,12 @@ export class ShowDO extends DurableObject<Env> {
     }
   }
 
-  async operation(showId: string, raw: Operation) {
+  async operation(showId: string, raw: Operation, replay = false) {
     try {
-      const operation = operationSchema.parse(raw);
+      const operation = compatibleOperationSchema.parse(raw);
       const data = operation.action === "delivery.set"
         ? await this.acceptDelivery(showId, operation)
-        : await acceptShowMetadata(this.ctx.storage, this.env.MANAGEMENT_BUCKET, this.env.DELIVERY_BASE, showId, operation);
+        : await acceptShowMetadata(this.ctx.storage, this.env.MANAGEMENT_BUCKET, this.env.DELIVERY_BASE, showId, operation, replay);
       if (data.acceptance === "accepted") {
         let delivery: "applied" | "scheduled" | "failed" | "pending" | "blocked" = "pending";
         try { delivery = await this.runPublication(showId, "acceptance"); }
@@ -229,6 +245,9 @@ export class ShowDO extends DurableObject<Env> {
     }
     catch (error) {
       if (error instanceof RevisionConflict) return { ok: false as const, status: 409, code: "revision_conflict", message: error.message };
+      if (error instanceof MissingConsent) return { ok: false as const, status: 409, code: "confirmation_required", message: error.message };
+      if (error instanceof UncertainReplay) return { ok: false as const, status: 409, code: "outcome_uncertain", message: error.message };
+      if (error instanceof Unchanged) return { ok: true as const, data: { protocol_version: 1, acceptance: "unchanged" as const, operation_id: raw.operation_id, revision: error.revision } };
       if (error instanceof CreationCollision) return { ok: false as const, status: 409, code: "identity_conflict", message: error.message, path: error.path };
       if (error instanceof IdentityConflict || error instanceof SourceIdentityError) return { ok: false as const, status: 409, code: "identity_conflict", message: error.message };
       if (error instanceof SourceMetadataError) return { ok: false as const, status: 400, code: "malformed_input", message: error.message };
@@ -280,6 +299,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    if (!this.compatible()) { console.error("unsupported_data_version"); return; }
     const row = this.ctx.storage.sql.exec<{ show_id: string }>("SELECT show_id FROM show_control WHERE singleton = 1").toArray()[0];
     if (!row) return;
     try {
@@ -450,6 +470,25 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (!(await isAuthorized(request, env.ADMIN_TOKEN))) return issue(401, "unauthorized", "Authentication required");
     const url = new URL(request.url);
+    const scoped = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/(.+)$/.exec(url.pathname);
+    if (scoped) {
+      const [, showId, resource] = scoped;
+      const stub = env.SHOWS.getByName(showId);
+      try {
+        if (!await stub.compatible()) return issue(409, "unsupported_data_version", "Unsupported Show data");
+        if ((request.method === "GET" && /^(info|episodes(\/e-[0-9abcdefghjkmnpqrstvwxyz]{8})?)$/.test(resource)) ||
+            (request.method === "POST" && resource === "preview")) {
+          if (resource !== "episodes" && url.search) return issue(400, "malformed_input", "Unexpected query");
+          let body: unknown;
+          if (resource === "preview") {
+            try { body = await readBoundedJson(request); }
+            catch (e) { return e instanceof BodyTooLarge ? issue(413, "preview_too_large", "Preview exceeds 1 MiB") : issue(400, "malformed_input", "Invalid preview"); }
+          }
+          const result = await stub.management(showId, resource, url.search, body);
+          return result.ok ? Response.json(result.data, { headers: { "Cache-Control": "no-store" } }) : issue(result.status, result.code, result.message);
+        }
+      } catch { return issue(503, "dependency_unavailable", "Show state unavailable"); }
+    }
     const resume = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/restore-resume$/.exec(url.pathname);
     if (resume && (request.method === "GET" || request.method === "POST")) {
       if (url.search) return issue(400, "malformed_input", "Unexpected query parameters");
@@ -505,7 +544,7 @@ export default {
           try {
             const result = await env.SHOWS.getByName(showId).snapshot(showId);
             if (result.ok) shows.push({ show_id: showId, revision: result.data.revision, deleted: result.data.show.deleted });
-            else if (result.status !== 404) issues.push({ code: "dependency_unavailable", path: showId, message: result.message, severity: "error" });
+            else if (result.status !== 404) issues.push({ code: result.code, path: showId, message: result.message, severity: "error" });
           } catch { issues.push({ code: "dependency_unavailable", path: showId, message: "Show state is unavailable", severity: "error" }); }
         }
         return Response.json({ protocol_version: 1, shows, incomplete: issues.length > 0, issues, next_cursor: page.truncated ? page.cursor : null }, { headers: { "Cache-Control": "no-store" } });
@@ -587,14 +626,15 @@ export default {
     }
     const mutation = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/operations$/.exec(url.pathname);
     if (request.method === "POST" && mutation) {
-      if (url.search) return rejected(400, "malformed_input", "Unexpected query parameters", null);
+      if (url.search && url.search !== "?retry=1") return rejected(400, "malformed_input", "Unexpected query parameters", null);
       let body: unknown;
       try { body = await readBoundedJson(request); }
       catch (error) { return rejected(error instanceof BodyTooLarge ? 413 : 400, error instanceof BodyTooLarge ? "size_limit" : "malformed_input", "Invalid or oversized request body", null); }
-      const parsed = operationSchema.safeParse(body);
+      const parsed = compatibleOperationSchema.safeParse(body);
       if (!parsed.success) return rejected(400, "malformed_input", "Invalid operation", null);
       try {
-        const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data);
+        const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data, url.search === "?retry=1");
+        if (!result.ok && result.code === "outcome_uncertain") return Response.json({ protocol_version: 1, operation_id: parsed.data.operation_id, acceptance: "uncertain", issues: [{ code: result.code, message: result.message, path: "", severity: "error" }] }, { status: 409, headers: { "Cache-Control": "no-store" } });
         if (!result.ok) return rejected(result.status, result.code, result.message, parsed.data.operation_id, "path" in result ? result.path : "");
         return Response.json(result.data, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {

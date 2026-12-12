@@ -12,7 +12,7 @@ export async function exportShow(storage: DurableObjectStorage, bucket: R2Bucket
     if (!control || !control.metadata || !control.revision) throw new SnapshotNotFound("Show not found");
     const episodes = storage.sql.exec<{ episode_id: string; guid: string; record_json: string }>("SELECT episode_id, guid, record_json FROM episodes ORDER BY episode_id").toArray().map(row => {
       const record = JSON.parse(row.record_json) as EpisodeRecord;
-      if (record.record_version !== 1 || record.episode_id !== row.episode_id || record.guid !== row.guid || typeof record.deleted !== "boolean") throw new IdentityConflict("Episode record is inconsistent");
+      if (record.record_version !== 2 || record.episode_id !== row.episode_id || record.guid !== row.guid || typeof record.deleted !== "boolean") throw new IdentityConflict("Episode record is inconsistent");
       return record;
     });
     const source_assets = storage.sql.exec<{ object_key: string; state: string; claim_operation_id: string | null; record_json: string }>("SELECT object_key, state, claim_operation_id, record_json FROM source_assets ORDER BY object_key").toArray().map(row => {
@@ -51,7 +51,7 @@ export async function exportShow(storage: DurableObjectStorage, bucket: R2Bucket
       if (!asset || asset.state !== "present" || canonicalJson(asset.ref) !== canonicalJson(ref)) throw new IdentityConflict("Required source is missing, retired or inconsistent");
       storage.sql.exec("INSERT INTO source_pins (object_key, execution_id) VALUES (?, ?)", ref.key, executionId);
     }
-    return { snapshot_version: 1 as const, show_id: showId, source_revision: control.revision, show_control: control, episodes, source_assets, publication_outcomes, delivery_refs,
+    return { snapshot_version: 2 as const, show_id: showId, source_revision: control.revision, show_control: control, episodes, source_assets, publication_outcomes, delivery_refs,
       required_objects: [...required.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
       historical_missing_or_deleted: source_assets.filter(asset => asset.state === "missing" || asset.state === "deleted").map(asset => asset.ref!.key) };
   });

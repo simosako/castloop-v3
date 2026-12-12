@@ -13,7 +13,7 @@ test("export captures required identities, protects sources during validation an
   const ref = { key, etag: object!.httpEtag, size: object!.size, sha256: "a".repeat(64) };
   const stub = env.SHOWS.getByName(showId);
   await runInDurableObject(stub, async (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: ref, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     const asset = { record_version: 1, episode_id: null, kind: "show_toml", operation_id: op, ref, stored_at: 0, registered_at: 1, facts: null, state: "present", claim_operation_id: null };
@@ -24,7 +24,7 @@ test("export captures required identities, protects sources during validation an
       return env.MANAGEMENT_BUCKET.head(name);
     } } as R2Bucket;
     const snapshot = await exportShow(state.storage, wrapper, showId);
-    expect(snapshot).toMatchObject({ snapshot_version: 1, show_id: showId, source_revision: 1, required_objects: [ref], historical_missing_or_deleted: [] });
+    expect(snapshot).toMatchObject({ snapshot_version: 2, show_id: showId, source_revision: 1, required_objects: [ref], historical_missing_or_deleted: [] });
     expect(snapshot.source_assets).toHaveLength(1);
     expect(state.storage.sql.exec("SELECT object_key FROM source_pins").toArray()).toHaveLength(0);
   });
@@ -49,7 +49,7 @@ test("an export pins an old version after the selected source changes", async ()
     return { key, etag: object!.httpEtag, size: object!.size, sha256: "a".repeat(64) };
   }));
   await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, state) => {
-    const control: ShowControl = { record_version: 1, show_id: showId, revision: 1, metadata: refs[0]!, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
+    const control: ShowControl = { record_version: 2, show_id: showId, revision: 1, metadata: refs[0]!, cover: null, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     for (const [index, operation] of [oldOp, newOp].entries()) {

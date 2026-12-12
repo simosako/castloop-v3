@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canonicalJson, objectRefSchema } from "./contracts";
+import { canonicalJson, objectRefSchema, preparedRef, episodeStatusSchema } from "./contracts";
 import { episodeIdPattern, showIdPattern } from "./identity";
 
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -12,13 +12,13 @@ const audioFacts = z.strictObject({ mime: z.literal("audio/mpeg"), duration_ms: 
 const coverFacts = z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) });
 const issue = z.strictObject({ code: text, path: z.string(), message: text, severity: z.enum(["error", "warning"]) });
 const receiptResponse = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, accepted_revision: positive, acceptance: z.enum(["accepted", "already_accepted"]), validation_issues: z.array(issue), delivery: z.enum(["applied", "scheduled", "pending", "blocked", "failed"]) });
-const control = z.strictObject({ record_version: z.literal(1), show_id: showId, revision: positive, metadata: objectRefSchema,
+const control = z.strictObject({ record_version: z.literal(2), show_id: showId, revision: positive, metadata: preparedRef,
   cover: z.strictObject({ logical_name: text, ref: objectRefSchema, facts: coverFacts }).nullable(), deleted: z.boolean(), accepted_at: integer.nullable(),
   last_receipt: z.strictObject({ operation_id: uuid, fingerprint: text, response: receiptResponse }).nullable(),
   current_delivery: z.strictObject({ base: text, previous_base: text.nullable(), migration_operation_id: uuid.nullable(), applied_revision: integer }),
   pending_delivery: z.strictObject({ base: text, migration_operation_id: uuid, accepted_revision: positive }).nullable(), restore_hold: z.boolean(),
   scheduling: z.strictObject({ enabled: z.boolean(), serial: z.boolean() }).optional() });
-const episode = z.strictObject({ record_version: z.literal(1), episode_id: episodeId, guid: text, metadata: objectRefSchema,
+const episode = z.strictObject({ record_version: z.literal(2), episode_id: episodeId, guid: text, metadata: preparedRef, title: z.string().nullable(), episode_number: positive.nullable(), status: episodeStatusSchema,
   audio: z.strictObject({ ref: objectRefSchema, facts: audioFacts }).nullable(), time: z.strictObject({ timezone: text, input_signature: text, instant_ms: integer }).nullable(),
   publish: z.boolean(), deleted: z.boolean(), scheduling: z.strictObject({ ready: z.boolean(), serial_ready: z.boolean() }).optional() });
 const asset = z.strictObject({ record_version: z.literal(1), episode_id: episodeId.nullable(), kind: z.enum(["show_toml", "episode_toml", "audio", "cover", "maintenance"]),
@@ -31,7 +31,7 @@ const feedEntry = z.strictObject({ id: episodeId, identity: text, metadata: obje
 const feedSnapshot = z.strictObject({ show: objectRefSchema, cover: objectRefSchema, coverPath: text, base: text, episodes: z.array(feedEntry) });
 const delivery = z.strictObject({ record_version: z.literal(1), target: text, identity: text, sources: z.array(objectRefSchema), public_paths: z.array(text), applied_at: integer, snapshot: feedSnapshot.optional() });
 
-export const showExportSchema = z.strictObject({ snapshot_version: z.literal(1), show_id: showId, source_revision: positive, show_control: control, episodes: z.array(episode),
+export const showExportSchema = z.strictObject({ snapshot_version: z.literal(2), show_id: showId, source_revision: positive, show_control: control, episodes: z.array(episode),
   source_assets: z.array(asset), publication_outcomes: z.array(outcome), delivery_refs: z.array(delivery), required_objects: z.array(objectRefSchema), historical_missing_or_deleted: z.array(text) }).superRefine((snapshot, context) => {
   const fail = (message: string) => context.addIssue({ code: "custom", message });
   if (snapshot.show_control.show_id !== snapshot.show_id || snapshot.show_control.revision !== snapshot.source_revision) fail("Show identity or revision mismatch");
@@ -85,7 +85,7 @@ export const showExportSchema = z.strictObject({ snapshot_version: z.literal(1),
   if (historical.length !== snapshot.historical_missing_or_deleted.length || historical.some(key => !snapshot.historical_missing_or_deleted.includes(key))) fail("Historical source manifest mismatch");
 });
 
-export const exportEnvelopeSchema = z.strictObject({ format_version: z.literal(1), created_at: integer,
+export const exportEnvelopeSchema = z.strictObject({ format_version: z.literal(2), created_at: integer,
   installation: z.strictObject({ management_origin: text, management_bucket: text, delivery_bucket: text }), shows: z.array(showExportSchema) })
   .refine(value => new Set(value.shows.map(show => show.show_id)).size === value.shows.length, "Duplicate show ID");
 export type ShowExport = z.infer<typeof showExportSchema>;

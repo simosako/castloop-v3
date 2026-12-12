@@ -61,7 +61,7 @@ test("an older notification cannot overwrite a newer failure", async () => {
 test("a failure remains eligible for notification when a newer revision is accepted", async () => {
   const id = "s-23456789";
   await runInDurableObject(env.SHOWS.getByName(id), async (instance: ShowDO, state) => {
-    const control = { record_version: 1, show_id: id, revision: 1, metadata: null, cover: null, deleted: false, accepted_at: 1,
+    const control = { record_version: 2, show_id: id, revision: 1, metadata: null, cover: null, deleted: false, accepted_at: 1,
       last_receipt: null, current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", id, JSON.stringify(control));
     const target = instance as unknown as { publishOnce: () => Promise<"failed">; runPublication: (show: string, trigger: "acceptance") => Promise<string>; env: Omit<Env, "EMAIL_FROM" | "EMAIL_TO"> & { EMAIL_FROM: string; EMAIL_TO: string } };

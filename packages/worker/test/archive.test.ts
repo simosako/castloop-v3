@@ -33,7 +33,7 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
     const sql = state.storage.sql;
     const asset = (ref: typeof show) => sql.exec("INSERT INTO source_assets VALUES (?, 'present', NULL, ?)", ref.key, JSON.stringify({ state: "present", ref }));
     asset(show); asset(cover);
-    const control = { record_version: 1, show_id: showId, revision: 1, metadata: show, cover: { logical_name: "cover.png", ref: cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }, deleted: false, accepted_at: 1, last_receipt: null,
+    const control = { record_version: 2, show_id: showId, revision: 1, metadata: show, cover: { logical_name: "cover.png", ref: cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }, deleted: false, accepted_at: 1, last_receipt: null,
       current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
     sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", showId, JSON.stringify(control));
     for (let index = 0; index < 2000; index++) {
@@ -44,7 +44,7 @@ test("builds complete 100-, 1000- and 2000-episode candidates from SQLite and bo
       asset(metadata); asset(audio);
       const parsed = parseToml(text) as { published_at: unknown };
       const guid = `urn:uuid:episode-${index}`;
-      const record = { record_version: 1, episode_id: id, guid, metadata, audio: { ref: audio, facts: { mime: "audio/mpeg", duration_ms: 1000 } },
+      const record = { record_version: 2, title: null, episode_number: null, status: "draft", episode_id: id, guid, metadata, audio: { ref: audio, facts: { mime: "audio/mpeg", duration_ms: 1000 } },
         time: { timezone: "UTC", input_signature: canonicalJson({ published_at: String(parsed.published_at), timezone: "UTC" }), instant_ms: 1577836800000 }, publish: true, deleted: false };
       sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", id, guid, JSON.stringify(record));
       sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", id, JSON.stringify({ target: id, state: "pending", desired_identity: `identity-${index}` }));
