@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { episodeIdPattern } from "./identity";
+import { episodeIdPattern, showIdPattern } from "./identity";
 
 const id = z.string().regex(episodeIdPattern);
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -11,7 +11,7 @@ export const objectRefSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 export type ObjectRef = z.infer<typeof objectRefSchema>;
-const preparedRef = objectRefSchema.extend({ sha256: z.string().regex(/^[0-9a-f]{64}$/) });
+export const preparedRef = objectRefSchema.extend({ sha256: z.string().regex(/^[0-9a-f]{64}$/) });
 const showEdit = z.strictObject({ mode: z.enum(["create", "update"]), metadata: preparedRef });
 const episodeEdit = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("create"), episode_id: id, metadata: preparedRef, guid: nonempty }),
@@ -76,3 +76,94 @@ export async function operationFingerprint(showId: string, operation: Operation)
   const bytes = new TextEncoder().encode(canonicalJson({ ...operation, show_id: showId }));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 }
+
+// Management v1 coexists with the MVP operation parser until the Worker enforces guards.
+const protocol = { protocol_version: z.literal(1) };
+const digest = preparedRef.shape.sha256;
+const showId = z.string().regex(showIdPattern);
+const issue = z.strictObject({ code: nonempty, path: z.string(), message: nonempty, severity: z.enum(["error", "warning"]) });
+export const capabilitiesSchema = z.strictObject({ ...protocol, guarded_metadata: z.literal(1) });
+export const episodeStatusSchema = z.enum(["draft", "unpublished", "scheduled", "publishing", "published", "error"]);
+export type EpisodeStatus = z.infer<typeof episodeStatusSchema>;
+
+const bound = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
+export const episodeQuerySchema = z.strictObject({
+  episode_id: id.optional(), episode_number: positive.optional(), status: episodeStatusSchema.optional(),
+  search: nonempty.optional(), before: bound.optional(), after: bound.optional(),
+  sort: z.enum(["newest", "oldest"]).optional(), limit: positive.optional(),
+});
+export type EpisodeQuery = z.infer<typeof episodeQuerySchema>;
+export const episodePageRequestSchema = episodeQuerySchema.extend({ cursor: nonempty.optional(), limit: positive.max(100).optional() });
+export const episodeCursorSchema = z.strictObject({
+  version: z.literal(1), show_id: showId, query_hash: digest, observed_at_ms: safeInteger,
+  revision: safeInteger, delivery_hash: digest, offset: safeInteger,
+});
+export const episodeSummarySchema = z.strictObject({
+  episode_id: id, title: z.string().nullable(), episode_number: positive.nullable(),
+  status: episodeStatusSchema, published_at_ms: safeInteger.nullable(), sha256: digest,
+});
+export type EpisodeSummary = z.infer<typeof episodeSummarySchema>;
+const showState = {
+  show_id: showId, revision: safeInteger, publish: z.boolean(), restore_hold: z.boolean(),
+  withdrawal: z.enum(["pending", "blocked", "failed", "applied"]).nullable(),
+};
+export const episodePageSchema = z.strictObject({
+  ...protocol, ...showState, observed_at_ms: safeInteger, episodes: z.array(episodeSummarySchema).max(100),
+  next_cursor: nonempty.nullable(),
+});
+export const showInfoSchema = z.strictObject({
+  ...protocol, ...showState, sha256: digest, toml: nonempty, feed_url: nonempty.nullable(),
+  counts: z.record(episodeStatusSchema, safeInteger),
+  next_reservation: episodeSummarySchema.extend({ status: z.literal("scheduled"), published_at_ms: safeInteger }).nullable(),
+  issues: z.array(issue),
+});
+export const episodeInfoSchema = z.strictObject({
+  ...protocol, ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
+  audio: z.strictObject({ mime: z.literal("audio/mpeg"), size: positive, duration_ms: positive }).nullable(),
+  audio_url: nonempty.nullable(), feed_url: nonempty.nullable(), issues: z.array(issue),
+});
+
+function guardedBatch<T extends z.ZodRawShape>(source: T) {
+  const update = { ...source, mode: z.literal("update"), original_sha256: digest };
+  const create = { ...source, mode: z.literal("create") };
+  const episode = z.union([
+    z.strictObject({ ...create, episode_id: id, guid: nonempty }),
+    z.strictObject({ ...update, episode_id: id, intent: z.enum(["edit", "unpublish"]), proposed_at_ms: z.null() }),
+    z.strictObject({ ...update, episode_id: id, intent: z.literal("publish"), proposed_at_ms: safeInteger }),
+    z.strictObject({ ...update, episode_id: id, intent: z.literal("schedule"), proposed_at_ms: safeInteger,
+      confirm_withdrawal: z.literal(true).optional() }),
+  ]);
+  return z.strictObject({
+    show: z.union([z.strictObject(create), z.strictObject(update)]).optional(),
+    episodes: z.array(episode), confirm_show_stop: z.literal(true).optional(),
+  });
+}
+
+function validTargets(batch: { show?: { mode: string }; episodes: { episode_id: string }[]; confirm_show_stop?: boolean }): boolean {
+  return (!!batch.show || batch.episodes.length > 0) &&
+    (!batch.confirm_show_stop || batch.show?.mode === "update") &&
+    new Set(batch.episodes.map(item => item.episode_id)).size === batch.episodes.length;
+}
+
+export const guardedOperationSchema = z.strictObject({
+  ...base, action: z.literal("metadata.batch"), payload: guardedBatch({ metadata: preparedRef }).refine(validTargets),
+});
+export type GuardedOperation = z.infer<typeof guardedOperationSchema>;
+export const previewRequestSchema = z.strictObject({
+  ...protocol, payload: guardedBatch({ toml: nonempty.refine(value => new TextEncoder().encode(value).length <= 256 * 1024) }).refine(validTargets),
+});
+const effect = z.enum(["none", "write", "remove"]);
+export const previewResponseSchema = z.strictObject({
+  ...protocol, observed_at_ms: safeInteger, changes: z.array(z.strictObject({
+    episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect,
+    consent: z.enum(["none", "yes", "force"]),
+  })),
+});
+export const guardedResponseSchema = z.discriminatedUnion("acceptance", [
+  z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted"]),
+    accepted_revision: positive, validation_issues: z.array(issue),
+    delivery: z.enum(["applied", "scheduled", "pending", "blocked", "failed"]) }),
+  z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.literal("unchanged"), revision: safeInteger }),
+  z.strictObject({ ...protocol, operation_id: uuid.nullable(), acceptance: z.literal("rejected"), issues: z.array(issue).min(1) }),
+  z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.literal("uncertain"), issues: z.array(issue).min(1) }),
+]);

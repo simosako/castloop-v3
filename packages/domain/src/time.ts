@@ -26,3 +26,16 @@ export function resolvePublicationTime(value: Temporal.PlainDateTime | Temporal.
   }
   return zoned.epochMilliseconds;
 }
+
+/** Date-only bounds exclude the entire named Show-local day. Timestamps are exclusive instants. */
+export function resolveListBound(value: string, timezone: string, side: "before" | "after"): number {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const day = Temporal.PlainDate.from(value);
+    const start = side === "after" ? day.add({ days: 1 }) : day;
+    return start.toZonedDateTime(timezone).epochMilliseconds;
+  }
+  // Round up for an exclusive upper bound against integer millisecond timestamps.
+  const instant = Temporal.Instant.from(value);
+  return side === "after" ? instant.epochMilliseconds + 1 :
+    instant.round({ smallestUnit: "millisecond", roundingMode: "ceil" }).epochMilliseconds;
+}
