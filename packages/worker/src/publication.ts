@@ -1,5 +1,6 @@
 import { canonicalJson, showIdPattern, type ObjectRef } from "@castloop/domain";
-import { IdentityConflict, nextScheduledAlarm, readShowControl } from "./storage";
+import { IdentityConflict, nextScheduledAlarm, privateStatus, readShowControl } from "./storage";
+import type { EpisodeRecord } from "./show";
 import type { FeedSnapshot, PublicationCandidate } from "./candidate";
 import { COPY_GROUP_SIZE, MAX_PUBLICATION_COPIES, type CopyItem } from "./copy-contract";
 
@@ -31,6 +32,38 @@ export async function hasCurrentWithdrawal(storage: DurableObjectStorage, showId
   return readShowControl(storage, showId)?.revision === captured.control.revision && outcome.desired_identity === identity;
 }
 
+// A confirmed stop resolves failed delivery, but does not publish an enabled
+// Episode. Keep its intent for the next Show start and preserve validation errors.
+function finishStoppedDelivery(sql: SqlStorage, serial: boolean) {
+  const failures = sql.exec<{ target: string; record_json: string }>(
+    "SELECT target, record_json FROM publication_outcomes WHERE state = 'failed' AND target != 'show-withdrawal'"
+  ).toArray();
+  for (const { target, record_json } of failures) {
+    if (target === "feed") {
+      sql.exec("DELETE FROM publication_outcomes WHERE target = 'feed'");
+      continue;
+    }
+    const episode = readEpisode(sql, target);
+    if (!episode) continue;
+    const outcome = JSON.parse(record_json) as Outcome;
+    outcome.state = episode.publish && !episode.deleted ? "pending" : "applied";
+    outcome.applied_identity = outcome.state === "applied" ? outcome.desired_identity : null;
+    outcome.attempt_revision = null;
+    outcome.error = null;
+    outcome.notification = null;
+    sql.exec("UPDATE publication_outcomes SET state=?, record_json=? WHERE target=?", outcome.state, JSON.stringify(outcome), target);
+    if (!episode.deleted) {
+      sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.status', ?) WHERE episode_id=?",
+        privateStatus(episode, serial), target);
+    }
+  }
+}
+
+function readEpisode(sql: SqlStorage, id: string) {
+  const row = sql.exec<{ record_json: string }>("SELECT record_json FROM episodes WHERE episode_id=?", id).toArray()[0];
+  return row ? JSON.parse(row.record_json) as EpisodeRecord : undefined;
+}
+
 /** Withdraw a deleted or explicitly stopped show; no private source is read or deleted. */
 export async function withdrawDeletedShow(storage: DurableObjectStorage, bucket: R2Bucket, showId: string, purge: (paths: string[]) => Promise<void>, trigger: "acceptance" | "recover" = "acceptance"): Promise<"applied" | "failed" | "pending"> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid show ID");
@@ -44,7 +77,7 @@ export async function withdrawDeletedShow(storage: DurableObjectStorage, bucket:
     return { revision: control.revision, deleted: control.deleted, metadata: control.metadata, operationId: control.last_receipt?.operation_id ?? null, outcome };
   });
   if (!captured.deleted && (!captured.metadata || captured.outcome.desired_identity !== await stoppedWithdrawalIdentity(showId, captured.metadata))) throw new IdentityConflict("Current show intent is not withdrawal");
-  if (captured.outcome.state === "applied") return "applied";
+  if (captured.outcome.state === "applied" && trigger !== "recover") return "applied";
   if (captured.outcome.state === "failed" && trigger !== "recover") return "failed";
 
   let failure = false;
@@ -85,6 +118,7 @@ export async function withdrawDeletedShow(storage: DurableObjectStorage, bucket:
     if (!failure) {
       outcome.applied_identity = outcome.desired_identity;
       storage.sql.exec("DELETE FROM delivery_refs");
+      finishStoppedDelivery(storage.sql, !!control.scheduling?.serial);
     }
     storage.sql.exec("UPDATE publication_outcomes SET state = ?, record_json = ? WHERE target = 'show-withdrawal'", outcome.state, JSON.stringify(outcome));
     if (control.last_receipt?.response.accepted_revision === captured.revision) {
@@ -96,6 +130,10 @@ export async function withdrawDeletedShow(storage: DurableObjectStorage, bucket:
 }
 
 interface DeliveryRef { record_version: 1; target: string; identity: string; sources: ObjectRef[]; public_paths: string[]; applied_at: number; snapshot?: FeedSnapshot }
+export function hasDeliveredAudio(previous: Pick<DeliveryRef, "sources"> | undefined, audio: ObjectRef | undefined) {
+  return !!audio && !!previous?.sources.some(ref => canonicalJson(ref) === canonicalJson(audio));
+}
+
 type Outcome = Omit<WithdrawalOutcome, "target"> & { target: string };
 type ReadyCandidate = Extract<PublicationCandidate, { state: "ready" }>;
 type CopyMedia = (source: ObjectRef, target: string, mime: "audio/mpeg" | "image/jpeg" | "image/png") => Promise<void>;
@@ -162,7 +200,7 @@ export async function applyCandidate(storage: DurableObjectStorage, bucket: R2Bu
   try {
     const needsCover = (!candidate.snapshot || canonicalJson(candidate.snapshot.show) === canonicalJson(candidate.control.metadata)) && ((!candidate.targeted && trigger === "recover" && before.recoverCover) || !previousFeed?.public_paths.includes(coverPath));
     const needsAudio = (item: typeof candidate.episodes[number]) => item.state === "eligible" &&
-      ((trigger === "recover" && (candidate.targeted || before.unresolvedEligible.has(item.id))) || !before.refs.get(item.id)?.sources.some(ref => canonicalJson(ref) === canonicalJson(item.audio)));
+      ((trigger === "recover" && (candidate.targeted || before.unresolvedEligible.has(item.id))) || !hasDeliveredAudio(before.refs.get(item.id), item.audio));
     if (Number(needsCover) + candidate.episodes.filter(needsAudio).length > MAX_PUBLICATION_COPIES) throw new Error(`Publication exceeds the current limit of ${MAX_PUBLICATION_COPIES} media copies per attempt`);
     let group: CopyItem[] = [];
     const flush = async () => {
@@ -275,8 +313,12 @@ export async function applyCandidate(storage: DurableObjectStorage, bucket: R2Bu
           outcome.notification = null;
         }
       }
-      const status = failure || item.state === "failed" || item.state === "invalid" ? "error"
+      let status = failure || item.state === "failed" || item.state === "invalid" ? "error"
         : item.state === "eligible" ? "published" : item.state === "scheduled" ? "scheduled" : null;
+      if (!failure && item.state === "withdraw" && outcome.state === "applied") {
+        const episode = readEpisode(storage.sql, item.id);
+        if (episode && !episode.deleted) status = privateStatus(episode, !!control.scheduling?.serial);
+      }
       if (status) storage.sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.status', ?) WHERE episode_id=? AND json_extract(record_json, '$.status') != ?", status, item.id, status);
       storage.sql.exec("UPDATE publication_outcomes SET state = ?, record_json = ? WHERE target = ?", outcome.state, JSON.stringify(outcome), item.id);
     }

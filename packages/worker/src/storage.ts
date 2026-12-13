@@ -58,6 +58,13 @@ export class CreationCollision extends IdentityConflict {
 export class SnapshotChanged extends Error {}
 export class SnapshotNotFound extends Error {}
 
+/** Status implied by accepted intent when no public release is confirmed. */
+export function privateStatus(record: { publish: boolean; scheduling?: { ready: boolean; serial_ready: boolean } }, serial: boolean) {
+  const ready = record.scheduling?.ready && (!serial || record.scheduling.serial_ready);
+  if (record.publish) return ready ? "scheduled" : "error";
+  return ready ? "unpublished" : "draft";
+}
+
 /** Compute the earliest eligible reservation; include due pending work when requested. */
 export function nextScheduledAlarm(sql: SqlStorage, control: ShowControl, now: number, includeDue = false): number | null {
   if (control.deleted || control.restore_hold || !control.scheduling?.enabled) return null;

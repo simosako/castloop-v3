@@ -1,7 +1,35 @@
-import { canonicalJson, checkShowReadiness, episodeSchema, parseToml, renderFeed, selectEpisode, showSchema, type ObjectRef, type ReadinessIssue } from "@castloop/domain";
+import { canonicalJson, checkShowReadiness, episodeSchema, parseToml, renderFeed, selectEpisode, showSchema, type Episode, type Show, type ObjectRef, type ReadinessIssue } from "@castloop/domain";
 import { readMetadataSource, verifySourceRef } from "./objects";
 import { IdentityConflict, readShowControl, SnapshotChanged, type ShowControl } from "./storage";
 import type { EpisodeRecord } from "./show";
+
+export async function assessShowDelivery(bucket: R2Bucket, control: ShowControl, show: Show, previewRestore = false) {
+  const cover = control.cover?.logical_name === show.artwork ? control.cover : null;
+  let coverAvailable = false;
+  if (cover) {
+    try { await verifySourceRef(bucket, cover.ref, { kind: "cover", showId: show.id, operationId: cover.ref.key.split("/")[2] ?? "" }); coverAvailable = true; }
+    catch { /* The prior valid feed must remain available. */ }
+  }
+  const issues = checkShowReadiness(show, coverAvailable ? cover!.facts : undefined);
+  if (control.restore_hold && !previewRestore) issues.push({ path: "show", message: "Restore hold requires an explicit resume" });
+  return { cover, issues };
+}
+
+export async function assessEpisodeDelivery(bucket: R2Bucket, show: Show, metadata: Episode,
+  record: Pick<EpisodeRecord, "audio" | "time">, now: number, failed = false, retryFailed = false) {
+  if (!metadata.publish) return { state: "withdraw" as const };
+  if (failed && !retryFailed) return { state: "failed" as const };
+  const { audio, time } = record;
+  if (audio) {
+    try {
+      await verifySourceRef(bucket, audio.ref, { kind: "audio", showId: show.id, episodeId: metadata.id, operationId: audio.ref.key.split("/")[3] ?? "" });
+    } catch (error) {
+      return { state: "invalid" as const, issues: [{ path: "source", message: error instanceof Error ? error.message : "Source unavailable" }] };
+    }
+  }
+  const facts = audio ? { mime: audio.facts.mime, size: audio.ref.size, durationMs: audio.facts.duration_ms } : undefined;
+  return selectEpisode(show, { metadata, deleted: false, audio: facts, time, failed }, now, retryFailed);
+}
 
 interface CapturedEpisode { record: EpisodeRecord; failed: boolean; desiredIdentity: string }
 export interface FeedSnapshot {
@@ -80,14 +108,7 @@ export async function prepareCandidate(storage: DurableObjectStorage, bucket: R2
     const showOp = showRef.key.split("/")[2] ?? "";
     const show = showSchema.parse(parseToml(await readMetadataSource(bucket, showRef, { kind: "show_toml", showId, operationId: showOp })));
     if (show.publish !== true) return { state: "withdraw", revision: captured.control.revision, control: captured.control, episodes: [], release };
-    const cover = captured.control.cover?.logical_name === show.artwork ? captured.control.cover : null;
-    let coverAvailable = false;
-    if (cover) {
-      try { await verifySourceRef(bucket, cover.ref, { kind: "cover", showId, operationId: cover.ref.key.split("/")[2] ?? "" }); coverAvailable = true; }
-      catch { /* The prior valid feed must remain available. */ }
-    }
-    const issues = checkShowReadiness(show, coverAvailable ? cover!.facts : undefined);
-    if (captured.control.restore_hold && !previewRestore) issues.push({ path: "show", message: "Restore hold requires an explicit resume" });
+    const { cover, issues } = await assessShowDelivery(bucket, captured.control, show, previewRestore);
     if (issues.length) {
       if (previewRestore || captured.control.restore_hold) return { state: "hold", revision: captured.control.revision, control: captured.control, episodes: [], issues, release };
       const snapshot = captured.snapshot;
@@ -119,9 +140,7 @@ export async function prepareCandidate(storage: DurableObjectStorage, bucket: R2
           const text = await readMetadataSource(bucket, record.metadata, { kind: "episode_toml", showId, episodeId: record.episode_id, operationId: record.metadata.key.split("/")[3] ?? "" });
           const metadata = episodeSchema.parse(parseToml(text));
           if (metadata.publish !== record.publish) throw new IdentityConflict("Episode publication intent is inconsistent");
-          if (record.audio) await verifySourceRef(bucket, record.audio.ref, { kind: "audio", showId, episodeId: record.episode_id, operationId: record.audio.ref.key.split("/")[3] ?? "" });
-          const audio = record.audio ? { mime: record.audio.facts.mime, size: record.audio.ref.size, durationMs: record.audio.facts.duration_ms } : undefined;
-          const selection = selectEpisode(show, { metadata, deleted: record.deleted, audio, time: record.time, failed }, now, !!retryFailed);
+          const selection = await assessEpisodeDelivery(bucket, show, metadata, record, now, failed, !!retryFailed);
           const decision: CandidateEpisode = { id: record.episode_id, desiredIdentity, state: selection.state, ...(selection.state === "invalid" ? { issues: selection.issues } : {}),
             ...("at" in selection ? { at: selection.at } : {}), metadata: record.metadata, serialReady: !!metadata.episode_number, ...(record.audio ? { audio: record.audio.ref } : {}) };
           if (selection.state === "eligible" && record.audio) decision.feedEntry = { id: record.episode_id, identity: desiredIdentity, metadata: record.metadata, audio: record.audio.ref, guid: record.guid, publishedAt: selection.at, durationMs: record.audio.facts.duration_ms };
@@ -129,6 +148,7 @@ export async function prepareCandidate(storage: DurableObjectStorage, bucket: R2
             ? { decision, feedItem: { metadata, guid: record.guid, publishedAt: selection.at, audioBytes: record.audio.ref.size, durationMs: record.audio.facts.duration_ms } }
             : { decision };
         } catch (error) {
+          if (failed && !retryFailed) return { decision: { id: record.episode_id, desiredIdentity, state: "failed" as const } };
           return { decision: { id: record.episode_id, desiredIdentity, state: "invalid" as const, issues: [{ path: "source", message: error instanceof Error ? error.message : "Source unavailable" }] } };
         }
       })));

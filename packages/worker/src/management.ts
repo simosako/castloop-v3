@@ -1,8 +1,10 @@
 import { canonicalJson, episodeCursorSchema, episodePageRequestSchema, episodeSchema, episodeStatusSchema,
-  parseToml, previewRequestSchema, resolvePublicationTime, selectEpisodes, showSchema, checkEpisodeReadiness, checkShowReadiness,
+  parseToml, previewRequestSchema, selectEpisodes, showSchema, checkEpisodeReadiness, checkShowReadiness,
   type EpisodeSummary } from "@castloop/domain";
 import { readMetadataSource } from "./objects";
-import { checkGuard, releaseDecision, ValidationFailure, type EpisodeRecord } from "./show";
+import { hasDeliveredAudio } from "./publication";
+import { assessShowDelivery, assessEpisodeDelivery } from "./candidate";
+import { assessShowChange, prepareEpisodeMetadata, checkGuard, releaseDecision, ValidationFailure, type EpisodeRecord } from "./show";
 import { readShowControl, RevisionConflict, SnapshotNotFound } from "./storage";
 
 async function hash(value: unknown) {
@@ -104,10 +106,13 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
       checkGuard(payload.show.original_sha256, ref, "show.toml");
       proposedShow = showSchema.parse(parseToml(payload.show.toml));
       if (proposedShow.id !== showId) throw new ValidationFailure("Show ID mismatch");
-      const stop = show.publish && !proposedShow.publish;
-      if (showToml !== payload.show.toml) changes.push({ episode_id: null, fields: fields(showToml, payload.show.toml),
-        consent: stop ? "yes" : "none", feed: stop ? "remove" : proposedShow.publish ? "write" : "none",
-        audio: stop ? "remove" : proposedShow.publish && !show.publish ? "write" : "none" });
+    }
+    const { stop } = assessShowChange(show, proposedShow, control.cover, payload.episodes.length > 0);
+    const active = proposedShow.publish && !(await assessShowDelivery(bucket, control, proposedShow)).issues.length;
+    if (payload.show && showToml !== payload.show.toml) {
+      changes.push({ episode_id: null, fields: fields(showToml, payload.show.toml),
+        consent: stop ? "yes" : "none", feed: stop ? "remove" : active ? "write" : "none",
+        audio: stop ? "remove" : active && !show.publish ? "write" : "none" });
     }
     for (const item of payload.episodes) {
       const row = episodeRecord(storage.sql, item.episode_id);
@@ -115,15 +120,20 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
       if (item.mode === "update") checkGuard(item.original_sha256, row?.metadata, item.episode_id);
       const next = episodeSchema.parse(parseToml(item.toml));
       if (next.id !== item.episode_id || next.show_id !== showId) throw new ValidationFailure("Episode ID mismatch");
-      const at = next.published_at ? resolvePublicationTime(next.published_at, next.timezone ?? row?.time?.timezone ?? proposedShow.timezone!) : null;
+      const prepared = prepareEpisodeMetadata(next, row ?? null, proposedShow);
+      const at = prepared.time?.instant_ms ?? null;
+      const failed = outcome(storage.sql, item.episode_id) === "failed";
       const force = item.mode === "update" && row && releaseDecision(row, at, !!next.publish, item,
-        outcome(storage.sql, item.episode_id) === "failed", observed_at_ms);
+        failed, observed_at_ms);
       const old = row ? await readEpisode(row) : "";
-      const live = row?.status === "published";
-      const due = next.publish && at !== null && at <= observed_at_ms;
-      const active = proposedShow.publish && !control.restore_hold;
-      if (item.toml !== old) changes.push({ episode_id: item.episode_id, fields: fields(old, item.toml), consent: force ? "force" : "none",
-        feed: active && (live || due) ? "write" : "none", audio: !active ? "none" : live && !due ? "remove" : !live && due ? "write" : "none" });
+      if (item.toml === old) continue;
+      const eligible = active && (await assessEpisodeDelivery(bucket, proposedShow, next, prepared, observed_at_ms, failed)).state === "eligible";
+      const delivered = storage.sql.exec<{ record_json: string }>("SELECT record_json FROM delivery_refs WHERE target=?", item.episode_id).toArray()[0];
+      const live = !!delivered || row?.status === "published" || row?.status === "publishing";
+      const copy = eligible && !hasDeliveredAudio(delivered && JSON.parse(delivered.record_json), prepared.audio?.ref);
+      changes.push({ episode_id: item.episode_id, fields: fields(old, item.toml), consent: force ? "force" : "none",
+        feed: active && (live || eligible) ? "write" : "none",
+        audio: !active ? "none" : live && !eligible ? "remove" : copy ? "write" : "none" });
     }
     if (readShowControl(storage, showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");
     return { protocol_version: 1, observed_at_ms, changes };

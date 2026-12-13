@@ -104,7 +104,9 @@ test("standalone push retains and replays the exact intent after an uncertain re
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
       requests.push(operation);
-      if (requests.length <= 2) return Response.json({ error: "uncertain" }, { status: 503 });
+      if (requests.length === 1) return Response.json({ error: "uncertain" }, { status: 503 });
+      if (requests.length === 2) return Response.json({ protocol_version: 1, operation_id: operation.operation_id,
+        acceptance: "uncertain", issues: [{ code: "outcome_uncertain", message: "Receipt displaced", path: "", severity: "error" }] }, { status: 409 });
       return Response.json({ protocol_version: 1, operation_id: operation.operation_id, accepted_revision: operation.expected_revision + 1, acceptance: "already_accepted", validation_issues: [], delivery: "failed" });
     }
     if (request.method === "PUT") {
@@ -138,7 +140,9 @@ test("standalone push retains and replays the exact intent after an uncertain re
     const uncertain = await run("operation", "retry", id, "--json");
     expect(uncertain.code).toBe(1);
     expect(uncertain.error).toBe("");
-    expect(JSON.parse(uncertain.output)).toMatchObject({ version: 1, show_id: showId, operation_id: id, acceptance: "unknown", exit_code: 1 });
+    expect(JSON.parse(uncertain.output)).toMatchObject({ version: 1, show_id: showId, operation_id: id, acceptance: "unknown", receipt_retained: true, exit_code: 1 });
+    expect(JSON.parse(uncertain.output).error.message).toContain("pull");
+    expect(await readdir(join(root, ".castloop", "pending"))).toContain(receipt!);
     const retry = await run("operation", "retry", id, "--json");
     expect(retry.code).toBe(1);
     expect(retry.error).toBe("");

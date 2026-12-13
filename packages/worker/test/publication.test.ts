@@ -282,6 +282,31 @@ test("a newer migration intent accepted during feed purge cannot be overwritten 
   });
 });
 
+test.each([true, false])("recovering a failed cancellation restores private status (ready=%s)", async ready => {
+  const showId = ready ? "s-c0000001" : "s-c0000002", id = "e-01234567";
+  await runInDurableObject(env.SHOWS.getByName(showId), async (_instance, state) => {
+    seed(state, showId, false);
+    const sql = state.storage.sql;
+    const control = JSON.parse(sql.exec<{record_json: string}>("SELECT record_json FROM show_control").one().record_json) as ShowControl;
+    const ref = control.metadata!, coverPath = `${showId}/covers/image.png`;
+    sql.exec("UPDATE delivery_refs SET record_json=? WHERE target='feed'", JSON.stringify({ target: "feed", sources: [ref], public_paths: [`/${coverPath}`] }));
+    sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", id, "guid", JSON.stringify({
+      status: ready ? "unpublished" : "draft", deleted: false, publish: false, scheduling: { ready, serial_ready: false },
+    }));
+    sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", id, JSON.stringify({ target: id, state: "pending", desired_identity: "cancel" }));
+    const candidate = { state: "ready" as const, revision: 1, control, episodes: [{ id, desiredIdentity: "cancel", state: "withdraw" as const }],
+      feed: "<rss/>", cover: ref, coverPath, nextAlarm: null, release: () => {} };
+    const status = () => sql.exec<{status: string}>("SELECT json_extract(record_json, '$.status') AS status FROM episodes").one().status;
+    const copy = async (_source: unknown, path: string) => { expect(path).toBe(coverPath); };
+    expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, showId, candidate, copy, async () => { throw new Error("purge failed"); })).toBe("failed");
+    expect(status()).toBe("error");
+    expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, showId, candidate, copy, async () => {}, "recover")).toBe("applied");
+    expect(status()).toBe(ready ? "unpublished" : "draft");
+    expect(JSON.parse(sql.exec<{record_json: string}>("SELECT record_json FROM publication_outcomes WHERE target=?", id).one().record_json))
+      .toMatchObject({ state: "applied", error: null, notification: null });
+  });
+});
+
 test("withdrawal with a last valid feed does not cut over a pending migration", async () => {
   const showId = "s-cdefghjk", episodeId = "e-01234567";
   await runInDurableObject(env.SHOWS.getByName(showId), async (_instance, state) => {

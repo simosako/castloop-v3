@@ -235,11 +235,15 @@ export class ShowDO extends DurableObject<Env> {
         let delivery: "applied" | "scheduled" | "failed" | "pending" | "blocked" = "pending";
         try {
           delivery = await this.runPublication(showId, "acceptance");
-          // A reservation elsewhere in the Show does not make this operation scheduled.
-          if (delivery === "scheduled") {
+          // A successful feed rebuild can still exclude a failed target.
+          if (delivery === "scheduled" || delivery === "applied") {
             const targets = operation.action === "metadata.batch" ? operation.payload.episodes.map(item => item.episode_id)
               : operation.action === "audio.set" ? [operation.payload.episode_id] : [];
-            if (!targets.some(id => this.ctx.storage.sql.exec(
+            if (targets.some(id => this.ctx.storage.sql.exec(
+              "SELECT 1 FROM publication_outcomes WHERE target=? AND state='failed'", id
+            ).toArray().length)) delivery = "failed";
+            // A reservation elsewhere in the Show does not make this operation scheduled.
+            else if (delivery === "scheduled" && !targets.some(id => this.ctx.storage.sql.exec(
               "SELECT 1 FROM episodes WHERE episode_id = ? AND json_extract(record_json, '$.status') = 'scheduled'", id
             ).toArray().length)) delivery = "applied";
           }

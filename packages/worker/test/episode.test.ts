@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import { prepareCandidate } from "../src/candidate";
-import { applyCandidate } from "../src/publication";
+import { applyCandidate, withdrawDeletedShow } from "../src/publication";
 import { acceptShowMetadata, checkShow, ValidationFailure } from "../src/show";
 import { operationSchema } from "@castloop/domain";
 
@@ -195,4 +195,96 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
   const afterDelete = await SELF.fetch(`https://example.test/v1/shows/${show}/check`, { headers });
   expect(await afterDelete.json()).toMatchObject({ revision: 9, outcomes: expect.arrayContaining([expect.objectContaining({ target: "show-withdrawal", state: "applied" })]) });
   expect(await env.MANAGEMENT_BUCKET.head(e1.key)).not.toBeNull();
+});
+
+test.each(["recover", "cancel", "stop"])("a title edit cannot bypass delivery failure before %s", async route => {
+  const show = { recover: "s-01010101", cancel: "s-02020202", stop: "s-03030303" }[route]!;
+  const ep = "e-01234567";
+  const base = `https://example.test/v1/shows/${show}/`;
+  const post = (path: string, body: object) => SELF.fetch(base + path, { method: "POST",
+    headers: { authorization: "Bearer local-test-token", "content-type": "application/json" }, body: JSON.stringify({ protocol_version: 1, ...body }) });
+  const put = async (key: string, text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), x => x.toString(16).padStart(2, "0")).join("");
+    const object = await env.MANAGEMENT_BUCKET.put(key, bytes, { customMetadata: { sha256 } });
+    return { key, etag: object!.httpEtag, size: bytes.length, sha256 };
+  };
+  let revision = 0;
+  const send = async (operation_id: string, action: string, payload: object) => {
+    const response = await post("operations", { operation_id, expected_revision: revision, action, payload });
+    expect(response.status).toBe(200);
+    revision++;
+    return response.json();
+  };
+  const read = () => runInDurableObject(env.SHOWS.getByName(show), (_instance: ShowDO, state) => {
+    const sql = state.storage.sql;
+    return {
+      episode: JSON.parse(sql.exec<{record_json: string}>("SELECT record_json FROM episodes").one().record_json),
+      outcome: JSON.parse(sql.exec<{record_json: string}>("SELECT record_json FROM publication_outcomes WHERE target=?", ep).one().record_json),
+    };
+  });
+  const showText = `schema_version=1\nid="${show}"\npublish=true\ntitle="Show"\ndescription="Details"\nwebsite="https://example.com"\nlanguage="en"\ntimezone="UTC"\nartwork="cover.png"\ncategories=[{name="Technology"}]\nexplicit=false\n`;
+  const text = `schema_version=1\nid="${ep}"\nshow_id="${show}"\npublish=true\ntitle="Original"\ndescription="Details"\npublished_at=2020-01-01T00:00:00Z\n`;
+  const id = crypto.randomUUID();
+  const metadata = await put(`${show}/_versions/${id}/show.toml`, showText);
+  await send(id, "metadata.batch", { show: { mode: "create", metadata }, episodes: [] });
+  const coverId = crypto.randomUUID();
+  const cover = await put(`${show}/_versions/${coverId}/cover.png`, "cover");
+  await send(coverId, "cover.set", { logical_name: "cover.png", cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } });
+  const episode = async (toml: string, guard: object) => {
+    const operation_id = crypto.randomUUID();
+    const metadata = await put(`${show}/${ep}/_versions/${operation_id}/episode.toml`, toml);
+    return { operation_id, payload: { episodes: [{ episode_id: ep, metadata, ...guard }] }, metadata };
+  };
+  const create = await episode(text, { mode: "create", guid: "urn:uuid:" + crypto.randomUUID() });
+  await send(create.operation_id, "metadata.batch", create.payload);
+  const audioId = crypto.randomUUID();
+  const audio = await put(`${show}/${ep}/_versions/${audioId}/audio.mp3`, "audio");
+  const copier = env.COPIER as unknown as { setFailure(path: string): Promise<void>; reset(): Promise<void>; history(): Promise<string[]> };
+  await copier.reset();
+  try {
+    await copier.setFailure(`/${ep}/audio.mp3`);
+    expect(await send(audioId, "audio.set", { episode_id: ep, audio, facts: { mime: "audio/mpeg", duration_ms: 1000 } })).toMatchObject({ delivery: "failed" });
+    await copier.setFailure("");
+    const edit = await episode(text.replace("Original", "Edited"), { mode: "update", original_sha256: create.metadata.sha256, intent: "edit", proposed_at_ms: null });
+    expect(await send(edit.operation_id, "metadata.batch", edit.payload)).toMatchObject({ acceptance: "accepted", delivery: "failed" });
+    expect(await read()).toMatchObject({ episode: { status: "error", title: "Edited" }, outcome: { state: "failed", error: { code: "delivery_failed" } } });
+    const future = text.replace("2020-", "2099-");
+    const guard = { mode: "update", original_sha256: edit.metadata.sha256, intent: "schedule", proposed_at_ms: Date.parse("2099-01-01T00:00:00Z"), confirm_withdrawal: true };
+    expect((await post("preview", { payload: { episodes: [{ ...guard, episode_id: ep, toml: future }] } })).status).toBe(409);
+    const move = await episode(future, guard);
+    expect((await post("operations", { expected_revision: revision, operation_id: move.operation_id, action: "metadata.batch", payload: move.payload })).status).toBe(409);
+    if (route === "recover") {
+      const result = await post("recover", { operation_id: crypto.randomUUID(), expected_revision: revision, episode_id: ep });
+      expect(await result.json()).toMatchObject({ delivery: "applied" });
+      expect(await read()).toMatchObject({ episode: { status: "published" }, outcome: { state: "applied", error: null } });
+      expect(await (await env.DELIVERY_BUCKET.get(`${show}/feed.xml`))!.text()).toContain("Edited");
+      return;
+    }
+    if (route === "cancel") {
+      const cancel = await episode(text.replace("publish=true", "publish=false"), { mode: "update", original_sha256: edit.metadata.sha256, intent: "unpublish", proposed_at_ms: null });
+      await send(cancel.operation_id, "metadata.batch", cancel.payload);
+      guard.original_sha256 = cancel.metadata.sha256;
+      expect(await read()).toMatchObject({ episode: { status: "unpublished" }, outcome: { state: "applied", error: null } });
+    } else {
+      const stopId = crypto.randomUUID();
+      const stopped = await put(`${show}/_versions/${stopId}/show.toml`, showText.replace("publish=true", "publish=false"));
+      await runInDurableObject(env.SHOWS.getByName(show), async (_instance: ShowDO, state) => {
+        await acceptShowMetadata(state.storage, env.MANAGEMENT_BUCKET, "", show, operationSchema.parse({
+          protocol_version: 1, expected_revision: revision, operation_id: stopId, action: "metadata.batch",
+          payload: { show: { mode: "update", metadata: stopped }, episodes: [], confirm_show_stop: true },
+        }));
+        expect(await withdrawDeletedShow(state.storage, env.DELIVERY_BUCKET, show, async () => { throw new Error("purge failed"); })).toBe("failed");
+      });
+      revision++;
+      expect(await read()).toMatchObject({ episode: { status: "error" }, outcome: { state: "failed" } });
+      const recovery = await post("recover", { operation_id: crypto.randomUUID(), expected_revision: revision });
+      expect(await recovery.json()).toMatchObject({ delivery: "applied" });
+      expect(await read()).toMatchObject({ episode: { status: "scheduled" }, outcome: { state: "pending", error: null } });
+    }
+    const reschedule = await episode(future, { ...guard, confirm_withdrawal: undefined });
+    await send(reschedule.operation_id, "metadata.batch", reschedule.payload);
+    expect(await read()).toMatchObject({ episode: { status: "scheduled", time: { instant_ms: guard.proposed_at_ms } } });
+    expect((await copier.history()).filter(path => path.endsWith("audio.mp3"))).toHaveLength(1);
+  } finally { await copier.reset(); }
 });

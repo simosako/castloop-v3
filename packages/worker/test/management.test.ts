@@ -3,7 +3,8 @@ import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
-import { showInfoSchema, episodePageSchema } from "@castloop/domain";
+import { acceptShowMetadata, UncertainReplay } from "../src/show";
+import { operationSchema, showInfoSchema, episodePageSchema } from "@castloop/domain";
 
 const headers = { authorization: "Bearer local-test-token", "content-type": "application/json" };
 const show = "s-abcd0123", base = "https://example.test/v1/shows/" + show + "/";
@@ -20,10 +21,28 @@ async function batch(title: string, revision: number, guard?: string, id = show)
       metadata: { key, etag: obj!.httpEtag, size: bytes.length, sha256 } }, episodes: [] } };
 }
 
+test("a create-only retry detects another acceptance during R2 preparation", async () => {
+  const id = "s-23456789";
+  const create = operationSchema.parse(await batch("original", 0, undefined, id));
+  const other = operationSchema.parse(await batch("competing", 0, undefined, id));
+  await runInDurableObject(env.SHOWS.getByName(id), async (_instance: ShowDO, state) => {
+    const bucket = env.MANAGEMENT_BUCKET;
+    const interleaved = {
+      get: bucket.get.bind(bucket),
+      async head(key: string) {
+        await acceptShowMetadata(state.storage, bucket, "https://example.test", id, other);
+        return bucket.head(key);
+      },
+    } as R2Bucket;
+    await expect(acceptShowMetadata(state.storage, interleaved, "https://example.test", id, create, true)).rejects.toBeInstanceOf(UncertainReplay);
+  });
+});
+
 test("guarded edits validate the target and never replay displaced intent", async () => {
   expect((await SELF.fetch(base + "info")).status).toBe(401);
   const a = await batch("original", 0);
   expect((await post("operations", a)).status).toBe(200);
+  expect(await (await post("operations?retry=1", a)).json()).toMatchObject({ acceptance: "already_accepted" });
   const original = a.payload.show.metadata.sha256;
   const preview = { protocol_version: 1, payload: { show: { mode: "update", original_sha256: original, toml: toml("new") }, episodes: [] } };
   expect(await (await post("preview", preview)).json()).toMatchObject({ changes: [{fields: ["title"]}] });
@@ -34,6 +53,10 @@ test("guarded edits validate the target and never replay displaced intent", asyn
   expect(await (await post("operations", await batch("original", 1, original))).json()).toMatchObject({ acceptance: "unchanged", revision: 1 });
   const b = await batch("new", 1, original);
   expect(await (await post("operations", b)).json()).toMatchObject({ accepted_revision: 2 });
+  const retry = await post("operations?retry=1", a);
+  expect(retry.status).toBe(409);
+  expect(await retry.json()).toMatchObject({ acceptance: "uncertain", issues: [{ code: "outcome_uncertain" }] });
+  expect(await (await post("operations", a)).json()).toMatchObject({ acceptance: "rejected" });
   expect(await (await post("operations?retry=1", b)).json()).toMatchObject({ acceptance: "already_accepted" });
   expect((await post("operations", await batch("original", 2, b.payload.show.metadata.sha256))).status).toBe(200);
   expect(await (await post("operations?retry=1", b)).json()).toMatchObject({ acceptance: "uncertain" });
