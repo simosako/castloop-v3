@@ -1,0 +1,48 @@
+import { bindings as b, defineConfig, exports as ex } from "cf/config";
+import * as entrypoint from "./entry.ts" with { type: "cf-worker" };
+import { readFileSync } from "node:fs";
+
+const { prefix, role, deliveryUrl, compatibilityDate } = JSON.parse(readFileSync("run.json", "utf8"));
+const management = prefix + "-m", delivery = prefix + "-d", copier = prefix + "-c";
+const storage = {
+  R2_ACCOUNT_ID: b.text(process.env.CLOUDFLARE_ACCOUNT_ID!),
+  R2_MANAGEMENT_BUCKET: b.text(management),
+  R2_DELIVERY_BUCKET: b.text(delivery),
+};
+const workers = {
+  placeholder: { name: delivery },
+  copier: {
+    name: copier, workersDev: false,
+    env: {
+      ...storage,
+      CASTLOOP_WORKER_R2_ACCESS_KEY_ID: b.secret(),
+      CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: b.secret(),
+    },
+  },
+  management: {
+    name: management,
+    exports: { ShowDO: ex.durableObject({ storage: "sqlite" }) },
+    env: {
+      ...storage, ADMIN_TOKEN: b.secret(),
+      DELIVERY_BASE: b.text(deliveryUrl), CUSTOM_DELIVERY_BASE: b.text(""), CUSTOM_ZONE_ID: b.text(""),
+      EMAIL_FROM: b.text(""), EMAIL_TO: b.text(""),
+      MANAGEMENT_BUCKET: b.r2({ name: management }), DELIVERY_BUCKET: b.r2({ name: delivery }),
+      DELIVERY_SERVICE: b.worker({ worker: delivery }), COPIER: b.worker({ worker: copier }),
+      NOTIFIER: b.worker({ worker: management, exportName: "Notifier" }),
+      SHOWS: b.durableObject({ worker: management, exportName: "ShowDO" }),
+    },
+  },
+  delivery: {
+    name: delivery, cache: { enabled: true },
+    env: {
+      CUSTOM_DELIVERY_BASE: b.text(""), DELIVERY_BUCKET: b.r2({ name: delivery }),
+      ROUTING: b.worker({ worker: management, exportName: "Routing" }),
+    },
+  },
+};
+export default defineConfig({
+  worker: {
+    compatibilityDate, entrypoint, workersDev: true, previewUrls: false, observability: { enabled: true },
+    ...workers[role],
+  },
+});

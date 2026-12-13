@@ -9,6 +9,7 @@ castloop hosts podcasts in the administrator's Cloudflare account. Administrator
 
 ## Cloudflare operations
 - Use the `cf` CLI for Cloudflare operations. See the [Cloudflare CLI documentation](https://developers.cloudflare.com/cf/).
+- For a disposable end-to-end Cloudflare check, follow the [automated live test instructions](docs/verification.md#automated-cloudflare-test) and run `bun run test:live`. This creates real resources and briefly publishes test media.
 
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.

@@ -2,6 +2,27 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
+## Automated Cloudflare test
+
+Run from the repository root on a trusted checkout with Bun, Node.js (tested with 24.24.0) and a Cloudflare test account with R2 and workers.dev enabled. The lockfile supplies `cf` and its Wrangler build dependency. This command creates real resources, briefly publishes synthetic media on workers.dev and consumes account quotas. Keep it out of untrusted pull requests.
+
+```sh
+bun install --frozen-lockfile
+bun run test:live
+```
+
+Supply these variables through the process environment. Keep values out of logs and version control.
+
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for account verification, Worker and Durable Object management, and R2 bucket and object operations including deletion.
+- `CASTLOOP_CLI_R2_ACCESS_KEY_ID` and `CASTLOOP_CLI_R2_SECRET_ACCESS_KEY` for staging in the new management bucket.
+- `CASTLOOP_WORKER_R2_ACCESS_KEY_ID` and `CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY` for the private copier to read management objects and write delivery objects.
+
+The keys must cover newly created test buckets. Use a dedicated test account to isolate these permissions. The script generates its own administrator token and workspace. It accepts no existing deployment URL or bucket name. No custom domain, email, user-provided MP3 or local CLI configuration is needed.
+
+The [scenario](../packages/cli/integration/live.ts) builds the CLI and uses the [provisioning helper](../scripts/live/cloud.ts) to create two buckets and three Workers under a random `cl-live-` prefix. It checks authentication, draft validation, cover bytes, scheduling, search, preview, stale edits, automatic release, RSS, MP3 bytes, ranges, withdrawal and GUID continuity after republication. Allow several minutes. The small fixture keeps this separate from the large-file and archive measurements below.
+
+A zero exit requires successful checks and verified cloud cleanup. On failure, read the stage and prefix in the output. After Ctrl-C, allow cleanup to finish. A hard kill, lost connectivity or revoked permission can leave resources behind. Inspect only the printed prefix with `cf workers list`, `cf durable-objects namespaces list` and `cf r2 buckets list --name-contains <prefix>`. Check ownership before removing anything. Inspect the corresponding ignored local run directory for temporary secrets after a hard kill. A new run always uses a fresh prefix.
+
 ## Installation guide walkthrough
 
 On 2026-11-16, the installation guide was exercised against new R2 buckets and three newly named Workers in the existing Free-plan test account. The repository was cloned from GitHub, dependencies were installed with the lockfile and the CLI was built. Wrangler created both buckets and the seven-day incomplete-multipart lifecycle rule. Configurations were generated using the guide's script, then the two placeholders, private copier, management and delivery Workers were deployed in the documented order. An unauthenticated management request returned 401 and the configured administrator token was accepted.
@@ -144,9 +165,34 @@ Local archive run with 100 rows per page and mock R2. Full search matched every 
 
 Each page reads one Show TOML, zero Episode TOMLs and zero media probes. Each last-title or absent query takes one page. The handler loads all Episode records per page to check the selection and sort matches. Counts are fixture size times pages, excluding routing, compatibility and control queries. Use a small `--limit` for interactive discovery. CPU, peak memory and billed SQL reads were unavailable. Measure them on a disposable deployment before claiming Free-plan capacity. These results cover listing only.
 
+### Cloudflare CLI management run, 2026-12-13
+
+At commit `25ea91f`, a fresh workers.dev installation on the Free test account rejected unauthenticated management access (401). The standalone CLI created a synthetic Show, uploaded a cover and MP3, listed the scheduled Episode by title and status, and moved the release using a preview and `--if-hash`. The preview preserved the hash. Reusing the stale hash returned exit 3. Before release the feed omitted the GUID and audio returned 404. Polling first saw the GUID 1.7 seconds after the scheduled instant. Episode info reported published, the MP3 matched byte for byte, a range request returned 206 and `check --delivery` passed. Moving the published Episode into the future without consent returned exit 4. Unpublishing removed the GUID and audio access. Republishing restored the same GUID and bytes.
+
+A separate authenticated probe called the production `managementRead` function in a SQLite Durable Object with synthetic Episode records and a real R2 Show TOML. It seeded SQLite directly without uploading thousands of media files. Each request returned up to 100 matches. All 12 searches returned the expected IDs without duplicates. Client elapsed times include network latency. CPU comes from `cf observability tail`. SQL counts sum cursor `rowsRead` for the handler including two control reads per page. They exclude management routing and compatibility checks. Each page fetched one Show TOML and accessed no Episode TOML or media.
+
+| Episodes | Title query | Matches | Pages / R2 GETs | SQL rows | DO CPU ms/page | DO CPU ms total | Client ms/page | Client ms total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | Episode | 100 | 1 | 102 | 10 | 10 | 83 | 83 |
+| 100 | Episode 9 | 11 | 1 | 102 | 4 | 4 | 79 | 79 |
+| 100 | Episode 99 | 1 | 1 | 102 | 4 | 4 | 48 | 48 |
+| 100 | absent | 0 | 1 | 102 | 3 | 3 | 45 | 45 |
+| 1,000 | Episode | 1,000 | 10 | 10,020 | 8–21 | 130 | 74–221 | 1,069 |
+| 1,000 | Episode 9 | 111 | 2 | 2,004 | 8–14 | 22 | 79–80 | 159 |
+| 1,000 | Episode 999 | 1 | 1 | 1,002 | 8 | 8 | 79 | 79 |
+| 1,000 | absent | 0 | 1 | 1,002 | 7 | 7 | 87 | 87 |
+| 3,000 | Episode | 3,000 | 30 | 90,060 | 10–24 | 383 | 57–119 | 2,224 |
+| 3,000 | Episode 9 | 111 | 2 | 6,004 | 11 | 22 | 60–62 | 122 |
+| 3,000 | Episode 2999 | 1 | 1 | 3,002 | 10 | 10 | 58 | 58 |
+| 3,000 | absent | 0 | 1 | 3,002 | 11 | 11 | 59 | 59 |
+
+The stateless probe used 0–1 ms CPU per page. Peak memory and billed usage were unavailable. Full pagination repeatedly scans the archive. Prefer selective queries for routine checks. These single-run observations cannot establish capacity for concurrent clients or large publication batches.
+
 ## Environment for live testing
 
-The administrator has authorized agents to use `bunx wrangler` to create and debug a Cloudflare test environment, and to use either the project's generated fixtures or the podcast samples described below for live tests. Use a clearly identified test installation and avoid modifying unrelated resources.
+Use `cf` for Cloudflare operations. The 2026-12-13 run used `cf` 1.1.0 with the existing account token and ID, plus the two R2 credential pairs (`CASTLOOP_CLI_R2_*` and `CASTLOOP_WORKER_R2_*`). No interactive login was needed. Check `cf auth whoami` and account selection privately. The isolated `cloudflare.config.ts` projects under ignored `.local-test/` used Wrangler 4.173.1 as the build dependency because this version of `cf` rejected the repository's 4.158.0. Keep generated secrets private. Never deploy the local integration adapter. Use a unique run prefix, verify names are unused and record newly created resources. Remove only those resources and temporary secret files, then verify absence via Worker, Durable Object namespace and R2 bucket lists. This run removed all four Workers, two namespaces and two buckets. Container discovery returned 403 during deletion. No Containers were configured or required.
+
+### Earlier test installations
 
 On 2026-11-09, `bunx wrangler --version` reported 4.158.0 and `bunx wrangler whoami` authenticated successfully using the account API token in `CLOUDFLARE_API_TOKEN`. `CLOUDFLARE_ACCOUNT_ID` was also set and matched the account returned by `whoami`. These observations do not establish that the token has every permission needed for deployment or operation; verify the required permissions as the test proceeds. Do not print or commit token values.
 
