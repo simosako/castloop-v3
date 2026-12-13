@@ -29,7 +29,7 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
   const run = cliCommand(root, {});
   try {
     expect((await run("--help")).code).toBe(0);
-    expect((await run("--version")).code).toBe(0);
+    expect(await run("--version")).toMatchObject({ code: 0, output: "0.2.0\n" });
     const missing = await run("episode", "new");
     expect(missing.code).toBe(2);
     expect(missing.error.match(/missing required argument/g)).toHaveLength(1);

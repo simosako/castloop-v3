@@ -17,7 +17,7 @@ import { UsageError } from "./errors";
 
 const program = new Command();
 program.exitOverride();
-program.name("castloop").description("Manage and publish podcasts on Cloudflare (under development)").version("0.0.0-dev");
+program.name("castloop").description("Manage and publish podcasts on Cloudflare (under development)").version("0.2.0");
 program.hook("preAction", async (_command, action) => {
   if (["push", "recover-local", "check", "list"].includes(action.name())) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;

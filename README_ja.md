@@ -25,7 +25,7 @@ Castloopは開発初期のプロジェクトです。Cloudflare無料プラン�
 
 ## 予約を確認・変更する
 
-開発版のCLIとWorkerを同じコミットから導入してください。v0.1.0のデータには対応していません。[手順書](docs/getting-started_ja.md)に沿って音源を登録したら、IDと日時を置き換えて実行します。
+CLIとWorkerは同じバージョンを使い、新しい環境に導入してください。v0.1.0のデータには対応していません。[手順書](docs/getting-started_ja.md)に沿って音源を登録したら、IDと日時を置き換えて実行します。
 
 ```sh
 castloop show list
