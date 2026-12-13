@@ -2,12 +2,11 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { guardedOperationSchema, newGuid, hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
+import { MAX_TOML_BYTES, guardedOperationSchema, newGuid, hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
 
-const MAX_TOML_BYTES = 256 * 1024;
 export interface MetadataFile { path: string; kind: "show" | "episode"; showId: string; episodeId?: string }
 export interface CheckedMetadata extends MetadataFile { bytes: Uint8Array }
 export class MetadataPreflightError extends Error {}
@@ -420,17 +419,21 @@ export async function localObservation(root: string, showId: string, relative: s
 }
 
 /** Write the temporary file before the last local check. Keep the final check and rename adjacent. */
-export async function refreshTarget(path: string, initial: string, contents: string, expected: string) {
+export async function refreshTarget(path: string, initial: string, contents: string, expected: string, replace = rename) {
   const bytes = Buffer.from(contents);
   if (digest(bytes) !== expected) return false;
   const temp = path + "." + crypto.randomUUID() + ".tmp";
+  const original = await readOptional(path);
+  if (!original) return false;
+  if (original.equals(bytes)) return true;
+  if (digest(original) !== initial) return false;
   await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
   try {
     const current = await readOptional(path);
     if (!current) return false;
     if (current.equals(bytes)) return true;
     if (digest(current) !== initial) return false;
-    await rename(temp, path);
+    await replace(temp, path);
     return true;
   } finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
 }

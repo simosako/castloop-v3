@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { exportEnvelopeSchema, showIdPattern, type Operation } from "@castloop/domain";
+import { parseRestoreEnvelope, UnsupportedDataVersion, showIdPattern, type Operation } from "@castloop/domain";
 import { collectSnapshot, fetchCheck, fetchRestorePreview, fetchSnapshotPage, ManagementNotFoundError, RejectedOperationError, submitOperation, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { CancelledOperation, confirmAction, reportAcceptedLocalFailure } from "./operations";
@@ -11,9 +11,12 @@ import { UsageError } from "./errors";
 export async function restoreShows(root: string, path: string, replace = false, yes = false, json = false): Promise<void> {
   if (json && !yes) throw new CancelledOperation("--json requires --yes to confirm restore");
   const bytes = await readFile(path);
-  let envelope: ReturnType<typeof exportEnvelopeSchema.parse>;
-  try { envelope = exportEnvelopeSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))); }
-  catch (error) { throw new UsageError(`Invalid restore snapshot: ${error instanceof Error ? error.message : String(error)}`); }
+  let envelope: ReturnType<typeof parseRestoreEnvelope>;
+  try { envelope = parseRestoreEnvelope(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))); }
+  catch (error) {
+    if (error instanceof UnsupportedDataVersion) throw error;
+    throw new UsageError(`Invalid restore snapshot: ${error instanceof Error ? error.message : String(error)}`);
+  }
   if (!envelope.shows.length) throw new UsageError("Export contains no shows");
   const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !config.delivery_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account, both buckets and credentials must be configured");
@@ -36,7 +39,7 @@ export async function restoreShows(root: string, path: string, replace = false, 
   }
   await confirmAction("Restore these shows from the selected export?", yes);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
-  let failures = 0;
+  let failures = 0, incompatible = 0;
   const reports: Record<string, unknown>[] = [];
   try {
     for (const plan of plans) {
@@ -60,14 +63,15 @@ export async function restoreShows(root: string, path: string, replace = false, 
         if (!json) console.log(`${plan.showId}: restored at revision ${result.accepted_revision}; publication is on hold. Run pull before editing.`);
       } catch (error) {
         failures++;
+        if (error instanceof RejectedOperationError && error.code === "unsupported_data_version") incompatible++;
         const message = error instanceof Error ? error.message : String(error);
         if (!json) reportAcceptedLocalFailure(result, receiptSaved);
-        reports.push({ show_id: plan.showId, ...(operationId ? { operation_id: operationId } : {}), ...(result ? { result } : {}), receipt_retained: receiptSaved, error: { message }, ...(rejected ? { acceptance: "rejected" } : receiptSaved && !result ? { acceptance: "unknown" } : {}) });
+        reports.push({ show_id: plan.showId, ...(operationId ? { operation_id: operationId } : {}), ...(result ? { result } : {}), receipt_retained: receiptSaved, error: { message, ...(error instanceof RejectedOperationError ? { code: error.code } : {}) }, ...(rejected ? { acceptance: "rejected" } : receiptSaved && !result ? { acceptance: "unknown" } : {}) });
         if (!json) console.error(`${plan.showId}: ${message}`);
       }
     }
   } finally { client.destroy(); }
-  if (failures) { process.exitCode = 1; if (!json) console.error("Some shows were not restored; inspect the reported results."); }
+  if (failures) { process.exitCode = incompatible === plans.length ? 2 : 1; if (!json) console.error("Some shows were not restored; inspect the reported results."); }
   if (json) console.log(JSON.stringify({ version: 1, shows: reports, exit_code: process.exitCode ?? 0 }));
 }
 

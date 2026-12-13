@@ -400,6 +400,12 @@ test("accepted show and audio changes invoke the publication executor through th
     expect(await env.DELIVERY_BUCKET.head(`${showId}/feed.xml`)).toBeNull();
     const restoreId = crypto.randomUUID();
     const envelope = JSON.stringify({ format_version: 2, created_at: Date.now(), installation: { management_origin: "https://example.test", management_bucket: env.R2_MANAGEMENT_BUCKET, delivery_bucket: env.R2_DELIVERY_BUCKET }, shows: [sourceSnapshot] });
+    const incompatibleId = crypto.randomUUID();
+    const incompatible = await put(`${showId}/_maintenance/${incompatibleId}/restore.json`, JSON.stringify({ ...JSON.parse(envelope), format_version: 1 }));
+    const rejected = await SELF.fetch(`https://example.test/v1/shows/${showId}/restore`, { method: "POST", headers,
+      body: JSON.stringify({ protocol_version: 1, operation_id: incompatibleId, expected_revision: 20, snapshot: incompatible, replace: true, confirmed: true }) });
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({ acceptance: "rejected", issues: [{code: "unsupported_data_version"}] });
     const staged = await put(`${showId}/_maintenance/${restoreId}/restore.json`, envelope);
     const restored = await SELF.fetch(`https://example.test/v1/shows/${showId}/restore`, { method: "POST", headers,
       body: JSON.stringify({ protocol_version: 1, operation_id: restoreId, expected_revision: 20, snapshot: staged, replace: true, confirmed: true }) });

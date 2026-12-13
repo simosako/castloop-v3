@@ -1,5 +1,5 @@
 import { UsageError } from "./errors";
-import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, compatibleOperationSchema, hasMetadataGuards, capabilitiesSchema, recoverRequestSchema, showExportSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type Operation, type RecoverRequest } from "@castloop/domain";
+import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, compatibleOperationSchema, guardedResponseSchema, hasMetadataGuards, capabilitiesSchema, recoverRequestSchema, showExportSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type Operation, type RecoverRequest } from "@castloop/domain";
 
 export interface SnapshotEpisode { episode_id: string; metadata: ObjectRef; guid: string; deleted: boolean }
 export interface SnapshotPage { protocol_version: 1; show_id: string; revision: number; show: { metadata: ObjectRef; deleted: boolean }; episodes: SnapshotEpisode[]; next_cursor: string | null }
@@ -300,8 +300,13 @@ export function operationBody(operation: Operation): string {
   return body;
 }
 
+export type SubmissionResult = OperationResponse | { protocol_version: 1; acceptance: "unchanged"; operation_id: string; revision: number };
+type Transport = (url: URL, options: RequestInit) => Promise<Response>;
+
+export function submitOperation(origin: string, token: string, showId: string, input: Exclude<Operation, { action: "metadata.batch" }>, transport?: Transport, retry?: boolean): Promise<OperationResponse>;
+export function submitOperation(origin: string, token: string, showId: string, input: Operation, transport?: Transport, retry?: boolean): Promise<SubmissionResult>;
 /** Do not treat a connection failure or an invalid response as a rejected mutation. */
-export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: (url: URL, options: RequestInit) => Promise<Response> = (url, options) => fetch(url, options), retry = false): Promise<OperationResponse> {
+export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: Transport = (url, options) => fetch(url, options), retry = false): Promise<SubmissionResult> {
   const operation = compatibleOperationSchema.parse(input);
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const base = new URL(origin);
@@ -338,6 +343,11 @@ export async function submitOperation(origin: string, token: string, showId: str
     if (typeof issue?.code === "string" && typeof issue.message === "string") throw new RejectedOperationError(issue.message, response.status, issue.code, typeof issue.path === "string" ? issue.path : "", result.operation_id === operation.operation_id);
   }
   if (response.status === 409 && result.acceptance === "uncertain") throw new UncertainOperationError("Receipt displaced. Inspect the remote state and pull before editing.");
+  if (response.ok && result.acceptance === "unchanged" && hasMetadataGuards(operation)) {
+    const parsed = guardedResponseSchema.safeParse(result);
+    if (parsed.success && parsed.data.acceptance === "unchanged" && parsed.data.operation_id === operation.operation_id &&
+      parsed.data.revision >= operation.expected_revision && (!retry || parsed.data.revision === operation.expected_revision)) return parsed.data;
+  }
   const deliveries = ["applied", "scheduled", "pending", "blocked", "failed"];
   if (!response.ok || result.protocol_version !== 1 || result.operation_id !== operation.operation_id ||
     (result.acceptance !== "accepted" && result.acceptance !== "already_accepted") || !Number.isSafeInteger(result.accepted_revision) ||
@@ -355,6 +365,7 @@ export async function managementRequest(origin: string, token: string, show: str
   url.search = query ?? "";
   const response = await fetch(url, { method: body === undefined ? "GET" : "POST", redirect: "error",
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (path === "capabilities" && response.status === 404) throw unsupportedWorker();
   const result = await boundedJson(response, 2 * 1024 * 1024);
   if (!response.ok) {
     const issue = (result as { issues?: { code: string; message: string }[] })?.issues?.[0];
@@ -363,10 +374,11 @@ export async function managementRequest(origin: string, token: string, show: str
   return result;
 }
 
+function unsupportedWorker() {
+  return new RejectedOperationError("Upgrade the management Worker before editing metadata.", 501, "unsupported_worker");
+}
+
 export async function requireGuards(origin: string, token: string, show: string) {
-  try { capabilitiesSchema.parse(await managementRequest(origin, token, show, "capabilities")); }
-  catch (e) {
-    if (e instanceof RejectedOperationError && e.status !== 404) throw e;
-    throw new Error("unsupported_worker: check the connection and upgrade the management Worker before writing");
-  }
+  const result = await managementRequest(origin, token, show, "capabilities");
+  if (!capabilitiesSchema.safeParse(result).success) throw unsupportedWorker();
 }

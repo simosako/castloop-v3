@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
-import { finishDirect, registerManagement, printFailure } from "./management";
+import { finishSubmission, localRecovery, printSubmission, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
-import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
-import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, savePendingOperation } from "./workspace";
+import { UnsupportedDataVersion, resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
+import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
-import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type OperationResponse } from "./api";
-import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
+import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
+import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { createR2Client, listCandidateShows, putR2Metadata, readR2Metadata } from "./r2";
-import { CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, reportAcceptedLocalFailure, uploadAudio, uploadCover } from "./operations";
+import { CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
 import { exportShows } from "./export";
 import { restoreShows, resumeRestore } from "./restore";
@@ -22,7 +22,13 @@ program.hook("preAction", async (_command, action) => {
   if (["push", "recover-local", "check", "list"].includes(action.name())) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;
   const message = "An ID change was interrupted; run castloop operation recover-local before this command";
-  if (action.opts().json) console.log(JSON.stringify({ version: 1, error: { message }, exit_code: 1 }));
+  const group = action.parent?.name();
+  if (action.opts().json && (group === "show" || group === "episode") &&
+      ["new", "info", "update", "publish", "unpublish", "schedule"].includes(action.name())) {
+    console.log(JSON.stringify({ version: 1, command: group + "." + action.name(), data: null,
+      issues: [{ code: "local_recovery_required", message, path: "", severity: "error" }],
+      next_action: "castloop operation recover-local", exit_code: 1 }));
+  } else if (action.opts().json) console.log(JSON.stringify({ version: 1, error: { message }, exit_code: 1 }));
   else console.error(message);
   throw new CommanderError(1, "castloop.recoveryRequired", message);
 });
@@ -145,7 +151,12 @@ program.command("export <file>").description("Export show metadata and source re
 });
 program.command("restore <file>").description("Restore metadata under a publication hold").option("--replace", "allow replacement of stopped shows").option("--yes", "confirm restore without a prompt").option("--json", "output a machine-readable result").action(async (file: string, options: { replace?: boolean; yes?: boolean; json?: boolean }) => {
   try { await restoreShows(process.cwd(), file, options.replace, options.yes, options.json); }
-  catch (error) { if (!options.json) throw error; process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof UsageError ? 2 : 1; console.log(JSON.stringify({ version: 1, shows: [], error: { message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode })); }
+  catch (error) {
+    if (!options.json) throw error;
+    const code = error instanceof UnsupportedDataVersion ? error.code : error instanceof UsageError ? "malformed_input" : undefined;
+    process.exitCode = error instanceof CancelledOperation ? 4 : code ? 2 : 1;
+    console.log(JSON.stringify({ version: 1, shows: [], error: { code, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
+  }
 });
 program.command("restore-resume <show>").description("Preview and resume a restored show").option("--yes", "confirm resume without a prompt").option("--json", "output a machine-readable result").action(async (show: string, options: { yes?: boolean; json?: boolean }) => {
   await resumeRestore(process.cwd(), show, options.yes, options.json);
@@ -249,7 +260,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
       const prepared = preparedPlans[index]!;
       const { plan, episodes, operation } = prepared;
       const operationId = operation.operation_id;
-      let result: OperationResponse | undefined, receiptSaved = false;
+      let result: SubmissionResult | undefined, receiptSaved = false;
       try {
         const upload = async (key: string, bytes: Uint8Array) => {
           const ref = await putR2Metadata(client, config.management_bucket!, key, bytes);
@@ -260,7 +271,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         for (const [i, edit] of edits.entries()) {
           edit.metadata = await upload(edit.metadata.key, episodes[i]!.preview.normalized);
         }
-        await savePendingOperation(root, plan.showId, operation);
+        const receipt = await savePendingOperation(root, plan.showId, operation);
         receiptSaved = true;
         try { result = await submitOperation(config.management_url, secrets.admin_token, plan.showId, operation); }
         catch (error) {
@@ -268,10 +279,16 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           else report(`Retained operation ${operationId}; use castloop operation retry ${operationId}.`);
           throw error;
         }
-        const baselineUpdated = await recordAcceptedOperation(root, plan.showId, operation, result.accepted_revision);
-        await removePendingOperation(root, operationId);
-        receiptSaved = false;
-        reports.push({ show_id: plan.showId, result, baseline_updated: baselineUpdated });
+        const local = await finishSubmission(root, config.management_url, secrets.admin_token, receipt, result);
+        receiptSaved = local.receipt_retained;
+        const { issue, baseline_updated: baselineUpdated } = local;
+        reports.push({ show_id: plan.showId, result, baseline_updated: baselineUpdated,
+          ...(issue ? { operation_id: operationId, acceptance: result.acceptance, receipt_retained: true, error: issue, next_action: localRecovery(result) } : {}) });
+        if (issue || result.acceptance === "unchanged") {
+          if (!options.json) printSubmission(result, local);
+          if (issue) { failures++; process.exitCode = Math.max(Number(process.exitCode ?? 0), 1); }
+          continue;
+        }
         log(`Saved ${plan.showId} at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
         if (result.delivery === "pending") log(`Delivery is incomplete; run castloop check --show ${plan.showId}, then castloop recover ${plan.showId} if still pending.`);
         if (!baselineUpdated) log("Local metadata baseline is older; run pull before editing or pushing.");
@@ -314,7 +331,6 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           continue;
         }
         failures++;
-        if (!options.json) reportAcceptedLocalFailure(result, receiptSaved);
         const message = error instanceof Error ? error.message : String(error);
         const rejection = error instanceof RejectedReceiptCleanupError ? error.rejection : error instanceof RejectedOperationError ? error : undefined;
         reports.push({ show_id: plan.showId, ...(receiptSaved || result || rejection ? { operation_id: operationId } : {}), ...(result ? { result } : {}),
@@ -333,7 +349,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
     if (!options.json) throw error;
     const code = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UsageError ? 2 : 1;
     process.exitCode = code;
-    console.log(JSON.stringify({ version: 1, shows: reports, normalizations, id_changes: idChanges, show_id_changes: showIdChanges, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: code }));
+    console.log(JSON.stringify({ version: 1, shows: reports, normalizations, id_changes: idChanges, show_id_changes: showIdChanges, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: code }));
   }
 });
 const operations = program.command("operation").description("Manage uncertain operations");
@@ -350,7 +366,7 @@ operations.command("recover-local").description("Restore a local ID change inter
   }
 });
 operations.command("retry <operation-id>").description("Replay a saved operation exactly").option("--json", "output a machine-readable result").action(async (operationId: string, options: { json?: boolean }) => {
-  let result: OperationResponse | undefined;
+  let result: SubmissionResult | undefined;
   let showId: string | undefined;
   let receiptSaved = false;
   try {
@@ -362,26 +378,30 @@ operations.command("retry <operation-id>").description("Replay a saved operation
     const secrets = await readSecrets(credentialsDirectory());
     if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
     result = await submitOperation(config.management_url, secrets.admin_token, receipt.show_id, receipt.operation, undefined, true);
-    const local_refresh = receipt.local_hash === undefined ? undefined :
-      await finishDirect(root, config.management_url, secrets.admin_token, receipt, result.accepted_revision);
-    const baselineUpdated = local_refresh === undefined ? await recordAcceptedOperation(root, receipt.show_id, receipt.operation, result.accepted_revision) : local_refresh === "updated";
-    await removePendingOperation(root, operationId);
-    receiptSaved = false;
-    if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
-    else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked" && receipt.operation.action !== "restore")) process.exitCode = 1;
-    if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, result, local_refresh, baseline_updated: baselineUpdated, exit_code: process.exitCode ?? 0 }));
+    const local = await finishSubmission(root, config.management_url, secrets.admin_token, receipt, result);
+    const { local_refresh, baseline_updated, receipt_retained, issue } = local;
+    receiptSaved = receipt_retained;
+    if (issue) process.exitCode = 1;
+    else if (result.acceptance !== "unchanged") {
+      if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
+      else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked" && receipt.operation.action !== "restore")) process.exitCode = 1;
+    }
+    const next_action = issue ? localRecovery(result) : local_refresh === "skipped" ? `castloop pull --show ${showId}` : null;
+    if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, operation_id: operationId, result, local_refresh, baseline_updated,
+      receipt_retained, next_action, ...(issue ? { acceptance: result.acceptance, error: issue } : {}), exit_code: process.exitCode ?? 0 }));
     else {
-      console.log(`Operation ${operationId} accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
-      if (result.delivery === "pending") console.log(`Delivery is incomplete; run castloop check --show ${showId}, then castloop recover ${showId} if still pending.`);
-      if (!baselineUpdated) console.log("Local metadata baseline is older; run pull before editing or pushing.");
-      for (const issue of result.validation_issues) console.error(`${issue.path}: ${issue.message}`);
+      printSubmission(result, local);
+      if (!issue && result.acceptance !== "unchanged") {
+        if (result.delivery === "pending") console.log(`Delivery is incomplete; run castloop check --show ${showId}, then castloop recover ${showId} if still pending.`);
+        if (!baseline_updated && local_refresh !== "absent") console.log("Local metadata baseline is older; run pull before editing or pushing.");
+      }
     }
   } catch (error) {
     if (error instanceof RejectedOperationError && receiptSaved) {
       try { await removeRejectedReceipt(process.cwd(), operationId, error); receiptSaved = false; }
       catch (cleanupError) { error = cleanupError; }
     }
-    if (!options.json) { reportAcceptedLocalFailure(result, receiptSaved); throw error; }
+    if (!options.json) throw error;
     const rejection = error instanceof RejectedReceiptCleanupError ? error.rejection : error instanceof RejectedOperationError ? error : undefined;
     const code = error instanceof UsageError ? 2 : error instanceof RejectedOperationError ? error.code === "confirmation_required" ? 4 : error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
     console.log(JSON.stringify({ version: 1, show_id: showId ?? null, operation_id: operationId, ...(result ? { result } : {}),
@@ -416,5 +436,5 @@ catch (error) {
     printFailure(process.argv.slice(2, 4).join("."), error instanceof CommanderError ? new UsageError(error.message) : error, true);
   }
   else if (error instanceof CommanderError) process.exitCode = error.code === "castloop.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
-  else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
+  else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UnsupportedDataVersion || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
 }

@@ -2,9 +2,9 @@ import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { episodeIdPattern, showIdPattern, episodeInfoSchema, episodePageSchema, episodeQuerySchema, showInfoSchema,
-  previewRequestSchema, previewResponseSchema, guardedOperationSchema, parseToml, stringifyToml, episodeSchema,
-  showSchema, resolvePublicationTime, Temporal, type Operation, type EpisodeSummary } from "@castloop/domain";
-import { managementRequest, requireGuards, submitOperation, RejectedOperationError, UncertainOperationError } from "./api";
+  MAX_REQUEST_BYTES, oversizedToml, previewRequestSchema, previewResponseSchema, guardedOperationSchema, parseToml, stringifyToml, episodeSchema,
+  showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
+import { managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
 import { createR2Client, putR2Metadata } from "./r2";
@@ -26,18 +26,59 @@ async function detail(origin: string, token: string, show: string, episode?: str
   return result;
 }
 
-export async function finishDirect(root: string, origin: string, token: string, receipt: PendingOperation, revision: number) {
+async function refreshDirect(root: string, origin: string, token: string, receipt: PendingOperation, revision: number) {
   const { operation, show_id, local_hash } = receipt;
   if (local_hash === null) return "absent";
   if (operation.action !== "metadata.batch" || !local_hash) return "skipped";
   const episode = operation.payload.episodes[0];
   const ref = (episode ?? operation.payload.show)!.metadata;
+  const current = await detail(origin, token, show_id, episode?.episode_id);
+  const path = join(root, show_id, episode ? episode.episode_id + "/episode.toml" : "show.toml");
+  if (current.revision < revision || current.sha256 !== ref.sha256 || !await refreshTarget(path, local_hash, current.toml, ref.sha256)) return "skipped";
+  return await recordAcceptedOperation(root, show_id, operation, revision) ? "updated" : "skipped";
+}
+
+/** A confirmed response stays authoritative even if local reconciliation fails. */
+export async function finishSubmission(root: string, origin: string, token: string, receipt: PendingOperation, result: SubmissionResult) {
+  const { operation, show_id, local_hash } = receipt;
+  let local_refresh: "absent" | "skipped" | "updated" | "failed" | undefined;
+  let baseline_updated = false;
+  let stage = "local_refresh_failed";
   try {
-    const current = await detail(origin, token, show_id, episode?.episode_id);
-    const path = join(root, show_id, episode ? episode.episode_id + "/episode.toml" : "show.toml");
-    if (current.sha256 !== ref.sha256 || !await refreshTarget(path, local_hash, current.toml, ref.sha256)) return "skipped";
-    return await recordAcceptedOperation(root, show_id, operation, revision) ? "updated" : "skipped";
-  } catch { return "skipped"; }
+    if (result.acceptance !== "unchanged") {
+      if (local_hash === undefined) {
+        baseline_updated = await recordAcceptedOperation(root, show_id, operation, result.accepted_revision);
+      } else {
+        local_refresh = await refreshDirect(root, origin, token, receipt, result.accepted_revision);
+        baseline_updated = local_refresh === "updated";
+      }
+    }
+    stage = "local_cleanup_failed";
+    await removePendingOperation(root, operation.operation_id);
+    return { local_refresh, baseline_updated, receipt_retained: false, issue: null };
+  } catch (error) {
+    if (stage === "local_refresh_failed") local_refresh = "failed";
+    const action = stage === "local_cleanup_failed" ? "remove the local operation receipt" : "refresh local metadata";
+    const issue = { code: stage, message: `Could not ${action}: ${error instanceof Error ? error.message : String(error)}`, path: "", severity: "error" as const };
+    return { local_refresh, baseline_updated, receipt_retained: true, issue };
+  }
+}
+
+export function localRecovery(result: SubmissionResult) {
+  return `castloop operation ${result.acceptance === "unchanged" ? "abandon" : "retry"} ${result.operation_id}`;
+}
+
+export function printSubmission(result: SubmissionResult, local: Awaited<ReturnType<typeof finishSubmission>>) {
+  if (result.acceptance === "unchanged") console.log(`No changes. Operation ${result.operation_id}, revision ${result.revision}.`);
+  else {
+    const message = `Operation ${result.operation_id} was accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}.`;
+    if (local.issue) console.error(message);
+    else console.log(message);
+    for (const issue of result.validation_issues) console.error(`${issue.path}: ${issue.message}`);
+  }
+  if (local.local_refresh) console.log(`Local refresh: ${local.local_refresh}.`);
+  if (local.issue) console.error(`${local.issue.message}
+Do not repeat the edit. Fix the local error, then run ${localRecovery(result)}.`);
 }
 
 function formatTime(value: number | null) {
@@ -128,6 +169,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       }
       return output({ ...page, episodes: page.episodes.map(withDate) });
     }
+    if (action !== "info") await requireGuards(origin, token, show);
     const relative = episode ? episode + "/episode.toml" : "show.toml";
     const observed = action === "info" ? null : await localObservation(root, show, relative);
     const current = await detail(origin, token, show, episode);
@@ -183,14 +225,17 @@ async function manage(action: string, show: string, episode: string | undefined,
     const toml = stringifyToml(raw);
     const unchanged = toml === stringifyToml(parseToml(current.toml));
     if (unchanged) {
-      if (!opts.json) console.log("No changes.");
-      return output({ acceptance: "unchanged", revision: current.revision });
+      const result = { acceptance: "unchanged", operation_id: crypto.randomUUID(), revision: current.revision, receipt_retained: false };
+      if (!opts.json) console.log(`No changes. Operation ${result.operation_id}, revision ${result.revision}.`);
+      return output(result);
     }
     if (metadata.id !== (episode ?? show)) throw new Error("Metadata identity mismatch");
     const guard = { mode: "update", original_sha256: current.sha256 };
     const edit = episode ? { ...guard, episode_id: episode, intent, proposed_at_ms, ...(opts.force ? { confirm_withdrawal: true } : {}) } : guard;
     const payload = <T>(source: T) => episode ? { episodes: [{ ...edit, ...source }] } : { show: { ...edit, ...source }, episodes: [] };
+    if (oversizedToml(toml)) throw new RejectedOperationError("Preview TOML exceeds 256 KiB (UTF-8)", 413, "preview_too_large");
     const body = previewRequestSchema.parse({ protocol_version: 1, payload: payload({ toml }) });
+    if (Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BYTES) throw new RejectedOperationError("Preview exceeds 1 MiB", 413, "preview_too_large");
     const preview = previewResponseSchema.parse(await managementRequest(origin, token, show, "preview", body));
     const proposed_at = proposed_at_ms === null ? null : formatTime(proposed_at_ms);
     if (opts.dryRun) {
@@ -205,7 +250,6 @@ async function manage(action: string, show: string, episode: string | undefined,
         await confirmAction("Stop this Show and withdraw all public content", opts.yes);
       }
     }
-    await requireGuards(origin, token, show);
     if (!config.account_id || !config.management_bucket || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Configure R2 credentials");
     const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint,
       accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
@@ -220,16 +264,19 @@ async function manage(action: string, show: string, episode: string | undefined,
       if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operation_id, error); pending = undefined; }
       throw error;
     });
-    const local_refresh = await finishDirect(root, origin, token, receipt, result.accepted_revision);
-    await removePendingOperation(root, operation_id);
-    const exit = result.validation_issues.some(i => i.severity === "error") ? 2 : ["pending", "failed", "blocked"].includes(result.delivery) ? 1 : 0;
-    const next = local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
+    const local = await finishSubmission(root, origin, token, receipt, result);
+    const { issue, local_refresh, receipt_retained } = local;
+    const validation = result.acceptance === "unchanged" ? [] : result.validation_issues;
+    const exit = issue ? 1 : validation.some(i => i.severity === "error") ? 2 :
+      result.acceptance !== "unchanged" && ["pending", "failed", "blocked"].includes(result.delivery) ? 1 : 0;
+    const next = issue ? localRecovery(result) : local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
     if (!opts.json) {
-      console.log(show, episode ?? "", result.acceptance, result.delivery, "local:", local_refresh);
-      for (const issue of result.validation_issues) console.error(issue.path, issue.message);
-      if (next) console.error(next);
+      printSubmission(result, local);
+      if (next && !issue) console.error(next);
     }
-    output({ ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: ref.sha256, local_refresh }, exit, next, result.validation_issues);
+    const data = result.acceptance === "unchanged" ? { acceptance: result.acceptance, operation_id, revision: result.revision } :
+      { ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: ref.sha256, local_refresh };
+    output({ ...data, receipt_retained }, exit, next, issue ? [...validation, issue] : validation);
   } catch (error) { printFailure(command, error, !!opts.json, pending); }
 }
 

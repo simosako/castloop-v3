@@ -41,3 +41,15 @@ test("authenticates snapshot requests and translates revision drift", async () =
   expect(authorization).toBe("Bearer token");
   await expect(fetchSnapshotPage("http://example.test", "token", id, undefined, transport)).rejects.toThrow("HTTPS");
 });
+
+test("unchanged requires a successful guarded response with the matching ID and a current revision", async () => {
+  const operation = { protocol_version: 1 as const, operation_id: crypto.randomUUID(), expected_revision: 7,
+    action: "metadata.batch" as const, payload: { show: { mode: "update" as const, original_sha256: ref.sha256, metadata: ref }, episodes: [] } };
+  const unchanged = { protocol_version: 1, operation_id: operation.operation_id, revision: 7, acceptance: "unchanged" } as const;
+  const submit = (body: object, status = 200) => submitOperation("https://example.test", "token", id, operation, async () => Response.json(body, { status }));
+  expect(await submit(unchanged)).toEqual(unchanged);
+  expect(await submit({ ...unchanged, revision: 8 })).toMatchObject({ revision: 8 });
+  for (const change of [{ operation_id: crypto.randomUUID() }, { revision: 6 }, { revision: "7" }, { protocol_version: 2 }])
+    await expect(submit({ ...unchanged, ...change })).rejects.toBeInstanceOf(UncertainOperationError);
+  await expect(submit(unchanged, 503)).rejects.toBeInstanceOf(UncertainOperationError);
+});

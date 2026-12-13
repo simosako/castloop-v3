@@ -1,29 +1,32 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, test } from "vitest";
-import { inspectFeedEpisode, operationSchema } from "@castloop/domain";
+import { expect, test, vi } from "vitest";
+import { guardedOperationSchema, inspectFeedEpisode, operationSchema } from "@castloop/domain";
 import type { ShowDO } from "../src";
 import { managementRead } from "../src/management";
-import { acceptShowMetadata } from "../src/show";
+import { RevisionConflict } from "../src/storage";
+import { acceptShowMetadata, MissingConsent, ValidationFailure, type EpisodeRecord } from "../src/show";
 import { prepareCandidate } from "../src/candidate";
 import { applyCandidate } from "../src/publication";
+
+const put = async (key: string, text: string) => {
+  const bytes = new TextEncoder().encode(text);
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const stored = await env.MANAGEMENT_BUCKET.put(key, bytes, { customMetadata: { sha256 } });
+  return { key, etag: stored!.httpEtag, size: bytes.length, sha256 };
+};
+const showToml = (showId: string) => `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Show"\ndescription = "Description"\nwebsite = "https://example.com"\nlanguage = "en"\ntimezone = "UTC"\nartwork = "cover.png"\ncategories = [{name="Technology"}]\nexplicit = false\n`;
 
 test("metadata and audio updates preserve GUID and do not recopy another Episode", async () => {
   const showId = "s-jkmnpqrs", first = "e-01234567", second = "e-12345678";
   const guid1 = "urn:uuid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", guid2 = "urn:uuid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const op = (n: number) => `${n}2345678-1234-4234-8234-123456789abc`;
-  const put = async (key: string, text: string) => {
-    const bytes = new TextEncoder().encode(text);
-    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
-    const stored = await env.MANAGEMENT_BUCKET.put(key, bytes, { customMetadata: { sha256 } });
-    return { key, etag: stored!.httpEtag, size: bytes.length, sha256 };
-  };
   const episodeText = (id: string, title: string) => `schema_version = 1\nid = "${id}"\nshow_id = "${showId}"\npublish = true\ntitle = "${title}"\ndescription = "Details"\ntimezone = "UTC"\npublished_at = 2020-01-01T00:00:00Z\n`;
   await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, state) => {
     const accept = (n: number, revision: number, action: string, payload: object) => acceptShowMetadata(state.storage, env.MANAGEMENT_BUCKET, "https://delivery.example.test", showId,
       operationSchema.parse({ protocol_version: 1, operation_id: op(n), expected_revision: revision, action, payload }));
-    const showText = `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Show"\ndescription = "Description"\nwebsite = "https://example.com"\nlanguage = "en"\ntimezone = "UTC"\nartwork = "cover.png"\ncategories = [{name="Technology"}]\nexplicit = false\n`;
+    const showText = showToml(showId);
     const show = await put(`${showId}/_versions/${op(1)}/show.toml`, showText);
     await accept(1, 0, "metadata.batch", { show: { mode: "create", metadata: show }, episodes: [] });
     const cover = await put(`${showId}/_versions/${op(2)}/cover.png`, "cover");
@@ -107,3 +110,122 @@ test("metadata and audio updates preserve GUID and do not recopy another Episode
     expect(await (await env.DELIVERY_BUCKET.get(other))!.text()).toBe("other audio");
   });
 });
+
+const crossings = ["before", "overdue", "publishing", "published", "failed", "other", "expired"] as const;
+for (const [index, crossing] of crossings.entries()) for (const force of [false, true]) {
+  test(`schedule rechecks delivery and time after preview: ${crossing}, force=${force}`, async () => {
+    const showId = `s-987654${index}${Number(force)}`, target = "e-01234567", other = "e-12345678";
+    const due = Date.UTC(2090, 0, 1), proposed = due + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(due - 60_000);
+    try {
+      await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, state) => {
+        const storage = state.storage, bucket = env.MANAGEMENT_BUCKET, delivery = env.DELIVERY_BUCKET;
+        const ids = crossing === "other" ? [target, other] : [target];
+        const toml = (id: string, at: number) =>
+          `schema_version=1\nid="${id}"\nshow_id="${showId}"\npublish=true\ntitle="Title"\ndescription="Details"\ntimezone="UTC"\npublished_at=${new Date(at).toISOString()}\n`;
+        const create = crypto.randomUUID(), createEpisodes = crypto.randomUUID();
+        const show = await put(`${showId}/_versions/${create}/show.toml`, showToml(showId));
+        const episodes = await Promise.all(ids.map(async id => ({
+          mode: "create", episode_id: id, guid: "urn:uuid:" + crypto.randomUUID(),
+          metadata: await put(`${showId}/${id}/_versions/${createEpisodes}/episode.toml`, toml(id, id === other ? due - 30_000 : due)),
+        })));
+        let revision = 0;
+        const setup = async (operation_id: string, action: string, payload: object) => {
+          await acceptShowMetadata(storage, bucket, "https://delivery.example.test", showId, operationSchema.parse({
+            protocol_version: 1, operation_id, expected_revision: revision, action, payload,
+          }));
+          revision++;
+        };
+        await setup(create, "metadata.batch", { show: { mode: "create", metadata: show }, episodes: [] });
+        const coverId = crypto.randomUUID();
+        await setup(coverId, "cover.set", { logical_name: "cover.png", cover: await put(`${showId}/_versions/${coverId}/cover.png`, "cover"),
+          facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } });
+        await setup(createEpisodes, "metadata.batch", { episodes });
+        for (const id of ids) {
+          const audioId = crypto.randomUUID();
+          await setup(audioId, "audio.set", { episode_id: id, audio: await put(`${showId}/${id}/_versions/${audioId}/audio.mp3`, "audio"),
+            facts: { mime: "audio/mpeg", duration_ms: 1000 } });
+        }
+
+        const record = (id: string): EpisodeRecord => JSON.parse(storage.sql.exec<{ record_json: string }>(
+          "SELECT record_json FROM episodes WHERE episode_id=?", id).one().record_json);
+        const snapshot = async () => ({
+          control: storage.sql.exec("SELECT * FROM show_control").toArray(),
+          episodes: storage.sql.exec("SELECT * FROM episodes ORDER BY episode_id").toArray(),
+          outcomes: storage.sql.exec("SELECT * FROM publication_outcomes ORDER BY target").toArray(),
+          assets: storage.sql.exec("SELECT * FROM source_assets ORDER BY object_key").toArray(),
+          alarm: await storage.getAlarm(),
+        });
+        const edit = { mode: "update", episode_id: target, original_sha256: episodes[0]!.metadata.sha256,
+          intent: "schedule", proposed_at_ms: proposed, ...(force ? { confirm_withdrawal: true } : {}) };
+        const next = toml(target, proposed);
+        expect(record(target).status).toBe("scheduled");
+        const initial = await snapshot();
+        await expect(managementRead(storage, bucket, showId, "preview", "", { protocol_version: 1,
+          payload: { episodes: [{ ...edit, toml: next }] } })).resolves.toMatchObject({
+          observed_at_ms: due - 60_000, changes: [{ episode_id: target, consent: "none" }],
+        });
+        expect(await snapshot()).toEqual(initial);
+
+        const operation_id = crypto.randomUUID();
+        const metadata = await put(`${showId}/${target}/_versions/${operation_id}/episode.toml`, next);
+        const operation = guardedOperationSchema.parse({ protocol_version: 1, action: "metadata.batch", operation_id,
+          expected_revision: revision, payload: { episodes: [{ ...edit, metadata }] } });
+        const submit = () => acceptShowMetadata(storage, bucket, "https://delivery.example.test", showId, operation);
+        const reject = async (reason: typeof RevisionConflict | typeof MissingConsent | typeof ValidationFailure) => {
+          const before = await snapshot();
+          await expect(submit()).rejects.toBeInstanceOf(reason);
+          expect(await snapshot()).toEqual(before);
+        };
+
+        // Use the actual publication path so the TOML hash stays unchanged across release.
+        clock.mockReturnValue(crossing === "expired" ? proposed : crossing === "before" || crossing === "other" ? due - 1 : due + 1);
+        let checkedInFlight = false;
+        const publish = async () => {
+          const candidate = await prepareCandidate(storage, bucket, showId, Date.now());
+          if (candidate.state !== "ready") throw new Error("Expected a ready candidate");
+          try {
+            return await applyCandidate(storage, delivery, showId, candidate, async (source, path) => {
+              if (path === `${showId}/${target}/audio.mp3`) {
+                if (crossing === "failed") throw new Error("Simulated audio copy failure");
+                if (crossing === "publishing") {
+                  expect(record(target).status).toBe("publishing");
+                  await reject(RevisionConflict);
+                  checkedInFlight = true;
+                }
+              }
+              await delivery.put(path, await (await bucket.get(source.key))!.arrayBuffer());
+            }, async () => {}, "alarm");
+          } finally { candidate.release(); }
+        };
+        if (["publishing", "published", "failed", "other"].includes(crossing)) {
+          expect(await publish()).toBe(crossing === "failed" ? "failed" : "applied");
+        }
+        if (crossing === "publishing") {
+          expect(checkedInFlight).toBe(true);
+          expect(record(target).status).toBe("published");
+          return;
+        }
+        if (crossing === "failed") {
+          expect(record(target).status).toBe("error");
+          return reject(RevisionConflict);
+        }
+        if (crossing === "expired") return reject(ValidationFailure);
+        if (crossing === "published") {
+          expect(record(target).status).toBe("published");
+          if (!force) return reject(MissingConsent);
+        }
+        if (crossing === "other") expect(record(other).status).toBe("published");
+        await expect(submit()).resolves.toMatchObject({ accepted_revision: revision + 1 });
+        expect(record(target)).toMatchObject({ status: "scheduled", metadata, guid: episodes[0]!.guid, time: { instant_ms: proposed } });
+        expect(await storage.getAlarm()).toBe(proposed);
+        if (crossing === "other") expect(record(other).status).toBe("published");
+        if (crossing === "published") {
+          expect(await publish()).toBe("applied");
+          expect(await delivery.head(`${showId}/${target}/audio.mp3`)).toBeNull();
+          expect(await (await delivery.get(`${showId}/feed.xml`))!.text()).not.toContain(episodes[0]!.guid);
+        }
+      });
+    } finally { clock.mockRestore(); }
+  });
+}

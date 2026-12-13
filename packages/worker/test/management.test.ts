@@ -38,6 +38,21 @@ test("a create-only retry detects another acceptance during R2 preparation", asy
   });
 });
 
+test("previews distinguish oversized UTF-8 files and whole requests from malformed input", async () => {
+  const id = "s-3456789a";
+  const request = (path: string, data: unknown) => SELF.fetch(base.replace(show, id) + path, { headers, method: "POST", body: JSON.stringify(data) });
+  const large = "音".repeat(90000);
+  for (const payload of [{show: {toml: large}, episodes: []}, {episodes: [{toml: large}]}, {episodes: [{toml: "a".repeat(1024 * 1024)}]}]) {
+    const response = await request("preview", { protocol_version: 1, payload });
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ issues: [{code: "preview_too_large"}] });
+  }
+  expect((await request("operations", await batch("original", 0, undefined, id))).status).toBe(200);
+  const invalid = await request("preview", { protocol_version: 1, payload: { show: {toml: "a".repeat(256 * 1024)}, episodes: [] } });
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toMatchObject({ issues: [{code: "malformed_input"}] });
+});
+
 test("guarded edits validate the target and never replay displaced intent", async () => {
   expect((await SELF.fetch(base + "info")).status).toBe(401);
   const a = await batch("original", 0);

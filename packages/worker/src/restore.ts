@@ -1,4 +1,4 @@
-import { canonicalJson, exportEnvelopeSchema, type Operation } from "@castloop/domain";
+import { canonicalJson, parseRestoreEnvelope, type Operation } from "@castloop/domain";
 import { assertSourceOwnership, mediaDigestMatches } from "./objects";
 import { hasCurrentWithdrawal } from "./publication";
 import { commitAcceptance, IdentityConflict, lookupReceipt, readShowControl, RevisionConflict, type ShowControl } from "./storage";
@@ -26,7 +26,7 @@ export async function acceptRestore(storage: DurableObjectStorage, bucket: R2Buc
   if (bytes.byteLength !== ref.size) throw new IdentityConflict("Restore envelope size changed");
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
   if (hash !== ref.sha256) throw new IdentityConflict("Restore envelope digest mismatch");
-  const envelope = exportEnvelopeSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+  const envelope = parseRestoreEnvelope(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
   if (envelope.shows.length !== 1 || envelope.shows[0]!.show_id !== showId || envelope.installation.management_bucket !== sourceBucket || envelope.installation.delivery_bucket !== deliveryBucket) throw new IdentityConflict("Restore envelope belongs to another show or installation");
   const snapshot = envelope.shows[0]!;
   const kinds = new Map(snapshot.source_assets.map(asset => [asset.ref.key, asset.kind]));

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
@@ -381,4 +381,15 @@ test("guarded refresh and retry retain local edits and tolerate unrelated revisi
   const state = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
   expect(state.shows[showId].files["show.toml"].sha256).toBe(sha256);
   expect(state.shows[showId].revision).not.toBe(9);
+});
+
+test("a failed direct rename preserves the original TOML and removes the temporary file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-rename-")); dirs.push(root);
+  const path = join(root, "episode.toml");
+  await writeFile(path, "original");
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  const failRename = async () => { throw new Error("injected rename failure"); };
+  await expect(refreshTarget(path, digest("original"), "edited", digest("edited"), failRename)).rejects.toThrow("injected rename failure");
+  expect(await readFile(path, "utf8")).toBe("original");
+  expect(await readdir(root)).toEqual(["episode.toml"]);
 });

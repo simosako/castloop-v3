@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, stat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,6 +60,14 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
     await writeFile(snapshot, "{");
     const restore = await run("restore", snapshot, "--yes", "--json");
     expect({ code: restore.code, reported: JSON.parse(restore.output).exit_code }).toEqual({ code: 2, reported: 2 });
+    expect(JSON.parse(restore.output).error.code).toBe("malformed_input");
+    for (const input of [{format_version: 1}, {format_version: 2, shows: [{snapshot_version: 3}]},
+      {format_version: 2, shows: [{episodes: [{record_version: 1}]}]}]) {
+      await writeFile(snapshot, JSON.stringify(input));
+      const result = await run("restore", snapshot, "--yes", "--json");
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.output)).toMatchObject({ shows: [], error: { code: "unsupported_data_version" }, exit_code: 2 });
+    }
     expect((await run("check", "--show", "s-01234567")).code).toBe(1);
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 15000);
@@ -422,6 +430,13 @@ test("push recovers an interrupted Episode ID change before reading metadata", a
     const { code: blockedCode, output: blockedOutput } = await runCli(root, {}, "episode", "upload-audio", show, episode, "unused.mp3", "--json");
     expect(blockedCode).toBe(1);
     expect(JSON.parse(blockedOutput).error.message).toContain("operation recover-local");
+    for (const args of [["episode", "update", show, episode, "--title", "Test"], ["show", "new"], ["show", "info", show]]) {
+      const blocked = await runCli(root, {}, ...args, "--json");
+      expect(blocked.code).toBe(1);
+      expect(JSON.parse(blocked.output)).toEqual({ version: 1, command: args.slice(0, 2).join("."), data: null,
+        issues: [{ code: "local_recovery_required", message: expect.any(String), severity: "error", path: "" }],
+        next_action: "castloop operation recover-local", exit_code: 1 });
+    }
     expect(await readFile(join(root, show, next, "episode.toml"))).toEqual(replacement);
     const { code, output } = await runCli(root, {}, "push", "--show", show, "--json");
     expect(code).toBe(1); // No remote credentials are configured.
@@ -839,6 +854,8 @@ test("restore previews a stopped target and replays the same staged request afte
       const body = await request.json() as { operation_id: string; expected_revision: number };
       requests.push(body);
       if (requests.length === 1) return new Response("uncertain", { status: 503 });
+      if (requests.length === 4) return Response.json({ protocol_version: 1, operation_id: body.operation_id,
+        acceptance: "rejected", issues: [{ code: "unsupported_data_version", message: "Unsupported snapshot version" }] }, { status: 400 });
       return Response.json({ protocol_version: 1, operation_id: body.operation_id, accepted_revision: body.expected_revision + 1, acceptance: "already_accepted", validation_issues: [], delivery: "blocked" });
     }
     if (request.method === "PUT") { stored = new Uint8Array(await request.arrayBuffer()); digest = request.headers.get("x-amz-meta-sha256") ?? ""; stagePath = url.pathname; return new Response(null, { headers: { etag: '"staged"' } }); }
@@ -868,6 +885,10 @@ test("restore previews a stopped target and replays the same staged request afte
     const accepted = await run("restore", path, "--replace", "--yes", "--json");
     expect({ code: accepted.code, error: accepted.error }).toEqual({ code: 0, error: "" });
     expect(JSON.parse(accepted.output)).toMatchObject({ version: 1, exit_code: 0, shows: [{ show_id: showId, result: { acceptance: "already_accepted", delivery: "blocked" } }] });
+    const rejected = await run("restore", path, "--replace", "--yes", "--json");
+    expect(rejected.code).toBe(2);
+    expect(JSON.parse(rejected.output)).toMatchObject({ exit_code: 2, shows: [{ acceptance: "rejected", receipt_retained: false,
+      error: { code: "unsupported_data_version" } }] });
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1019,6 +1040,31 @@ test("recover submits the latest snapshot revision and reports the observed resu
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
+test("edits check Worker support before detail or preview and distinguish authentication failures", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-capabilities-"));
+  const requests: string[] = [];
+  let status = 404;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    requests.push(new URL(request.url).pathname);
+    if (status === 404) return new Response("Not Found", { status });
+    if (status === 401) return Response.json({ issues: [{ code: "unauthorized", message: "Invalid token" }] }, { status });
+    return Response.json({ protocol_version: 1 });
+  } });
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", server.url.origin);
+    const edit = cliCommand(root, adminEnv, "show", "update", "s-01234567", "--title", "New");
+    for (status of [404, 200, 401]) {
+      const result = await edit("--dry-run", "--json");
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.output)).toMatchObject({ exit_code: 1, issues: [{ code: status === 401 ? "unauthorized" : "unsupported_worker" }] });
+    }
+    status = 404;
+    expect((await edit()).error).toContain("Upgrade the management Worker");
+    expect(requests).toEqual(Array(4).fill("/v1/capabilities"));
+  } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
+});
+
 test("management CLI reads without a local copy, rejects dirty files and previews without staging", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-direct-"));
   const show = "s-01234567", episode = "e-01234567", sha256 = "a".repeat(64);
@@ -1027,6 +1073,7 @@ test("management CLI reads without a local copy, rejects dirty files and preview
   let preview = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/v1/capabilities") return Response.json({ protocol_version: 1, guarded_metadata: 1 });
     if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
     if (path.endsWith("/" + episode)) return Response.json({ ...state, ...row, guid: "guid", audio: null, issues: [],
       audio_url: null, feed_url: null, toml: `schema_version=1\nid="${episode}"\nshow_id="${show}"\ntimezone="UTC"\ntitle="日本語"\n` });
@@ -1053,10 +1100,150 @@ test("management CLI reads without a local copy, rejects dirty files and preview
     const result = await run("update", show, episode, "--description", "A\nB", "--dry-run");
     expect(result.exit_code).toBe(0);
     expect(result.data.toml).toContain("description");
+    const file = join(root, ".castloop", "description.txt");
+    await writeFile(file, "音".repeat(90000));
+    expect(await run("update", show, episode, "--description-file", file, "--dry-run")).toMatchObject({
+      exit_code: 2, issues: [{ code: "preview_too_large", message: expect.stringContaining("256 KiB") }] });
     expect(await readdir(root)).toEqual([".castloop"]);
     await newShow(root, () => show);
     await newEpisode(root, show, () => episode);
     expect((await run("update", show, episode, "--title", "blocked")).exit_code).toBe(3);
     expect(preview).toBe(1);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
+});
+
+async function directEditFixture() {
+  const root = await mkdtemp(join(tmpdir(), "castloop-edit-"));
+  await initWorkspace(root);
+  const show = await newShow(root), path = join(root, show, "show.toml");
+  const statePath = join(root, ".castloop", "state.json"), pending = join(root, ".castloop", "pending");
+  const original = await readFile(path, "utf8");
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  let remote = original, uploaded = "", revision = 7;
+  const requests: string[] = [];
+  const hooks = { unchanged: false, supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 1, show_id: show, revision, publish: false,
+      restore_hold: false, withdrawal: null, sha256: hash(remote), toml: remote, feed_url: null, next_reservation: null, issues: [],
+      counts: { draft: 0, unpublished: 0, scheduled: 0, publishing: 0, published: 0, error: 0 } });
+    if (url.pathname.endsWith("/capabilities")) return Response.json({ protocol_version: 1, guarded_metadata: 1 });
+    if (url.pathname.endsWith("/preview")) return Response.json({ protocol_version: 1, observed_at_ms: 1, changes: [
+      { episode_id: null, fields: ["title"], feed: "none", audio: "none", consent: "none" }] });
+    if (request.method === "PUT") {
+      uploaded = await request.text();
+      return new Response(null, { headers: { etag: '"etag"' } });
+    }
+    if (request.method === "HEAD") return new Response(null, { headers: {
+      etag: '"etag"', "content-length": String(Buffer.byteLength(uploaded)), "x-amz-meta-sha256": hash(uploaded) } });
+    if (url.pathname.endsWith("/operations")) {
+      const body = await request.text();
+      requests.push(body);
+      const { operation_id } = JSON.parse(body);
+      const retry = url.search === "?retry=1";
+      if (hooks.unchanged) return Response.json({ protocol_version: 1, operation_id, revision, acceptance: "unchanged" });
+      if (!retry) { remote = uploaded; revision = 9; await hooks.afterSubmit(); }
+      return Response.json({ protocol_version: 1, operation_id, accepted_revision: revision, acceptance: retry ? "already_accepted" : "accepted",
+        validation_issues: [], delivery: "applied" });
+    }
+    return new Response(null, { status: 404 });
+  } });
+  for (const [key, value] of Object.entries({ management_url: server.url.origin, r2_endpoint: server.url.origin,
+    account_id: "a".repeat(32), management_bucket: "test-bucket" })) await setConfigValue(root, key, value);
+  const run = cliCommand(root, uploadEnv);
+  return { show, path, statePath, pending, original, hooks, requests, run,
+    edit: (...args: string[]) => run("show", "update", show, "--title", "Edited", ...args),
+    async close() {
+      server.stop(true);
+      await chmod(pending, 0o700).catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    } };
+}
+
+test("direct no-ops return IDs without advancing the local revision or leaving pending requests", async () => {
+  const f = await directEditFixture();
+  try {
+    const before = await readFile(f.statePath, "utf8");
+    const local = await f.run("show", "update", f.show, "--title", "", "--json");
+    expect(JSON.parse(local.output)).toMatchObject({ exit_code: 0, data: { acceptance: "unchanged", operation_id: expect.any(String), revision: 7 } });
+    expect(f.requests).toHaveLength(0);
+    f.hooks.unchanged = true;
+    const server = await f.edit("--json");
+    expect(server.code).toBe(0);
+    expect(JSON.parse(server.output)).toMatchObject({ exit_code: 0, issues: [], next_action: null,
+      data: { acceptance: "unchanged", operation_id: JSON.parse(f.requests[0]!).operation_id, revision: 7 } });
+    expect(await readdir(f.pending)).toEqual([]);
+    expect(await readFile(f.statePath, "utf8")).toBe(before);
+    expect(await readFile(f.path, "utf8")).toBe(f.original);
+  } finally { await f.close(); }
+});
+
+test("direct edit retries after TOML replacement but before baseline persistence without rewriting installed bytes", async () => {
+  const f = await directEditFixture();
+  try {
+    const before = await readFile(f.statePath, "utf8");
+    f.hooks.afterSubmit = async () => { await writeFile(f.statePath, "broken"); };
+    const failed = await f.edit("--json");
+    const id = JSON.parse(f.requests[0]!).operation_id;
+    expect(failed.code).toBe(1);
+    expect(JSON.parse(failed.output)).toMatchObject({ exit_code: 1, next_action: "castloop operation retry " + id,
+      data: { acceptance: "accepted", accepted_revision: 9, delivery: "applied", local_refresh: "failed", receipt_retained: true },
+      issues: [{ code: "local_refresh_failed" }] });
+    const installed = await readFile(f.path, "utf8"), inode = (await stat(f.path)).ino;
+    expect(installed).toContain("Edited");
+    await writeFile(f.statePath, before);
+    const replay = await f.run("operation", "retry", id, "--json");
+    expect(JSON.parse(replay.output)).toMatchObject({ exit_code: 0, local_refresh: "updated", baseline_updated: true,
+      result: { acceptance: "already_accepted" } });
+    expect(f.requests[1]).toBe(f.requests[0]);
+    expect((await stat(f.path)).ino).toBe(inode);
+    const baseline = JSON.parse(await readFile(f.statePath, "utf8")).shows[f.show];
+    expect(baseline.files["show.toml"].sha256).toBe(createHash("sha256").update(installed).digest("hex"));
+    expect(baseline.revision).not.toBe(9);
+    expect(await readdir(f.pending)).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("cleanup failures keep accepted results visible to humans and agents", async () => {
+  const f = await directEditFixture();
+  try {
+    f.hooks.afterSubmit = async () => { await chmod(f.pending, 0o500); };
+    const first = await f.edit("--json");
+    const id = JSON.parse(f.requests[0]!).operation_id;
+    expect(first.code).toBe(1);
+    expect(first.error).toBe("");
+    expect(JSON.parse(first.output)).toMatchObject({ exit_code: 1, next_action: "castloop operation retry " + id,
+      data: { acceptance: "accepted", accepted_revision: 9, delivery: "applied", local_refresh: "updated", receipt_retained: true },
+      issues: [{ code: "local_cleanup_failed" }] });
+    const retry = await f.run("operation", "retry", id);
+    expect(retry.code).toBe(1);
+    expect(retry.output).toContain("Local refresh: updated");
+    expect(retry.error).toContain("accepted at revision 9");
+    expect(retry.error).toContain("Do not repeat the edit");
+    await chmod(f.pending, 0o700);
+    await writeFile(f.path, "new local edit");
+    const last = await f.run("operation", "retry", id, "--json");
+    expect(JSON.parse(last.output)).toMatchObject({ exit_code: 0, local_refresh: "skipped", next_action: "castloop pull --show " + f.show });
+    expect(await readFile(f.path, "utf8")).toBe("new local edit");
+    expect(await readdir(f.pending)).toEqual([]);
+  } finally { await f.close(); }
+});
+
+test("direct edits leave an absent target absent and preserve superseded local state", async () => {
+  for (const missing of [true, false]) {
+    const f = await directEditFixture();
+    try {
+      if (missing) await rm(f.path);
+      else f.hooks.afterSubmit = async () => f.hooks.supersede();
+      const before = await readFile(f.statePath, "utf8");
+      const result = await f.edit("--json");
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.output)).toMatchObject({ exit_code: 0, next_action: missing ? null : "castloop pull --show " + f.show,
+        data: { acceptance: "accepted", local_refresh: missing ? "absent" : "skipped", receipt_retained: false } });
+      if (missing) await expect(stat(f.path)).rejects.toMatchObject({ code: "ENOENT" });
+      else expect(await readFile(f.path, "utf8")).toBe(f.original);
+      expect(await readFile(f.statePath, "utf8")).toBe(before);
+      expect(await readdir(f.pending)).toEqual([]);
+    } finally { await f.close(); }
+  }
 });

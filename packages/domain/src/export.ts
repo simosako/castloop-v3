@@ -89,3 +89,21 @@ export const exportEnvelopeSchema = z.strictObject({ format_version: z.literal(2
   installation: z.strictObject({ management_origin: text, management_bucket: text, delivery_bucket: text }), shows: z.array(showExportSchema) })
   .refine(value => new Set(value.shows.map(show => show.show_id)).size === value.shows.length, "Duplicate show ID");
 export type ShowExport = z.infer<typeof showExportSchema>;
+
+export class UnsupportedDataVersion extends Error {
+  readonly code = "unsupported_data_version";
+}
+
+/** Distinguish explicit incompatible versions from missing or malformed fields. */
+export function parseRestoreEnvelope(input: unknown) {
+  const parsed = exportEnvelopeSchema.safeParse(input);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) {
+    if (issue.code !== "invalid_value" || !String(issue.path.at(-1)).endsWith("_version")) continue;
+    const actual = issue.path.reduce<unknown>((value, key) => (value as Record<PropertyKey, unknown>)[key], input);
+    if (typeof actual === "number" && Number.isSafeInteger(actual)) {
+      throw new UnsupportedDataVersion(`Unsupported ${issue.path.join(".")} ${actual}. Expected ${issue.values.join(" or ")}.`);
+    }
+  }
+  throw parsed.error;
+}

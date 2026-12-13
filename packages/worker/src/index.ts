@@ -1,7 +1,7 @@
 import { managementRead } from "./management";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { configuredHttpsOrigin } from "@castloop/domain";
-import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, guardedOperationSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
+import { UnsupportedDataVersion, MAX_REQUEST_BYTES, oversizedToml, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, guardedOperationSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
 import { supportedRecords, commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
 import { MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
 import { applyCandidate, hasCurrentWithdrawal, stoppedWithdrawalIdentity, withdrawDeletedShow } from "./publication";
@@ -123,6 +123,7 @@ export class ShowDO extends DurableObject<Env> {
       const data = await acceptRestore(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, operation, this.env.R2_MANAGEMENT_BUCKET, this.env.R2_DELIVERY_BUCKET, () => !!this.runner);
       return { ok: true as const, data };
     } catch (error) {
+      if (error instanceof UnsupportedDataVersion) return { ok: false as const, status: 400, code: error.code, message: error.message };
       if (error instanceof RevisionConflict) return { ok: false as const, status: 409, code: "revision_conflict", message: error.message };
       if (error instanceof IdentityConflict) return { ok: false as const, status: 409, code: "identity_conflict", message: error.message };
       console.error(JSON.stringify({ event: "restore_failed", show_id: showId, message: error instanceof Error ? error.message : "unknown" }));
@@ -466,7 +467,7 @@ function rejected(status: number, code: string, message: string, operationId: st
 
 class BodyTooLarge extends Error {}
 async function readBoundedJson(request: Request): Promise<unknown> {
-  const limit = 1024 * 1024;
+  const limit = MAX_REQUEST_BYTES;
   const contentLength = request.headers.get("Content-Length");
   if (contentLength && Number(contentLength) > limit) throw new BodyTooLarge();
   if (!request.body) throw new Error("Missing request body");
@@ -506,8 +507,17 @@ export default {
           if (resource !== "episodes" && url.search) return issue(400, "malformed_input", "Unexpected query");
           let body: unknown;
           if (resource === "preview") {
-            try { body = await readBoundedJson(request); }
-            catch (e) { return e instanceof BodyTooLarge ? issue(413, "preview_too_large", "Preview exceeds 1 MiB") : issue(400, "malformed_input", "Invalid preview"); }
+            try {
+              body = await readBoundedJson(request);
+              const payload = (body as { payload?: { show?: unknown; episodes?: unknown } } | null)?.payload;
+              const tooLarge = (item: unknown) => {
+                const toml = (item as { toml?: unknown } | null)?.toml;
+                return typeof toml === "string" && oversizedToml(toml);
+              };
+              if (tooLarge(payload?.show) || (Array.isArray(payload?.episodes) && payload.episodes.some(tooLarge))) {
+                return issue(413, "preview_too_large", "Preview TOML exceeds 256 KiB (UTF-8)");
+              }
+            } catch (e) { return e instanceof BodyTooLarge ? issue(413, "preview_too_large", "Preview exceeds 1 MiB") : issue(400, "malformed_input", "Invalid preview"); }
           }
           const result = await stub.management(showId, resource, url.search, body);
           return result.ok ? Response.json(result.data, { headers: { "Cache-Control": "no-store" } }) : issue(result.status, result.code, result.message);

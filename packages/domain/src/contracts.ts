@@ -149,8 +149,12 @@ export const guardedOperationSchema = z.strictObject({
   ...base, action: z.literal("metadata.batch"), payload: guardedBatch({ metadata: preparedRef }).refine(validTargets),
 });
 export type GuardedOperation = z.infer<typeof guardedOperationSchema>;
+export const MAX_TOML_BYTES = 256 * 1024;
+export const MAX_REQUEST_BYTES = 1024 * 1024;
+export const oversizedToml = (toml: string) => new TextEncoder().encode(toml).length > MAX_TOML_BYTES;
+
 export const previewRequestSchema = z.strictObject({
-  ...protocol, payload: guardedBatch({ toml: nonempty.refine(value => new TextEncoder().encode(value).length <= 256 * 1024) }).refine(validTargets),
+  ...protocol, payload: guardedBatch({ toml: nonempty.refine(value => !oversizedToml(value)) }).refine(validTargets),
 });
 const effect = z.enum(["none", "write", "remove"]);
 export const previewResponseSchema = z.strictObject({

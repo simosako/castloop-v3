@@ -23,6 +23,18 @@ If a large audio upload is interrupted, the CLI attempts to abort its multipart 
 
 The CLI uses exit code 2 for invalid command arguments and local validation errors, 1 for operational or transport failures and accepted operations whose delivery remains pending, 3 for revision or identity conflicts, and 4 for a cancelled or missing confirmation. Code 0 indicates success. A pending result means the intent was saved, but publication or withdrawal has not finished: check its status and recover it if it remains pending. An explicitly empty `--show` is invalid; omit the option to target discovered shows.
 
+## Recover a local update
+
+An unchanged edit returns `unchanged`, an operation ID and the current revision with exit code 0. It does not trigger delivery.
+
+If an edit exits 1, check the remote result before taking action. An accepted edit can still have a local error. Keep the operation ID and avoid submitting a second edit.
+
+- `local_refresh_failed` means the CLI could not verify or update the local TOML or its saved hash. Preserve local edits and fix the local problem.
+- `local_cleanup_failed` means the CLI could not remove the pending receipt. Check the workspace permissions. The local TOML may already be current.
+- For an accepted operation with a retained receipt, run `castloop operation retry <operation-id>` after fixing the problem. This reuses the original request. If a later edit displaced the receipt, inspect the current remote state and run `castloop pull --show <show>`. For a confirmed unchanged operation with a leftover receipt, use `castloop operation abandon <operation-id>` to archive it.
+
+A direct edit leaves an absent local TOML absent. If the target changed during the operation, the CLI skips replacement and advises a pull. Neither case alone causes exit 1.
+
 ## Recover a failed release
 
 Run `castloop check --show <show>` and correct any reported problems. Metadata edits can be accepted while delivery remains failed. Rescheduling stays blocked even with `--force`.
@@ -53,6 +65,8 @@ Check Show publication, withdrawal and restore hold first. A stopped Show retain
 - Use `show update <show>` or `episode update <show> <episode>` with `--title` and/or one of `--description`, `--description-file <file>` and `--description-file -` (stdin). Add `--if-hash <sha256>` using the target info result. Direct edits read remote TOML into memory. An absent local file stays absent. Resolve unpushed edits to the target first. If local refresh is skipped, inspect the files and pull before editing again.
 - Use `episode publish <show> <episode>` for immediate publication or `episode unpublish <show> <episode>` to cancel or withdraw. The GUID stays fixed. Rescheduling a published release withdraws it until due and requires `--force` on schedule or push. This cannot bypass conflicts, validation or unresolved delivery.
 - Use `show publish <show>` to enable a Show and `show unpublish <show>` to withdraw it. Confirm the stop with `--yes` in scripts. Preview direct changes with `--dry-run`. The server checks again at submission.
+
+Direct edits and dry runs check Worker support before fetching the target. If you receive `unsupported_worker`, upgrade the management Worker before retrying. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `castloop operation recover-local` first.
 
 Direct management commands support `--json` without prompts. Exit 0 includes unchanged edits and valid future reservations. Exit 1 covers operational failure, uncertain acceptance or unfinished immediate delivery. Exit 2 means usage or validation error, 3 means conflict and 4 means missing or cancelled confirmation. Read acceptance before retrying. For a late reservation check the Show, then use `check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
 

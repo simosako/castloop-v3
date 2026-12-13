@@ -63,7 +63,7 @@ Extend `GET /v1/shows` for `show list`, retaining deleted Show indicators, pagin
 
 When accepting Episode TOML, store the title and Episode number alongside the selected reference in SQLite. Use explicit nulls for missing values in a supported record. List and count from these records and delivery outcomes. Keep descriptions in R2 and media probes in `check`. Document local description searches with `castloop pull --show <show-id>` followed by `rg` or `grep`.
 
-**Compatibility boundary.** This release supports a fresh installation and management exports in the new format. Restoring an export also requires the referenced objects in management R2. There is no production deployment to migrate. Version the stored records and export format explicitly. Check compatibility before filtering or changing a Show. Report `unsupported_data_version` for legacy data, including v0.1.0, without returning misleading empty results or silently dropping Episodes. Identify affected Shows in partial cross-Show results. Validate backup versions in the CLI before staging and again in the Worker before replacing any state. Leave existing objects and records untouched. Document this limitation before the upgrade and restore instructions. Provide no migration command or automatic backfill.
+**Compatibility boundary.** This release supports a fresh installation and management exports in the new format. Restoring an export also requires the referenced objects in management R2. There is no production deployment to migrate. Version the stored records and export format explicitly. Check compatibility before filtering or changing a Show. Report `unsupported_data_version` for an incompatible restore snapshot. Keep the existing installed-data checks and partial listing diagnostics. No additional CLI support for legacy installations is required. Validate backup versions in the CLI before staging and again in the Worker before replacing any state. Leave existing objects and records untouched. Document this limitation before the upgrade and restore instructions. Provide no migration command or automatic backfill.
 
 ### Selecting Episodes
 
@@ -94,7 +94,7 @@ Extend MVP `metadata.batch` updates with `original_sha256` (64 lowercase hexadec
 
 Preview uses the same payload with inline `toml` strings in place of staged metadata references. Return `observed_at_ms` and a list of `changes` containing the target, changed fields, feed and audio effects (none, write or remove) and required consent (none, yes or force). Keep the MVP limits of 256 KiB per TOML and 1 MiB per management request. Reject oversized previews with HTTP 413 (`preview_too_large`) before staging. For a regular push too large to preview inline, preflight guards and the compact request size, then validate staged references at acceptance. Never split an atomic batch. A no-op returns `acceptance: unchanged`, the operation ID and the current revision without running delivery or recording a receipt.
 
-New CLI JSON commands use `{version, command, data, issues, next_action, exit_code}`. Start at version 1. Use a command name such as `episode.schedule`. Return the typed result in `data` or null when unavailable. Keep accepted operation details visible on delivery or refresh failure. Use MVP issue objects and null for no next action. Preserve existing commands' JSON contracts.
+New CLI JSON commands use `{version, command, data, issues, next_action, exit_code}`. Start at version 1. Use a command name such as `episode.schedule`. Return the typed result in `data` or null when unavailable. Keep accepted operation details visible on delivery or refresh failure. Use MVP issue objects and null for no next action. Preserve existing commands' JSON contracts. If an interrupted local ID change blocks a new management command, return `local_recovery_required` with exit 1 and `next_action` set to `castloop operation recover-local`.
 
 ### Editing and acceptance
 
@@ -102,7 +102,7 @@ Keep `show new` and `episode new` local. For either resource, `update` changes o
 
 Use a read-only POST preview under the Show for `--dry-run`. Return observation time, proposed changes, feed and audio effects and required consent. Preview does not reserve a result. Skip uploads, receipts, revision changes and delivery for previews and unchanged requests.
 
-Extend `POST /v1/shows/{showId}/operations` for guarded metadata batches. Before staging, verify Worker support and report upgrade instructions if missing. Never fall back to an unguarded edit. For each updated file, send the saved original hash on push or the observed remote hash on direct edit. For creation require an unused identity. Preserve GUIDs.
+Extend `POST /v1/shows/{showId}/operations` for guarded metadata batches. Check guarded metadata support before reading the target for a direct edit (including dry runs) and before staging a push. Report `unsupported_worker` and upgrade instructions when the capability or its endpoint is missing. Never fall back to an unguarded edit. For each updated file, send the saved original hash on push or the observed remote hash on direct edit. For creation require an unused identity. Preserve GUIDs.
 
 Check for a matching receipt first. Prepare changes against the current Show and validate dependencies. At commit, compare all target hashes with their selected references and reject the entire batch on mismatch, identifying the file to pull. Allow unrelated revisions on fresh guarded submissions only. Apply the retry rules below before preparing or committing a replay. If the internal revision changes during preparation, discard stale preparation and revalidate against current state before committing. Keep the integer revision for internal consistency, snapshots and publication. Leave unrelated local file baselines untouched.
 
@@ -137,6 +137,7 @@ Explain in the administrator guides and Castloop Agent Skill that the scheduled 
 2. Save the initial local hash or absence in the local pending operation record before submission. Keep this separate from the remote hash used for conditional acceptance. On `operation retry`, replay the original request and use the original local observation.
 3. After confirmed acceptance, verify that the selected remote reference still matches. If superseded or unverifiable, retain the file and baseline, report acceptance and advise inspection and pull. Otherwise write the accepted bytes to a temporary file in the target directory. Recheck the target hash immediately before renaming the temporary file over it. Do no network work between this check and replacement. A save in this small interval can still be overwritten. We accept that risk without locks or automatic backups for direct edits.
 4. If the file changed, disappeared or cannot be checked, skip replacement and preserve the baseline. Report remote success separately, advise preserving edits and running `castloop pull`, and clean up the temporary file. If replay finds the exact accepted bytes already installed, skip replacement. Update only the target's baseline after successful installation or verification, never on the strength of a remote receipt alone.
+5. Distinguish an intentional skip from a local failure. An absent target (`absent`) or a concurrent edit (`skipped`) does not change a successful exit code. If refreshing the file or baseline fails, report `local_refresh: failed` and `local_refresh_failed`. If removing the pending receipt fails, report `local_cleanup_failed` and preserve the refresh result. For either failure, exit 1 and report the confirmed remote result, receipt retention and recovery action in both output formats.
 
 ### Results and recovery
 
@@ -150,7 +151,7 @@ Share selection and outcome logic across text and JSON. Keep text tables short w
 | 3 | Conflict, including stale metadata or changed selection |
 | 4 | Missing or cancelled confirmation |
 
-A successful list exits 0 even with scheduled or publishing rows. For pending immediate delivery, advise `check --delivery`. Do not repeat an accepted edit.
+An unchanged direct edit returns the operation ID and current revision even when the CLI detects it locally. A successful list exits 0 even with scheduled or publishing rows. For pending immediate delivery, advise `check --delivery`. Do not repeat an accepted edit.
 
 The CLI saves the original pending request until the submission outcome is known. Each Show retains only its latest accepted operation ID, fingerprint (digest of the canonical request) and response. A new acceptance replaces that receipt. Before rollback, inspect pending requests in each workspace and resolve uncertainty.
 
