@@ -1,6 +1,6 @@
 import { scheduleConflict, guardedOperationSchema, canonicalJson, checkEpisodeReadiness, checkShowReadiness, episodeSchema, parseToml, resolvePublicationTime, showSchema, type Episode, type Show, type ObjectRef, type Operation } from "@castloop/domain";
 import { mediaDigestMatches, readMetadataSource, verifySourceRef } from "./objects";
-import { commitAcceptance, CreationCollision, IdentityConflict, lookupReceipt, nextScheduledAlarm, privateStatus, readShowControl, RevisionConflict, SnapshotChanged, SnapshotNotFound, type MutationIssue, type ShowControl } from "./storage";
+import { commitAcceptance, CreationCollision, IdentityConflict, lookupReceipt, nextScheduledAlarm, privateStatus, readShowControl, RevisionConflict, SnapshotChanged, SnapshotNotFound, type AcceptanceResult, type MutationIssue, type ShowControl } from "./storage";
 import { stoppedWithdrawalIdentity } from "./publication";
 
 export class UnsupportedOperation extends Error {}
@@ -21,11 +21,6 @@ function registerSource(sql: SqlStorage, ref: ObjectRef, object: R2Object, opera
 
 async function acceptAudio(storage: DurableObjectStorage, bucket: R2Bucket, showId: string, operation: Extract<Operation, { action: "audio.set" }>) {
   const before = readShowControl(storage, showId);
-  if ((before?.revision ?? 0) !== operation.expected_revision) {
-    const receipt = await lookupReceipt(storage, showId, operation);
-    if (receipt) return receipt;
-    throw new RevisionConflict("Show revision changed; pull before retrying");
-  }
   if (!before || before.deleted || !before.metadata) throw new IdentityConflict("Show does not exist or is deleted");
   const show = await loadSelectedShow(bucket, before, showId);
   if (checkShowReadiness(show, before.cover && before.cover.logical_name === show.artwork ? before.cover.facts : undefined).length) throw new ValidationFailure("Current show is invalid; repair it before updating audio");
@@ -174,11 +169,6 @@ function selectTarget(sql: SqlStorage, target: string, desiredIdentity: string):
 
 async function acceptDeletion(storage: DurableObjectStorage, showId: string, operation: Extract<Operation, { action: "show.delete" | "episode.delete" }>) {
   const before = readShowControl(storage, showId);
-  if ((before?.revision ?? 0) !== operation.expected_revision) {
-    const receipt = await lookupReceipt(storage, showId, operation);
-    if (receipt) return receipt;
-    throw new RevisionConflict("Show revision changed; pull before retrying");
-  }
   if (!before || before.revision === 0 || !before.metadata) throw new IdentityConflict("Show does not exist");
   if (operation.action === "episode.delete") {
     if (before.deleted) throw new IdentityConflict("Show is deleted");
@@ -227,11 +217,6 @@ async function loadSelectedShow(bucket: R2Bucket, control: ShowControl, showId: 
 
 async function acceptCover(storage: DurableObjectStorage, bucket: R2Bucket, showId: string, operation: Extract<Operation, { action: "cover.set" }>) {
   const before = readShowControl(storage, showId);
-  if ((before?.revision ?? 0) !== operation.expected_revision) {
-    const receipt = await lookupReceipt(storage, showId, operation);
-    if (receipt) return receipt;
-    throw new RevisionConflict("Show revision changed; pull before retrying");
-  }
   if (!before || before.deleted || !before.metadata) throw new IdentityConflict("Show does not exist or is deleted");
   const show = await loadSelectedShow(bucket, before, showId);
   const { logical_name, cover, facts } = operation.payload;
@@ -260,6 +245,43 @@ export function assessShowChange(previous: Show | null, show: Show, cover: ShowC
   return { issues, stop: previous?.publish === true && show.publish !== true };
 }
 
+/** Check the resulting batch, including Episodes absent from the request. */
+export function checkSerialTransition(sql: SqlStorage, previous: Show | null, next: Show,
+  changes: Pick<EpisodeRecord, "episode_id" | "title" | "publish" | "episode_number">[]) {
+  if (!previous || previous.type === "serial" || next.type !== "serial") return;
+  const missing = new Map<string, string | null>();
+  for (const row of sql.exec<{ episode_id: string; title: string | null }>(`
+    SELECT episode_id, json_extract(record_json, '$.title') AS title FROM episodes
+    WHERE json_extract(record_json, '$.deleted') = 0 AND json_extract(record_json, '$.publish') = 1
+      AND json_extract(record_json, '$.episode_number') IS NULL ORDER BY episode_id`)) {
+    missing.set(row.episode_id, row.title);
+  }
+  for (const episode of changes) {
+    if (episode.publish && episode.episode_number === null) missing.set(episode.episode_id, episode.title);
+    else missing.delete(episode.episode_id);
+  }
+  if (!missing.size) return;
+  const lines = Array.from(missing, ([id, title]) => `${id}  ${title?.slice(0, 100).replace(/\s+/g, " ") ?? ""}`.trimEnd());
+  throw new ValidationFailure(`Cannot change show type to serial. Set episode_number for these Episodes and push again:\n${lines.join("\n")}`);
+}
+
+/** Deleted Episodes retain both identities. Check the whole batch before any inserts. */
+export function checkEpisodeCreations(sql: SqlStorage, edits: readonly (
+  { mode: "create"; episode_id: string; guid: string } | { mode: "update" }
+)[]) {
+  const guids = new Set<string>();
+  for (const edit of edits) {
+    if (edit.mode !== "create") continue;
+    if (sql.exec("SELECT 1 FROM episodes WHERE episode_id = ?", edit.episode_id).toArray().length)
+      throw new CreationCollision("Episode ID is already in use", `episodes.${edit.episode_id}.id`);
+    if (!/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(edit.guid))
+      throw new ValidationFailure("New episode GUID must be a UUIDv4 URN");
+    if (guids.has(edit.guid) || sql.exec("SELECT 1 FROM episodes WHERE guid = ?", edit.guid).toArray().length)
+      throw new IdentityConflict("Episode GUID is already in use");
+    guids.add(edit.guid);
+  }
+}
+
 export function prepareEpisodeMetadata(episode: Episode, previous: EpisodeRecord | null, show: Show) {
   const issues: MutationIssue[] = [];
   const timezone = episode.timezone ?? previous?.time?.timezone ?? show.timezone;
@@ -283,10 +305,33 @@ export function prepareEpisodeMetadata(episode: Episode, previous: EpisodeRecord
   return { audio, time, issues, scheduling: { ready: baseIssues.length === 0 && time !== null, serial_ready: !!episode.episode_number } };
 }
 
-/** Accept supported source revisions; unavailable actions are explicitly rejected. */
-export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: R2Bucket, deliveryBase: string, showId: string, operation: Operation, replay = false, secondAttempt = false): Promise<import("./storage").AcceptanceResult> {
+/** Every /operations retry must retain its original revision, including during R2 preparation. */
+export async function withReceipt(storage: DurableObjectStorage, showId: string, operation: Operation,
+  replay: boolean, accept: () => Promise<AcceptanceResult>): Promise<AcceptanceResult> {
   const receipt = await lookupReceipt(storage, showId, operation);
   if (receipt) return receipt;
+  const changed = () => (readShowControl(storage, showId)?.revision ?? 0) !== operation.expected_revision;
+  try {
+    if ((replay || operation.action !== "metadata.batch") && changed())
+      throw new RevisionConflict("Show revision changed; pull before retrying");
+    return await accept();
+  } catch (error) {
+    // Another request may have accepted this exact operation while we awaited I/O.
+    if (changed() && (replay || error instanceof RevisionConflict)) {
+      const latest = await lookupReceipt(storage, showId, operation);
+      if (latest) return latest;
+      if (replay) throw new UncertainReplay("Receipt displaced. Inspect the Show and pull before another edit.");
+    }
+    throw error;
+  }
+}
+
+export function acceptShowMetadata(storage: DurableObjectStorage, bucket: R2Bucket, deliveryBase: string, showId: string, operation: Operation, replay = false, secondAttempt = false): Promise<AcceptanceResult> {
+  return withReceipt(storage, showId, operation, replay, () =>
+    prepareChange(storage, bucket, deliveryBase, showId, operation, replay, secondAttempt));
+}
+
+async function prepareChange(storage: DurableObjectStorage, bucket: R2Bucket, deliveryBase: string, showId: string, operation: Operation, replay: boolean, secondAttempt: boolean): Promise<AcceptanceResult> {
   if (operation.action === "cover.set") return acceptCover(storage, bucket, showId, operation);
   if (operation.action === "audio.set") return acceptAudio(storage, bucket, showId, operation);
   if (operation.action === "show.delete" || operation.action === "episode.delete") return acceptDeletion(storage, showId, operation);
@@ -297,12 +342,8 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
   const guarded = guardedOperationSchema.safeParse(operation);
   const guards = guarded.success && (guarded.data.payload.show?.mode === "update" || guarded.data.payload.episodes.some(item => item.mode === "update")) ? guarded.data.payload : undefined;
   const preparedRevision = before?.revision ?? 0;
-  if (operation.expected_revision > preparedRevision || ((!guards || replay) && preparedRevision !== operation.expected_revision)) {
-    const retry = await lookupReceipt(storage, showId, operation);
-    if (retry) return retry;
-    if (replay) throw new UncertainReplay("Receipt displaced. Inspect the Show and pull before another edit.");
+  if (operation.expected_revision > preparedRevision || (!guards && preparedRevision !== operation.expected_revision))
     throw new RevisionConflict("Show revision changed; pull before retrying");
-  }
   if (edit?.mode === "create" && before && before.revision > 0) throw new IdentityConflict("Show ID is already in use");
   if ((!edit || edit.mode === "update") && (!before || before.revision === 0 || before.deleted || !before.metadata)) throw new IdentityConflict("Show does not exist or is deleted");
   const showGuard = guards?.show?.mode === "update" ? guards.show.original_sha256 : undefined;
@@ -323,13 +364,12 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
   const issues: MutationIssue[] = showIssues.map(issue => ({ code: "publication_invalid", path: `show.${issue.path}`, message: issue.message, severity: "error" as const }));
   const stopIdentity = show.publish !== true && edit ? await stoppedWithdrawalIdentity(showId, edit.metadata) : null;
   const preparedEpisodes: { edit: Extract<Operation, { action: "metadata.batch" }>["payload"]["episodes"][number]; object: R2Object; record: EpisodeRecord; desiredIdentity: string }[] = [];
+  checkEpisodeCreations(storage.sql, operation.payload.episodes);
   for (const episodeEdit of operation.payload.episodes) {
-    const row = storage.sql.exec<{ guid: string; record_json: string }>("SELECT guid, record_json FROM episodes WHERE episode_id = ?", episodeEdit.episode_id).toArray()[0];
+    const row = episodeEdit.mode === "create" ? undefined : storage.sql.exec<{ guid: string; record_json: string }>("SELECT guid, record_json FROM episodes WHERE episode_id = ?", episodeEdit.episode_id).toArray()[0];
     const previous = row ? JSON.parse(row.record_json) as EpisodeRecord : null;
     if (previous && (previous.guid !== row!.guid || previous.episode_id !== episodeEdit.episode_id)) throw new IdentityConflict("Episode record identity is inconsistent");
-    if (episodeEdit.mode === "create" && previous) throw new CreationCollision("Episode ID is already in use", `episodes.${episodeEdit.episode_id}.id`);
     if (episodeEdit.mode === "update" && (!previous || previous.deleted)) throw new IdentityConflict("Episode does not exist or is deleted");
-    if (episodeEdit.mode === "create" && !/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(episodeEdit.guid)) throw new ValidationFailure("New episode GUID must be a UUIDv4 URN");
     const episodeOwner = { kind: "episode_toml" as const, showId, episodeId: episodeEdit.episode_id, operationId: operation.operation_id };
     const [episodeBody, object] = await Promise.all([readMetadataSource(bucket, episodeEdit.metadata, episodeOwner), verifySourceRef(bucket, episodeEdit.metadata, episodeOwner)]);
     const episode = episodeSchema.parse(parseToml(episodeBody));
@@ -343,6 +383,7 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
   try {
     return await commitAcceptance(storage, showId, operation, (sql, current, revision) => {
     checkGuard(showGuard, current?.metadata, "show.toml");
+    checkEpisodeCreations(sql, operation.payload.episodes);
     let changed = !!edit && edit.metadata.sha256 !== current?.metadata?.sha256;
     for (const { record } of preparedEpisodes) {
       const row = sql.exec<{ record_json: string; state: string | null }>("SELECT e.record_json, o.state FROM episodes e LEFT JOIN publication_outcomes o ON o.target=e.episode_id WHERE e.episode_id=?", record.episode_id).toArray()[0];
@@ -356,6 +397,7 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
       changed ||= !previous || previous.metadata.sha256 !== record.metadata.sha256;
       record.status = selectedStatus(record, previous, show.type === "serial");
     }
+    checkSerialTransition(sql, previousShow, show, preparedEpisodes.map(item => item.record));
     if (guards && !changed) throw new Unchanged(preparedRevision);
     if (edit?.mode === "create" && current && current.revision > 0) throw new IdentityConflict("Show ID is already in use");
     if ((!edit || edit.mode === "update") && (!current || current.deleted || !current.metadata)) throw new IdentityConflict("Show does not exist or is deleted");
@@ -375,10 +417,8 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
       }
     }
     for (const prepared of preparedEpisodes) {
-      const existing = sql.exec<{ guid: string; record_json: string }>("SELECT guid, record_json FROM episodes WHERE episode_id = ?", prepared.edit.episode_id).toArray()[0];
-      if (prepared.edit.mode === "create" && existing) throw new CreationCollision("Episode ID is already in use", `episodes.${prepared.edit.episode_id}.id`);
+      const existing = prepared.edit.mode === "create" ? undefined : sql.exec<{ guid: string; record_json: string }>("SELECT guid, record_json FROM episodes WHERE episode_id = ?", prepared.edit.episode_id).toArray()[0];
       if (prepared.edit.mode === "update" && (!existing || (JSON.parse(existing.record_json) as EpisodeRecord).deleted || existing.guid !== prepared.record.guid)) throw new IdentityConflict("Episode does not exist or is deleted");
-      if (prepared.edit.mode === "create" && sql.exec("SELECT episode_id FROM episodes WHERE guid = ?", prepared.record.guid).toArray().length) throw new IdentityConflict("Episode GUID is already in use");
       registerSource(sql, prepared.edit.metadata, prepared.object, operation.operation_id, "episode_toml", null, prepared.edit.episode_id);
       if (selectTarget(sql, prepared.record.episode_id, prepared.desiredIdentity)) prepared.record.status = "error";
       sql.exec(`INSERT INTO episodes (episode_id, guid, record_json) VALUES (?, ?, ?)
@@ -393,9 +433,8 @@ export async function acceptShowMetadata(storage: DurableObjectStorage, bucket: 
     return { control, issues, delivery: show.publish === true && issues.length ? "blocked" as const : "pending" as const, alarm: nextScheduledAlarm(sql, control, Date.now()) };
     }, preparedRevision);
   } catch (error) {
-    if (error instanceof RevisionConflict && (replay || guards) && readShowControl(storage, showId)?.revision !== preparedRevision) {
-      if (replay) throw new UncertainReplay("Receipt displaced. Inspect the Show and pull before another edit.");
-      if (!secondAttempt) return acceptShowMetadata(storage, bucket, deliveryBase, showId, operation, false, true);
+    if (error instanceof RevisionConflict && !replay && guards && !secondAttempt && readShowControl(storage, showId)?.revision !== preparedRevision) {
+      return acceptShowMetadata(storage, bucket, deliveryBase, showId, operation, false, true);
     }
     throw error;
   }

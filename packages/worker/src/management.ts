@@ -1,10 +1,10 @@
 import { canonicalJson, episodeCursorSchema, episodePageRequestSchema, episodeSchema, episodeStatusSchema,
-  parseToml, previewRequestSchema, selectEpisodes, showSchema, checkEpisodeReadiness, checkShowReadiness,
-  type EpisodeSummary } from "@castloop/domain";
+  parseToml, previewRequestSchema, resolveListBound, showSchema, checkEpisodeReadiness, checkShowReadiness,
+  type EpisodeQuery, type EpisodeSummary } from "@castloop/domain";
 import { readMetadataSource } from "./objects";
 import { hasDeliveredAudio } from "./publication";
 import { assessShowDelivery, assessEpisodeDelivery } from "./candidate";
-import { assessShowChange, prepareEpisodeMetadata, checkGuard, releaseDecision, ValidationFailure, type EpisodeRecord } from "./show";
+import { checkEpisodeCreations, checkSerialTransition, assessShowChange, prepareEpisodeMetadata, checkGuard, releaseDecision, ValidationFailure, type EpisodeRecord } from "./show";
 import { readShowControl, RevisionConflict, SnapshotNotFound } from "./storage";
 
 async function hash(value: unknown) {
@@ -12,9 +12,30 @@ async function hash(value: unknown) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)), x => x.toString(16).padStart(2, "0")).join("");
 }
 
-function records(sql: SqlStorage) {
-  return sql.exec<{ record_json: string }>("SELECT record_json FROM episodes ORDER BY episode_id").toArray()
-    .map(row => JSON.parse(row.record_json) as EpisodeRecord).filter(row => !row.deleted);
+const visible = "json_extract(record_json, '$.deleted') = 0";
+
+function selectEpisodes(sql: SqlStorage, filters: EpisodeQuery, timezone: string, limit: number, offset = 0) {
+  const where: string[] = [visible];
+  const params: (string | number)[] = [];
+  function filter(condition: string, value: string | number) {
+    where.push(condition);
+    params.push(value);
+  }
+  if (filters.episode_id) filter("episode_id = ?", filters.episode_id);
+  if (filters.episode_number) filter("json_extract(record_json, '$.episode_number') = ?", filters.episode_number);
+  if (filters.status) filter("json_extract(record_json, '$.status') = ?", filters.status);
+  if (filters.search) filter("instr(lower(json_extract(record_json, '$.title')), lower(?)) > 0", filters.search);
+  const time = "json_extract(record_json, '$.time.instant_ms')";
+  if (filters.after) filter(`${time} >= ?`, resolveListBound(filters.after, timezone, "after"));
+  if (filters.before) filter(`${time} < ?`, resolveListBound(filters.before, timezone, "before"));
+  const direction = filters.sort === "oldest" ? "ASC" : "DESC";
+  return sql.exec<EpisodeSummary>(`
+    SELECT episode_id, json_extract(record_json, '$.episode_number') AS episode_number,
+      json_extract(record_json, '$.status') AS status, json_extract(record_json, '$.title') AS title,
+      ${time} AS published_at_ms, json_extract(record_json, '$.metadata.sha256') AS sha256
+    FROM episodes WHERE ${where.join(" AND ")}
+    ORDER BY published_at_ms ${direction} NULLS LAST, episode_id ASC
+    LIMIT ? OFFSET ?`, ...params, limit, offset).toArray();
 }
 
 function episodeRecord(sql: SqlStorage, id: string) {
@@ -55,10 +76,11 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
   const observed_at_ms = Date.now();
   const issues = (items: { path: string; message: string }[]) => items.map(item => ({ ...item, severity: "error", code: "publication_invalid" }));
   if (resource === "info") {
-    const rows = records(storage.sql);
     const counts = Object.fromEntries(episodeStatusSchema.options.map(key => [key, 0]));
-    for (const row of rows) counts[row.status]++;
-    const next = selectEpisodes(rows.map(summary), { status: "scheduled", sort: "oldest", limit: 1 }, show.timezone ?? "UTC");
+    for (const row of storage.sql.exec<{ status: string; total: number }>(`
+      SELECT json_extract(record_json, '$.status') AS status, count(*) AS total
+      FROM episodes WHERE ${visible} GROUP BY status`)) counts[row.status] = row.total;
+    const next = selectEpisodes(storage.sql, { status: "scheduled", sort: "oldest" }, show.timezone ?? "UTC", 1);
     return { ...base, toml: showToml, sha256: ref.sha256, feed_url, counts, next_reservation: next[0] ?? null,
       issues: issues(checkShowReadiness(show, availableCover)) };
   }
@@ -73,20 +95,25 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
     if (!parsed.success) throw new ValidationFailure("Invalid Episode query");
     const { cursor, limit = 100, ...filters } = parsed.data;
     const prior = cursor ? decodeCursor(cursor) : null;
-    const rows = records(storage.sql);
+    const offset = prior?.offset ?? 0;
+    const selected = selectEpisodes(storage.sql, filters, show.timezone ?? "UTC", limit + 1, offset);
+    if (!prior && selected.length <= limit) return { ...base, observed_at_ms, episodes: selected, next_cursor: null };
+    // Capture both reads before awaiting hashes. Alarms can change status without a revision bump.
+    const { statuses } = storage.sql.exec<{ statuses: string }>(`
+      SELECT json_group_array(status) AS statuses FROM (
+        SELECT json_extract(record_json, '$.status') AS status FROM episodes WHERE ${visible} ORDER BY episode_id
+      )`).one();
     const query_hash = await hash(filters);
-    const delivery_hash = await hash([base, rows.map(row => row.status)]);
+    const delivery_hash = await hash([base, JSON.parse(statuses)]);
     if (prior && (prior.show_id !== showId || prior.query_hash !== query_hash)) throw new ValidationFailure("Cursor does not match query");
     if (prior && (prior.revision !== control.revision || prior.delivery_hash !== delivery_hash))
       throw new RevisionConflict("Selection changed. List again.");
-    const selected = selectEpisodes(rows.map(summary), filters, show.timezone ?? "UTC");
-    const offset = prior?.offset ?? 0;
-    if (prior && (!offset || offset >= selected.length)) throw new ValidationFailure("Invalid cursor position");
+    if (prior && (!offset || !selected.length)) throw new ValidationFailure("Invalid cursor position");
     const observed = prior?.observed_at_ms ?? observed_at_ms;
     const end = offset + limit;
-    const next_cursor = end >= selected.length ? null : btoa(JSON.stringify({ version: 1, show_id: showId, query_hash,
+    const next_cursor = selected.length <= limit ? null : btoa(JSON.stringify({ version: 1, show_id: showId, query_hash,
       delivery_hash, observed_at_ms: observed, revision: control.revision, offset: end })).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-    return { ...base, observed_at_ms: observed, episodes: selected.slice(offset, end), next_cursor };
+    return { ...base, observed_at_ms: observed, episodes: selected.slice(0, limit), next_cursor };
   }
   const readEpisode = (row: EpisodeRecord) => readMetadataSource(bucket, row.metadata, {
     kind: "episode_toml", showId, episodeId: row.episode_id, operationId: row.metadata.key.split("/")[3]!,
@@ -114,12 +141,15 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
         consent: stop ? "yes" : "none", feed: stop ? "remove" : active ? "write" : "none",
         audio: stop ? "remove" : active && !show.publish ? "write" : "none" });
     }
+    checkEpisodeCreations(storage.sql, payload.episodes);
+    const episodeChanges = [];
     for (const item of payload.episodes) {
-      const row = episodeRecord(storage.sql, item.episode_id);
-      if (item.mode === "update" && !row || item.mode === "create" && row) throw new RevisionConflict("Episode identity changed");
+      const row = item.mode === "update" ? episodeRecord(storage.sql, item.episode_id) : undefined;
+      if (item.mode === "update" && !row) throw new RevisionConflict("Episode identity changed");
       if (item.mode === "update") checkGuard(item.original_sha256, row?.metadata, item.episode_id);
       const next = episodeSchema.parse(parseToml(item.toml));
       if (next.id !== item.episode_id || next.show_id !== showId) throw new ValidationFailure("Episode ID mismatch");
+      episodeChanges.push({ episode_id: next.id, title: next.title ?? null, publish: !!next.publish, episode_number: next.episode_number ?? null });
       const prepared = prepareEpisodeMetadata(next, row ?? null, proposedShow);
       const at = prepared.time?.instant_ms ?? null;
       const failed = outcome(storage.sql, item.episode_id) === "failed";
@@ -136,6 +166,7 @@ export async function managementRead(storage: DurableObjectStorage, bucket: R2Bu
         audio: !active ? "none" : live && !eligible ? "remove" : copy ? "write" : "none" });
     }
     if (readShowControl(storage, showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");
+    checkSerialTransition(storage.sql, show, proposedShow, episodeChanges);
     return { protocol_version: 1, observed_at_ms, changes };
   }
   const row = episodeRecord(storage.sql, resource.slice("episodes/".length));

@@ -3,7 +3,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { configuredHttpsOrigin } from "@castloop/domain";
 import { UnsupportedDataVersion, MAX_REQUEST_BYTES, oversizedToml, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, guardedOperationSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
 import { supportedRecords, commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
-import { type EpisodeRecord, MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
+import { type EpisodeRecord, MissingConsent, UncertainReplay, Unchanged, withReceipt, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
 import { applyCandidate, hasCurrentWithdrawal, stoppedWithdrawalIdentity, withdrawDeletedShow } from "./publication";
 import { prepareCandidate } from "./candidate";
 import { SourceIdentityError, SourceMetadataError } from "./objects";
@@ -44,6 +44,7 @@ export class ShowDO extends DurableObject<Env> {
       return { ok: true as const, data: await managementRead(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, resource, query, preview) };
     } catch (error) {
       if (error instanceof SnapshotNotFound) return { ok: false as const, status: 404, code: "not_found", message: error.message };
+      if (error instanceof IdentityConflict) return { ok: false as const, status: 409, code: "identity_conflict", message: error.message };
       if (error instanceof RevisionConflict) return { ok: false as const, status: 409, code: "selection_changed", message: error.message };
       if (error instanceof ValidationFailure || error instanceof RangeError || (error instanceof Error && error.name === "ZodError"))
         return { ok: false as const, status: 400, code: "malformed_input", message: error.message };
@@ -230,16 +231,17 @@ export class ShowDO extends DurableObject<Env> {
     try {
       const operation = compatibleOperationSchema.parse(raw);
       const data = operation.action === "delivery.set"
-        ? await this.acceptDelivery(showId, operation)
+        ? await withReceipt(this.ctx.storage, showId, operation, replay, () => this.acceptDelivery(showId, operation))
         : await acceptShowMetadata(this.ctx.storage, this.env.MANAGEMENT_BUCKET, this.env.DELIVERY_BASE, showId, operation, replay);
       if (data.acceptance === "accepted") {
         let delivery: "applied" | "scheduled" | "failed" | "pending" | "blocked" = "pending";
         try {
-          delivery = await this.runPublication(showId, "acceptance");
+          const targets = operation.action === "metadata.batch" ? operation.payload.episodes.map(item => item.episode_id)
+            : operation.action === "audio.set" || operation.action === "episode.delete" ? [operation.payload.episode_id] : [];
+          const episodeOnly = targets.length > 0 && !(operation.action === "metadata.batch" && operation.payload.show);
+          delivery = await this.runPublication(showId, "acceptance", undefined, episodeOnly ? new Set(targets) : undefined);
           // A successful feed rebuild can still exclude a failed target.
           if (delivery === "scheduled" || delivery === "applied") {
-            const targets = operation.action === "metadata.batch" ? operation.payload.episodes.map(item => item.episode_id)
-              : operation.action === "audio.set" ? [operation.payload.episode_id] : [];
             if (targets.some(id => this.ctx.storage.sql.exec(
               "SELECT 1 FROM publication_outcomes WHERE target=? AND state='failed'", id
             ).toArray().length)) delivery = "failed";
@@ -281,10 +283,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   private async acceptDelivery(showId: string, operation: Extract<Operation, { action: "delivery.set" }>) {
-    const receipt = await lookupReceipt(this.ctx.storage, showId, operation);
-    if (receipt) return receipt;
     const control = readShowControl(this.ctx.storage, showId);
-    if ((control?.revision ?? 0) !== operation.expected_revision) throw new RevisionConflict("Show changed; check and retry");
     if (!control?.metadata || control.deleted || control.restore_hold || await hasCurrentWithdrawal(this.ctx.storage, showId)) throw new IdentityConflict("Show must be active before migration");
     const target = operation.payload.target_base;
     const workersBase = configuredHttpsOrigin(this.env.DELIVERY_BASE), customBase = configuredHttpsOrigin(this.env.CUSTOM_DELIVERY_BASE);
@@ -348,11 +347,11 @@ export class ShowDO extends DurableObject<Env> {
     catch (error) { console.error(JSON.stringify({ event: "alarm_execution_failed", show_id: row.show_id, error: error instanceof Error ? error.message : "unknown" })); }
   }
 
-  private async runPublication(showId: string, trigger: "acceptance" | "alarm" | "recover", episodeId?: string) {
+  private async runPublication(showId: string, trigger: "acceptance" | "alarm" | "recover", episodeId?: string, reportTargets?: ReadonlySet<string>) {
     // An in-flight batch captured an earlier intent. Its result cannot describe
     // a newly accepted revision; leave that revision pending for recovery.
     if (this.runner) return trigger === "alarm" ? this.runner : "pending" as const;
-    const running = this.publishOnce(showId, trigger, episodeId);
+    const running = this.publishOnce(showId, trigger, episodeId, reportTargets);
     this.runner = running;
     try {
       const result = await running;
@@ -367,7 +366,7 @@ export class ShowDO extends DurableObject<Env> {
     } finally { if (this.runner === running) this.runner = undefined; }
   }
 
-  private async publishOnce(showId: string, trigger: "acceptance" | "alarm" | "recover", episodeId?: string): Promise<"applied" | "scheduled" | "failed" | "pending" | "blocked"> {
+  private async publishOnce(showId: string, trigger: "acceptance" | "alarm" | "recover", episodeId?: string, reportTargets?: ReadonlySet<string>): Promise<"applied" | "scheduled" | "failed" | "pending" | "blocked"> {
     const control = readShowControl(this.ctx.storage, showId);
     if (!control) return "pending";
     const purge = async (paths: string[]) => {
@@ -397,7 +396,9 @@ export class ShowDO extends DurableObject<Env> {
         if (candidate.state === "withdraw") return "pending";
         const result = await applyCandidate(this.ctx.storage, this.env.DELIVERY_BUCKET, showId, candidate,
           async () => { throw new Error("Copy service is required"); }, purge, trigger, items => this.env.COPIER.copy(items));
-        if (result === "applied" && candidate.episodes.some(item => item.state === "invalid")) return "blocked";
+        // Always rebuild the whole feed. Only scope the validation result after successful delivery.
+        if (result === "applied" && candidate.episodes.some(item =>
+          item.state === "invalid" && (!reportTargets || reportTargets.has(item.id)))) return "blocked";
         return result === "applied" && candidate.nextAlarm !== null ? "scheduled" : result;
       } finally { candidate.release(); }
     } catch (error) {

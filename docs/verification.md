@@ -149,23 +149,34 @@ A restore/cleanup interleaving test claims a required source after the restore's
 
 ## CLI management verification
 
-Run the local integration suite below with matching CLI and Worker builds. The management run passed 131 assertions. The two-workspace test verifies preview, stale hash rejection, scheduled release, RSS and MP3 availability, forced rescheduling, cancellation and stable GUID after republication. Check authenticated Show info on a fresh installation. The management tests also exercise rejection of mixed record versions and changed page selections. Verify the target feed item and enclosure separately from app refresh.
+Run the local integration suite below with matching CLI and Worker builds. The local run passed 124 assertions using a temporary copy of the fixture test on port 18897. The two-workspace test verifies preview, stale hash rejection, scheduled release, RSS and MP3 availability, forced rescheduling, cancellation and stable GUID after republication. Check authenticated Show info on a fresh installation. The management tests also exercise rejection of mixed record versions and changed page selections. Verify the target feed item and enclosure separately from app refresh.
 
 ```sh
 node_modules/.bin/vitest run --config packages/worker/vitest.config.ts packages/worker/test/archive.test.ts packages/worker/test/management.test.ts --reporter=verbose
 ```
 
-Local archive run with 100 rows per page and mock R2. Full search matched every title. The last title matched once. The absent term matched nothing. Times are elapsed milliseconds from one run.
+The local archive test used mock R2 and 100 results per page. Each implementation ran once against the same fixtures. The table compares TypeScript selection with SQLite selection using the newest-first index. The search term `Episode` matches every row. The last numbered title matches once.
 
-| Episodes | Full pages | Full page range | Full total | Last title | Absent | Episode rows loaded across full search |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 1 | 3 | 6 | 2 | 2 | 100 |
-| 1,000 | 10 | 5–21 | 100 | 7 | 5 | 10,000 |
-| 3,000 | 30 | 14–22 | 532 | 17 | 18 | 90,000 |
+| Episodes | Search | Pages | TypeScript ms | SQLite ms | SQLite ms/page | Rows read before | Rows read after | Rows/page after |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | `Episode` | 1 | 3 | 4 | 4 | 102 | 102 | 102 |
+| 100 | `Episode 9` | 1 | 2 | 3 | 3 | 102 | 102 | 102 |
+| 100 | `Episode 99` | 1 | 2 | 2 | 2 | 102 | 102 | 102 |
+| 100 | `absent` | 1 | 2 | 2 | 2 | 102 | 102 | 102 |
+| 1,000 | `Episode` | 10 | 87 | 71 | 5–9 | 10,020 | 15,529 | 1103–2002 |
+| 1,000 | `Episode 9` | 2 | 14 | 14 | 6–8 | 2,004 | 3,994 | 1992–2002 |
+| 1,000 | `Episode 999` | 1 | 6 | 5 | 5 | 1,002 | 1,002 | 1002 |
+| 1,000 | `absent` | 1 | 5 | 4 | 4 | 1,002 | 1,002 | 1002 |
+| 3,000 | `Episode` | 30 | 601 | 446 | 10–22 | 90,060 | 136,589 | 3103–6002 |
+| 3,000 | `Episode 9` | 2 | 32 | 29 | 11–18 | 6,004 | 9,994 | 3992–6002 |
+| 3,000 | `Episode 2999` | 1 | 15 | 9 | 9 | 3,002 | 3,002 | 3002 |
+| 3,000 | `absent` | 1 | 18 | 9 | 9 | 3,002 | 3,002 | 3002 |
 
-Each page reads one Show TOML, zero Episode TOMLs and zero media probes. Each last-title or absent query takes one page. The handler loads all Episode records per page to check the selection and sort matches. Counts are fixture size times pages, excluding routing, compatibility and control queries. Use a small `--limit` for interactive discovery. CPU, peak memory and billed SQL reads were unavailable. Measure them on a disposable deployment before claiming Free-plan capacity. These results cover listing only.
+Each page read one Show TOML, zero Episode TOMLs and no media. Row totals sum SQL cursor `rowsRead` inside `managementRead`, including two control reads per page. They exclude routing, compatibility checks, index creation and writes. Multi-page queries scan statuses to detect delivery changes and skip preceding matches with `OFFSET`. At 3,000 Episodes, full pagination took 26% less elapsed time and read 52% more rows in this run. Single-page searches avoided the status scan. CPU, peak memory and billed usage were unavailable. Repeat on a disposable deployment before drawing conclusions about Free-plan capacity.
 
 ### Cloudflare CLI management run, 2026-12-13
+
+This historical deployment used TypeScript selection and predates the SQLite changes above.
 
 At commit `25ea91f`, a fresh workers.dev installation on the Free test account rejected unauthenticated management access (401). The standalone CLI created a synthetic Show, uploaded a cover and MP3, listed the scheduled Episode by title and status, and moved the release using a preview and `--if-hash`. The preview preserved the hash. Reusing the stale hash returned exit 3. Before release the feed omitted the GUID and audio returned 404. Polling first saw the GUID 1.7 seconds after the scheduled instant. Episode info reported published, the MP3 matched byte for byte, a range request returned 206 and `check --delivery` passed. Moving the published Episode into the future without consent returned exit 4. Unpublishing removed the GUID and audio access. Republishing restored the same GUID and bytes.
 

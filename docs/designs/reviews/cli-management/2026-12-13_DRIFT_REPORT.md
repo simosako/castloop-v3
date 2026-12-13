@@ -113,3 +113,41 @@
     *   Code: packages/cli/src/management.ts:236-251 registers the management commands and packages/worker/src/index.ts:491-509 exposes the corresponding reads and preview in 04a4ac6.
     *   Priority: The wording can cause the next maintainer to restart work before reconciling the remaining differences.
     *   Proposed action: Design correction
+
+## cli-management.md — Recheck at 2c161d1
+
+*   **[High] Unexplained deviation**: A Show preview can hide the withdrawal of published Episodes.
+    *   Design: docs/designs/cli-management.md:95,103,213 require preview to report feed and audio effects using the publication decision.
+    *   Code: packages/worker/src/management.ts:110-117 reports audio none for an enabled Show that stays enabled and only examines explicitly submitted Episodes. Changing an episodic Show to serial invalidates unnumbered Episodes under packages/domain/src/readiness.ts:64. packages/worker/src/candidate.ts:135-149,179-183 evaluates the whole archive and excludes them. packages/worker/src/publication.ts:225-240 removes their public audio.
+    *   Priority: A Show-only API preview can conceal removal of multiple live MP3s. The direct CLI update currently limits fields to title and description.
+    *   Proposed action: Code change
+
+*   **[High] Unexplained deviation**: A displaced receipt for audio, artwork, deletion or delivery migration can still produce a definitive rejection on retry.
+    *   Design: docs/designs/cli-management.md:156-158 require an uncertain outcome, exit 1 and pending request retention when a retry has no matching receipt and the revision changed.
+    *   Code: packages/worker/src/show.ts:22-28,175-181,228-234,288-304 dispatches these media and deletion operations before the metadata replay check. packages/worker/src/index.ts:231-234,283-287 omits replay for delivery.set. The resulting revision conflict is a rejection at packages/worker/src/index.ts:270-272,689-690. packages/cli/src/main.ts:401-412 removes the pending request and returns exit 3.
+    *   Priority: After a successful operation loses its response and a later edit replaces the receipt, an administrator can be told the change never happened and lose the request needed for reconciliation.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: An unrelated invalid Episode can turn a successful future reservation into a failure result.
+    *   Design: docs/designs/cli-management.md:144-154,223 specify delivery scheduled, exit 0 and no next action for an accepted future reservation.
+    *   Code: packages/worker/src/index.ts:398-401 returns blocked for any invalid Episode before checking the next alarm. Lines 240-250 narrow only scheduled or applied results to the submitted targets. packages/cli/src/management.ts:273-278 returns exit 1 for blocked even when the requested Episode is valid and scheduled.
+    *   Priority: An agent can treat a saved reservation as failed solely because a different enabled Episode lacks an MP3.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: The local integration test still expects the former displaced creation result.
+    *   Design: docs/designs/cli-management.md:158,233-239 require uncertain replay handling and a local integration check across workspaces.
+    *   Code: packages/cli/integration/local-integration.test.ts:263-281 loses a successful Show creation response, accepts another edit and expects rejected with exit 3. packages/worker/src/show.ts:300-304 and packages/cli/src/api.ts:345 now produce uncertainty. packages/cli/test/commands.test.ts:148-152 expects unknown, exit 1 and a retained receipt.
+    *   Priority: The documented integration check would reject the corrected behavior and cannot validate the subsequent pull as written.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: Preview accepts creation identities that submission rejects.
+    *   Design: docs/designs/cli-management.md:105,199,213 require unused identities, GUID checks and consistent preview validation.
+    *   Code: packages/worker/src/management.ts:20-25,117-128 hides deleted rows when checking for collisions and does not validate the proposed GUID beyond the nonempty string in packages/domain/src/contracts.ts:130. packages/worker/src/show.ts:327-332,378-381 rejects reused tombstones, malformed UUID URNs and existing GUIDs.
+    *   Priority: An API client can stage a batch after a successful preview even though a known identity conflict will reject the entire batch.
+    *   Proposed action: Code change
+
+*   **[Low] Unexplained deviation**: The plan places search in SQLite while the Worker filters and sorts in TypeScript.
+    *   Design: docs/designs/cli-management.md:241 specifies keeping search in SQLite.
+    *   Code: packages/worker/src/management.ts:15-17,76-89 loads every Episode record per page. packages/domain/src/management.ts:17-36 performs title matching and sorting in memory. docs/verification.md:172-187 records the measured read cost.
+    *   Priority: The wording can mislead maintainers estimating query cost. Document the measured implementation and its limits before considering optimization.
+    *   Proposed action: Design correction

@@ -84,29 +84,39 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
           try { await expect(checkShow(state.storage, changing, showId)).rejects.toThrow("Show changed during check"); }
           finally { sql.exec("UPDATE show_control SET revision = 1, record_json = ? WHERE singleton = 1", JSON.stringify(control)); }
         }
-        for (const search of ["Episode", `Episode ${index}`, "absent"]) {
+        for (const search of ["Episode", "Episode 9", `Episode ${index}`, "absent"]) {
+          const expected = Array.from({ length: index + 1 }, (_, i) => i)
+            .filter(i => `Episode ${i}`.includes(search)).map(i => `e-${i.toString(16).padStart(8, "0")}`);
           const started = performance.now();
           gets = heads = 0;
           let pages = 0, cursor: string | null = null;
           const ids: string[] = [];
           const page_ms: number[] = [];
+          const sql_rows: number[] = [];
           do {
             const params = new URLSearchParams({ search });
             if (cursor) params.set("cursor", cursor);
+            const cursors: { readonly rowsRead: number }[] = [];
+            const measured = { sql: { exec(query: string, ...args: SqlStorageValue[]) {
+              const result = sql.exec(query, ...args);
+              cursors.push(result);
+              return result;
+            } } } as unknown as DurableObjectStorage;
             const beforePage = performance.now();
-            const page = await managementRead(state.storage, bucket, showId, "episodes", params.toString());
+            const page = await managementRead(measured, bucket, showId, "episodes", params.toString());
             page_ms.push(performance.now() - beforePage);
+            sql_rows.push(cursors.reduce((sum, result) => sum + result.rowsRead, 0));
             if (!("episodes" in page)) throw new Error("Expected a page");
             for (const row of page.episodes) ids.push(row.episode_id);
             cursor = page.next_cursor;
             pages++;
           } while (cursor);
-          expect(new Set(ids).size).toBe(ids.length);
-          expect(ids).toHaveLength(search === "Episode" ? index + 1 : search === "absent" ? 0 : 1);
+          const elapsed_ms = performance.now() - started;
+          expect(ids).toEqual(expected);
           expect(heads).toBe(0);
           expect(gets).toBe(pages); // Only the Show TOML
-          console.log(JSON.stringify({ archive: index + 1, search, pages, page_ms, gets, episode_rows_loaded: (index + 1) * pages,
-            elapsed_ms: performance.now() - started }));
+          console.log(JSON.stringify({ archive: index + 1, search, pages, page_ms, gets, sql_rows,
+            total_sql_rows: sql_rows.reduce((a, b) => a + b, 0), elapsed_ms }));
         }
         gets = 0; heads = 0;
         const start = performance.now();

@@ -275,9 +275,13 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const newerPush = await run(second, "push", "--show", otherId!, "--json");
     expect({ code: newerPush.code, body: JSON.parse(newerPush.output) }).toMatchObject({ code: 2, body: { shows: [{ result: { accepted_revision: 2 } }] } });
     const staleRetry = await run(first, "operation", "retry", lostId, "--json");
-    expect({ code: staleRetry.code, body: JSON.parse(staleRetry.output) }).toMatchObject({ code: 3, body: { acceptance: "rejected" } });
+    expect(staleRetry.code).toBe(1);
+    expect(JSON.parse(staleRetry.output)).toMatchObject({ operation_id: lostId, acceptance: "unknown", receipt_retained: true, exit_code: 1 });
+    const pending = join(first, ".castloop", "pending", lostId + ".json");
+    expect(JSON.parse(await readFile(pending, "utf8")).operation.operation_id).toBe(lostId);
     const latest = await run(first, "pull", "--show", otherId!, "--json");
     expect({ code: latest.code, body: JSON.parse(latest.output) }).toMatchObject({ code: 0, body: { shows: [{ revision: 2 }] } });
     expect(await readFile(join(first, otherId!, "show.toml"), "utf8")).toBe(newer);
+    expect((await run(first, "operation", "abandon", lostId, "--yes", "--json")).code).toBe(0);
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 120000);

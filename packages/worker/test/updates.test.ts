@@ -1,5 +1,5 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
-import { runInDurableObject } from "cloudflare:test";
+import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test, vi } from "vitest";
 import { guardedOperationSchema, inspectFeedEpisode, operationSchema } from "@castloop/domain";
@@ -261,3 +261,150 @@ for (const [index, crossing] of crossings.entries()) for (const force of [false,
     } finally { clock.mockRestore(); }
   });
 }
+
+test("serial conversion checks the entire proposed batch before preview or acceptance", async () => {
+  const showId = "s-01234567";
+  const ids = ["e-01234567", "e-12345678", "e-23456789", "e-3456789a"];
+  const episode = (id: string, index: number) => `schema_version = 1
+id = "${id}"
+show_id = "${showId}"
+title = "Part ${index}"
+publish = ${index !== 2}
+published_at = ${index === 1 ? 2099 : 2020}-01-01T00:00:00Z
+timezone = "UTC"
+description = "Details"
+`;
+  await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, { storage }) => {
+    const bucket = env.MANAGEMENT_BUCKET;
+    const accept = (operation_id: string, expected_revision: number, payload: object, action = "metadata.batch") =>
+      acceptShowMetadata(storage, bucket, "https://delivery.example.test", showId,
+        (action === "metadata.batch" ? guardedOperationSchema : operationSchema).parse({
+          protocol_version: 1, operation_id, expected_revision, action, payload,
+        }));
+    const create = crypto.randomUUID(), artwork = crypto.randomUUID(), add = crypto.randomUUID();
+    const show = await put(`${showId}/_versions/${create}/show.toml`, showToml(showId));
+    await accept(create, 0, { show: { mode: "create", metadata: show }, episodes: [] });
+    const cover = await put(`${showId}/_versions/${artwork}/cover.png`, "cover");
+    await accept(artwork, 1, { logical_name: "cover.png", cover,
+      facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }, "cover.set");
+    const episodes = await Promise.all(ids.map(async (id, i) => ({
+      mode: "create", episode_id: id, guid: "urn:uuid:" + crypto.randomUUID(),
+      metadata: await put(`${showId}/${id}/_versions/${add}/episode.toml`, episode(id, i)),
+    })));
+    await accept(add, 2, { episodes });
+    storage.sql.exec("UPDATE episodes SET record_json=json_set(record_json, '$.deleted', json('true')) WHERE episode_id=?", ids[3]!);
+    const change = crypto.randomUUID();
+    const serial = showToml(showId) + 'type = "serial"\n';
+    const guard = { mode: "update", original_sha256: show.sha256 };
+    const metadata = await put(`${showId}/_versions/${change}/show.toml`, serial);
+    const preview = (edits: object[]) => managementRead(storage, bucket, showId, "preview", "", {
+      protocol_version: 1, payload: { show: { ...guard, toml: serial }, episodes: edits },
+    });
+    const submit = (edits: object[]) => accept(change, 3, { show: { ...guard, metadata }, episodes: edits });
+    const snapshot = () => ["show_control", "episodes", "publication_outcomes", "source_assets"].map(table =>
+      storage.sql.exec(`SELECT * FROM ${table}`).toArray());
+    const saved = snapshot();
+    for (const call of [preview, submit]) {
+      await expect(call([])).rejects.toThrow(/episode_number.*e-01234567  Part 0\ne-12345678  Part 1$/s);
+    }
+    const inline = [], staged = [];
+    for (const [i, id] of ids.slice(0, 2).entries()) {
+      const update = { mode: "update", original_sha256: episodes[i]!.metadata.sha256, episode_id: id,
+        intent: "edit", proposed_at_ms: null };
+      const toml = episode(id, i) + `episode_number = ${i + 1}\n`;
+      inline.push({ ...update, toml });
+      staged.push({ ...update, metadata: await put(`${showId}/${id}/_versions/${change}/episode.toml`, toml) });
+    }
+    await expect(preview(inline.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
+    await expect(submit(staged.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
+    await expect(preview(inline)).resolves.toMatchObject({ protocol_version: 1 });
+    expect(snapshot()).toEqual(saved);
+    await expect(submit(staged)).resolves.toMatchObject({ acceptance: "accepted", accepted_revision: 4 });
+  });
+});
+
+test("an unrelated missing MP3 does not block a valid reservation or its receipt", async () => {
+  const showId = "s-456789ab", target = "e-01234567", other = "e-12345678";
+  const due = Date.now() + 3600000;
+  const episode = (id: string, at: number) => `schema_version = 1
+id = "${id}"
+show_id = "${showId}"
+publish = true
+title = "Episode"
+description = "Details"
+timezone = "UTC"
+published_at = ${new Date(at).toISOString()}
+`;
+  const operation = (operation_id: string, expected_revision: number, action: string, payload: object) =>
+    (action === "metadata.batch" ? guardedOperationSchema : operationSchema).parse({
+      protocol_version: 1, operation_id, expected_revision, action, payload,
+    });
+  const create = crypto.randomUUID(), artwork = crypto.randomUUID(), add = crypto.randomUUID();
+  const show = await put(`${showId}/_versions/${create}/show.toml`, showToml(showId));
+  const cover = await put(`${showId}/_versions/${artwork}/cover.png`, "cover");
+  const stub = env.SHOWS.getByName(showId);
+  await stub.operation(showId, operation(create, 0, "metadata.batch", { show: { mode: "create", metadata: show }, episodes: [] }));
+  await stub.operation(showId, operation(artwork, 1, "cover.set", { logical_name: "cover.png", cover,
+    facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }));
+  const episodes = await Promise.all([target, other].map(async id => ({
+    mode: "create", episode_id: id, guid: "urn:uuid:" + crypto.randomUUID(),
+    metadata: await put(`${showId}/${id}/_versions/${add}/episode.toml`, episode(id, due)),
+  })));
+  expect(await stub.operation(showId, operation(add, 2, "metadata.batch", { episodes }))).toMatchObject({ data: { delivery: "blocked" } });
+  const upload = crypto.randomUUID();
+  const audio = await put(`${showId}/${target}/_versions/${upload}/audio.mp3`, "audio");
+  expect(await stub.operation(showId, operation(upload, 3, "audio.set", { episode_id: target, audio,
+    facts: { mime: "audio/mpeg", duration_ms: 1000 } }))).toMatchObject({ data: { delivery: "scheduled" } });
+  const move = crypto.randomUUID(), later = due + 60000;
+  const metadata = await put(`${showId}/${target}/_versions/${move}/episode.toml`, episode(target, later));
+  const schedule = operation(move, 4, "metadata.batch", { episodes: [{ mode: "update", episode_id: target,
+    original_sha256: episodes[0]!.metadata.sha256, intent: "schedule", proposed_at_ms: later, metadata }] });
+  expect(await stub.operation(showId, schedule)).toMatchObject({ data: { delivery: "scheduled", validation_issues: [] } });
+  expect(await stub.operation(showId, schedule, true)).toMatchObject({ data: { acceptance: "already_accepted", delivery: "scheduled" } });
+  await runInDurableObject(stub, async (_instance: ShowDO, state) => {
+    expect(await state.storage.getAlarm()).toBe(later);
+    expect(state.storage.sql.exec("SELECT json_extract(record_json, '$.status') AS status FROM episodes WHERE episode_id=?", other).one()).toEqual({ status: "error" });
+  });
+});
+
+test("preview and acceptance enforce the same new Episode identities", async () => {
+  const showId = "s-56789abc";
+  const send = (route: string, body: object) => SELF.fetch(`https://example.test/v1/shows/${showId}/${route}`, {
+    method: "POST", headers: { authorization: "Bearer local-test-token", "content-type": "application/json" },
+    body: JSON.stringify({ protocol_version: 1, ...body }),
+  });
+  const create = crypto.randomUUID(), artwork = crypto.randomUUID();
+  const show = await put(`${showId}/_versions/${create}/show.toml`, showToml(showId));
+  const cover = await put(`${showId}/_versions/${artwork}/cover.png`, "cover");
+  expect((await send("operations", { operation_id: create, expected_revision: 0, action: "metadata.batch",
+    payload: { show: { mode: "create", metadata: show }, episodes: [] } })).status).toBe(200);
+  expect((await send("operations", { operation_id: artwork, expected_revision: 1, action: "cover.set",
+    payload: { logical_name: "cover.png", cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } } })).status).toBe(200);
+
+  const episode = (episode_id: string, guid = "urn:uuid:" + crypto.randomUUID()) => ({ mode: "create", episode_id, guid });
+  const check = async (expected_revision: number, items: ReturnType<typeof episode>[], status: number) => {
+    const operation_id = crypto.randomUUID();
+    const inline = items.map(item => ({ ...item, toml: `schema_version=1\nid="${item.episode_id}"\nshow_id="${showId}"\n` }));
+    const staged = await Promise.all(inline.map(async ({ toml, ...item }) => ({
+      ...item, metadata: await put(`${showId}/${item.episode_id}/_versions/${operation_id}/episode.toml`, toml),
+    })));
+    const preview = await send("preview", { payload: { episodes: inline } });
+    const commit = await send("operations", { operation_id, expected_revision, action: "metadata.batch", payload: { episodes: staged } });
+    for (const response of [preview, commit]) {
+      expect(response.status).toBe(status);
+      if (status === 409) expect(await response.json()).toMatchObject({ issues: [{ code: "identity_conflict" }] });
+      else await response.text();
+    }
+  };
+  const first = episode("e-01234567"), second = episode("e-12345678");
+  await check(2, [first], 200);
+  await check(3, [episode(first.episode_id)], 409);
+  await check(3, [episode(second.episode_id, first.guid)], 409);
+  await check(3, [episode(second.episode_id, "not-a-guid")], 400);
+  await check(3, [second, episode("e-23456789", second.guid)], 409);
+  expect((await send("operations", { operation_id: crypto.randomUUID(), expected_revision: 3, action: "episode.delete",
+    payload: { episode_id: first.episode_id, confirmed: true } })).status).toBe(200);
+  await check(4, [episode(first.episode_id)], 409);
+  await check(4, [episode(second.episode_id, first.guid)], 409);
+  await check(4, [second, episode("e-23456789")], 200);
+});
