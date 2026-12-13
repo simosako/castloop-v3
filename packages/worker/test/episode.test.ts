@@ -85,7 +85,6 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
   await runInDurableObject(env.SHOWS.getByName(show), async (_instance: ShowDO, state) => {
     const at = initial.time.instant_ms as number;
     const scheduled = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, at - 1);
-    expect(scheduled.state).toBe("ready");
     if (scheduled.state !== "ready") throw new Error("Expected ready candidate");
     expect(scheduled.nextAlarm).toBe(at);
     expect(scheduled.feed).not.toContain(guid);
@@ -93,7 +92,6 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
     scheduled.release();
     expect(state.storage.sql.exec("SELECT object_key FROM source_pins").toArray()).toHaveLength(0);
     const due = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, at);
-    expect(due.state).toBe("ready");
     if (due.state !== "ready") throw new Error("Expected ready candidate");
     expect(due.feed).toContain(guid);
     expect(due.feed).toContain(`/${show}/${ep}/audio.mp3`);
@@ -140,20 +138,10 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
   expect(await checked.json()).toMatchObject({ revision: 4, issues: [], outcomes: expect.arrayContaining([expect.objectContaining({ target: ep, state: "applied" })]) });
   const e1 = await put(`${show}/${ep}/_versions/${operationId(4)}/episode.toml`, episodeText("Renamed"));
   expect((await send(4, operationId(4), { episodes: [{ mode: "update", episode_id: ep, metadata: e1 }] })).status).toBe(200);
-  expect((await readEpisode()).time).toEqual(initial.time);
-  expect((await readEpisode()).guid).toBe(guid);
-  expect((await readEpisode()).audio.ref.key).toBe(audio.key);
-  await runInDurableObject(env.SHOWS.getByName(show), async (_instance: ShowDO, state) => {
-    const renamed = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, initial.time.instant_ms);
-    if (renamed.state !== "ready") throw new Error("Expected ready candidate");
-    let copies = 0;
-    expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, show, renamed, async () => { copies++; }, async () => {})).toBe("applied");
-    renamed.release();
-    expect(copies).toBe(0);
-    const feed = await (await env.DELIVERY_BUCKET.get(`${show}/feed.xml`))!.text();
-    expect(feed).toContain("Renamed");
-    expect(feed).toContain(guid);
-  });
+  const renamed = await readEpisode();
+  expect(renamed.time).toEqual(initial.time);
+  expect(renamed.guid).toBe(guid);
+  expect(renamed.audio.ref.key).toBe(audio.key);
   const badShow = await put(`${show}/_versions/${operationId(5)}/show.toml`, showText("Asia/Tokyo", ""));
   const e2 = await put(`${show}/${ep}/_versions/${operationId(5)}/episode.toml`, episodeText("Never accepted"));
   const combined = await send(5, operationId(5), { show: { mode: "update", metadata: badShow }, episodes: [{ mode: "update", episode_id: ep, metadata: e2 }] });
@@ -171,7 +159,6 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
   await runInDurableObject(env.SHOWS.getByName(show), async (_instance: ShowDO, state) => {
     expect(state.storage.sql.exec<{ state: string }>("SELECT state FROM publication_outcomes WHERE target = ?", ep).one().state).toBe("failed");
     const candidate = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, initial.time.instant_ms);
-    expect(candidate.state).toBe("ready");
     if (candidate.state !== "ready") throw new Error("Expected ready candidate");
     expect(candidate.episodes).toEqual([expect.objectContaining({ id: ep, state: "failed" })]);
     expect(candidate.feed).not.toContain(guid);

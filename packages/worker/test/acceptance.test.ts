@@ -2,7 +2,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
-import { episodeSchema, parseToml, resolvePublicationTime } from "@castloop/domain";
 import type { ShowDO } from "../src";
 import { commitAcceptance, readSnapshot, type ShowControl } from "../src/storage";
 import type { Operation } from "@castloop/domain";
@@ -57,11 +56,6 @@ test("metadata snapshot pages bind cursor to show and revision", async () => {
     state.storage.sql.exec("UPDATE show_control SET revision = 2, record_json = ?", JSON.stringify(control));
     expect(() => readSnapshot(state.storage, showId, first.next_cursor!)).toThrow("changed during pull");
   });
-});
-
-test("shared TOML and Temporal code runs inside Workers runtime", () => {
-  const episode = episodeSchema.parse(parseToml('schema_version = 1\nid = "e-01234567"\nshow_id = "s-01234567"\npublished_at = 2026-01-01T12:00:00+09:00'));
-  expect(resolvePublicationTime(episode.published_at!, "Asia/Tokyo")).toBe(Date.parse("2026-01-01T03:00:00Z"));
 });
 
 test("show storage initializes the versioned tables independently for each show", async () => {

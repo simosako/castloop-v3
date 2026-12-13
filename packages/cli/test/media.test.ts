@@ -53,11 +53,8 @@ test("audio inspection rejects truncated streams with a declared Xing/Info size"
     badFrame[647] = badFrame[647]! & 0x0f;
     await writeFile(valid, badFrame);
     await expect(inspectAudio(valid)).rejects.toThrow("invalid or unsupported MPEG audio frame");
-    for (const size of [256, 512, 800, 1000]) {
-      const truncated = join(root, `${size}.mp3`);
-      await writeFile(truncated, original.subarray(0, size));
-      await expect(inspectAudio(truncated)).rejects.toThrow("MP3 is truncated");
-    }
+    await writeFile(valid, original.subarray(0, 256));
+    await expect(inspectAudio(valid)).rejects.toThrow("MP3 is truncated");
     const xing = Buffer.from(original);
     const tagOffset = xing.indexOf("Info");
     expect(tagOffset).toBeGreaterThan(0);

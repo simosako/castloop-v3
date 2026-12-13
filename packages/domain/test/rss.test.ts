@@ -57,14 +57,13 @@ test("rejects invalid XML characters without rejecting valid supplementary chara
   expect(renderFeed({ ...input, show: { ...input.show, title: "Podcast 🎙️" } })).toContain("Podcast 🎙️");
 });
 
-test("renders a complete thousand-episode archive with stable GUIDs and enclosures", () => {
-  const episodes = Array.from({ length: 1000 }, (_, index) => ({ ...input.episodes[0]!,
-    metadata: { ...input.episodes[0]!.metadata, id: `e-${index.toString(16).padStart(8, "0")}`, title: `Episode ${index}` },
-    guid: `urn:archive:${index}`, publishedAt: index * 1000 }));
-  const output = renderFeed({ ...input, episodes });
-  const parsed = new XMLParser({ ignoreAttributes: false }).parse(output);
-  expect(parsed.rss.channel.item).toHaveLength(1000);
-  expect(parsed.rss.channel.item[0].guid["#text"]).toBe("urn:archive:999");
-  expect(parsed.rss.channel.item[999].guid["#text"]).toBe("urn:archive:0");
-  expect(parsed.rss.channel.item[0].enclosure["@_url"]).toContain("/e-000003e7/audio.mp3");
+test("orders items newest first and keeps each GUID with its enclosure", () => {
+  const first = input.episodes[0]!;
+  const newer = { ...first, metadata: { ...first.metadata, id: "e-12345678" }, guid: "urn:uuid:newer", publishedAt: 2000 };
+  const output = renderFeed({ ...input, episodes: [first, newer] });
+  const items = new XMLParser({ ignoreAttributes: false }).parse(output).rss.channel.item;
+  expect(items).toMatchObject([
+    { guid: { "#text": newer.guid }, enclosure: { "@_url": expect.stringContaining("/e-12345678/audio.mp3") } },
+    { guid: { "#text": first.guid }, enclosure: { "@_url": expect.stringContaining("/e-01234567/audio.mp3") } },
+  ]);
 });

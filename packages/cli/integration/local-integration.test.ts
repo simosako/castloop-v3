@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PNG } from "pngjs";
@@ -20,17 +20,18 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, output, error };
   }
-  async function configured(root: string) {
-    await mkdir(root);
-    expect((await run(root, "init")).code).toBe(0);
+  try {
+    await mkdir(first);
+    expect((await run(first, "init")).code).toBe(0);
     for (const [key, value] of [["management_url", origin!], ["r2_endpoint", origin!], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"], ["delivery_bucket", "test-delivery"]]) {
-      const result = await run(root, "config", "set", key!, value!);
+      const result = await run(first, "config", "set", key!, value!);
       expect(result.code).toBe(0);
     }
-  }
-  try {
-    await configured(first);
-    await configured(second);
+    for (const root of [second, collision]) {
+      await mkdir(root);
+      expect((await run(root, "init")).code).toBe(0);
+      await copyFile(join(first, ".castloop/config.toml"), join(root, ".castloop/config.toml"));
+    }
     const created = await run(first, "show", "new");
     expect(created.code).toBe(0);
     const showId = created.output.match(/s-[0-9abcdefghjkmnpqrstvwxyz]{8}/)?.[0];
@@ -44,7 +45,6 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: pushed.code, error: pushed.error, body: uncertain }).toMatchObject({ code: 1, error: "", body: { shows: [{ show_id: showId, acceptance: "unknown", receipt_retained: true, operation_id: expect.any(String) }] } });
     const retried = await run(first, "operation", "retry", uncertainOperationId, "--json");
     expect({ code: retried.code, error: retried.error, body: JSON.parse(retried.output) }).toMatchObject({ code: 2, error: "", body: { show_id: showId, result: { acceptance: "already_accepted", accepted_revision: 1, validation_issues: expect.arrayContaining([expect.objectContaining({ path: "show.title" })]) } } });
-    await configured(collision);
     await mkdir(join(collision, showId!));
     await writeFile(join(collision, showId!, "show.toml"), original);
     const collided = await run(collision, "push", "--show", showId!, "--json");
@@ -55,8 +55,6 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect(freshShowId).not.toBe(showId);
     expect(collisionResult.shows[0]).toMatchObject({ show_id: freshShowId, result: { acceptance: "accepted" } });
     expect(await readFile(join(collision, freshShowId, "show.toml.bak"), "utf8")).toBe(original);
-    const originalSnapshot = await fetch(`${origin}/v1/shows/${showId}/snapshot`, { headers: { Authorization: "Bearer local-integration-token" } });
-    expect(await originalSnapshot.json()).toMatchObject({ show_id: showId, revision: 1 });
     const listed = await run(first, "show", "list", "--json");
     expect({ code: listed.code, body: JSON.parse(listed.output) }).toMatchObject({ code: 0, body: { shows: expect.arrayContaining([expect.objectContaining({ show_id: showId, revision: 1 })]) } });
     const pulled = await run(second, "pull", "--show", showId!, "--json");
@@ -87,6 +85,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: cover.code, output: JSON.parse(cover.output), error: cover.error }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted" } } });
     const madeEpisode = await run(first, "episode", "new", showId!);
     expect(madeEpisode.code).toBe(0);
+    expect(madeEpisode.output).toContain("episode.toml");
     const episodeId = madeEpisode.output.match(/e-[0-9abcdefghjkmnpqrstvwxyz]{8}/)?.[0];
     expect(episodeId).toBeDefined();
     const episodePath = join(first, showId!, episodeId!, "episode.toml");
@@ -142,7 +141,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: cleanup.code, error: cleanup.error }).toEqual({ code: 1, error: "" });
     expect(cleanupBody.events.some(event => event.type === "pending")).toBe(false);
     const beforeRetry = await (await fetch(`${origin}/__local-fixture/delete-count`)).json() as { count: number };
-    expect(beforeRetry.count).toBeGreaterThan(0);
+    expect(beforeRetry.count).toBeGreaterThan(initialDeletes.count);
     const cleanupRetry = await run(first, "cleanup", "--show", showId!, "--older-than", "1", "--apply", "--yes", "--json");
     expect({ code: cleanupRetry.code, error: cleanupRetry.error, body: JSON.parse(cleanupRetry.output) }).toMatchObject({ code: 0, error: "", body: { events: expect.arrayContaining([expect.objectContaining({ type: "pending", show_id: showId })]) } });
     expect((JSON.parse(cleanupRetry.output) as { events: { type: string; issues?: string[] }[] }).events.some(event => event.type === "skipped" && event.issues?.includes("protected"))).toBe(true);

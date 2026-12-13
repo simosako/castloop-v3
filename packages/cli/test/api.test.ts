@@ -8,7 +8,9 @@ const episode = { episode_id: "e-01234567", metadata: ref, guid: "opaque", delet
 
 test("rejects repeated cursors and duplicate or unordered snapshot entries", async () => {
   const page = { protocol_version: 1, show_id: id, revision: 1, show: { metadata: ref, deleted: false }, episodes: [episode], next_cursor: "same" };
-  await expect(collectSnapshot(id, async () => page)).rejects.toThrow();
+  const later = { ...episode, episode_id: "e-12345678" };
+  await expect(collectSnapshot(id, async cursor => cursor ? { ...page, episodes: [later] } : page)).rejects.toThrow("pagination did not advance");
+  await expect(collectSnapshot(id, async () => ({ ...page, episodes: [later, episode], next_cursor: null }))).rejects.toThrow("unordered");
   await expect(collectSnapshot(id, async () => ({ ...page, episodes: [episode, episode], next_cursor: null }))).rejects.toThrow("duplicate");
 });
 

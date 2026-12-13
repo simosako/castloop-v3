@@ -88,7 +88,7 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
           const started = performance.now();
           gets = heads = 0;
           let pages = 0, cursor: string | null = null;
-          const ids = new Set<string>();
+          const ids: string[] = [];
           const page_ms: number[] = [];
           do {
             const params = new URLSearchParams({ search });
@@ -97,14 +97,12 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
             const page = await managementRead(state.storage, bucket, showId, "episodes", params.toString());
             page_ms.push(performance.now() - beforePage);
             if (!("episodes" in page)) throw new Error("Expected a page");
-            for (const row of page.episodes) {
-              expect(ids.has(row.episode_id)).toBe(false);
-              ids.add(row.episode_id);
-            }
+            for (const row of page.episodes) ids.push(row.episode_id);
             cursor = page.next_cursor;
             pages++;
           } while (cursor);
-          expect(ids.size).toBe(search === "Episode" ? index + 1 : search === "absent" ? 0 : 1);
+          expect(new Set(ids).size).toBe(ids.length);
+          expect(ids).toHaveLength(search === "Episode" ? index + 1 : search === "absent" ? 0 : 1);
           expect(heads).toBe(0);
           expect(gets).toBe(pages); // Only the Show TOML
           console.log(JSON.stringify({ archive: index + 1, search, pages, page_ms, gets, episode_rows_loaded: (index + 1) * pages,
@@ -114,7 +112,6 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
         const start = performance.now();
         const candidate = await prepareCandidate(state.storage, bucket, showId, Date.now());
         try {
-          expect(candidate.state).toBe("ready");
           if (candidate.state !== "ready") throw new Error("Archive was not ready");
           expect(candidate.episodes.filter(item => item.state === "eligible")).toHaveLength(index + 1);
           expect(candidate.snapshot?.episodes).toHaveLength(index + 1);
@@ -123,32 +120,32 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
           expect(gets).toBe(index + 2);
           expect(heads).toBe(index + 2);
           expect(sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM source_pins").one().count).toBe(2 * (index + 1) + 2);
-          let copies = 0;
           const purges: string[][] = [];
           const groups: number[] = [];
-          const result = index === 999 ? "not applied" : await applyCandidate(state.storage, delivery, showId, candidate, async () => { throw new Error("Unexpected direct copy"); }, async paths => { purges.push(paths); }, "acceptance", async items => { groups.push(items.length); copies += items.length; });
-          if (index === 99) {
-            expect(result).toBe("applied");
-            expect(copies).toBe(101);
-            expect(groups).toEqual([...Array(25).fill(4), 1]);
-            expect(purges).toEqual([[`/${showId}/`], [`/${showId}/feed.xml`]]);
-            expect(delivered.get(`${showId}/feed.xml`)).toBe(candidate.feed);
-            expect(sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM delivery_refs").one().count).toBe(index + 2);
-          } else if (index === 2999) {
-            expect(result).toBe("failed");
-            expect(copies).toBe(0);
-            expect(groups).toEqual([]);
-            expect(purges).toEqual([]);
-            expect(sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM delivery_refs").one().count).toBe(101);
-          } else {
-            expect(result).toBe("not applied");
+          // The 1,000-episode workload measures preparation only.
+          if (index !== 999) {
+            const result = await applyCandidate(state.storage, delivery, showId, candidate,
+              async () => { throw new Error("Unexpected direct copy"); },
+              async paths => { purges.push(paths); }, "acceptance", async items => { groups.push(items.length); });
+            if (index === 99) {
+              expect(result).toBe("applied");
+              expect(groups).toEqual([...Array(25).fill(4), 1]);
+              expect(purges).toEqual([[`/${showId}/`], [`/${showId}/feed.xml`]]);
+              expect(delivered.get(`${showId}/feed.xml`)).toBe(candidate.feed);
+            } else {
+              expect(result).toBe("failed");
+              expect(groups).toEqual([]);
+              expect(purges).toEqual([]);
+            }
           }
+          const copies = groups.reduce((total, size) => total + size, 0);
           const rows = {
             episodes: sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM episodes").one().count,
             source_assets: sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM source_assets").one().count,
             publication_outcomes: sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM publication_outcomes").one().count,
             delivery_refs: sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM delivery_refs").one().count,
           };
+          expect(rows.delivery_refs).toBe(101); // Only the first workload publishes.
           expect(rows.episodes).toBe(index + 1);
           expect(rows.source_assets).toBe(2 * (index + 1) + 2);
           console.log(JSON.stringify({ archive_episodes: index + 1, feed_bytes: new TextEncoder().encode(candidate.feed).length, sql_rows: rows, mock_gets: gets, mock_heads: heads, mock_copies: copies, mock_purge_calls: purges.length, elapsed_ms: Math.round(performance.now() - start), cpu_ms: "not measured", memory_bytes: "not measured" }));

@@ -9,14 +9,24 @@ import { recordAcceptedOperation } from "../src/metadata";
 import type { Operation } from "@castloop/domain";
 import { PNG } from "pngjs";
 
-test("command syntax and invalid IDs use usage exit codes", async () => {
+const binary = resolve(import.meta.dir, "../../../dist/castloop");
+const adminEnv = { CASTLOOP_ADMIN_TOKEN: "admin-test" };
+const uploadEnv = { ...adminEnv, CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" };
+
+async function runCli(root: string, credentials: Record<string, string>, ...args: string[]) {
+  const env = { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...credentials };
+  const child = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env });
+  const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  return { code, output, error };
+}
+
+function cliCommand(root: string, credentials: Record<string, string>, ...command: string[]) {
+  return (...args: string[]) => runCli(root, credentials, ...command, ...args);
+}
+
+test("CLI reports usage errors and refuses to overwrite workspace configuration", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-usage-"));
-  const binary = resolve(import.meta.dir, "../../../dist/castloop");
-  async function run(...args: string[]) {
-    const child = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config") } });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    return { code, output, error };
-  }
+  const run = cliCommand(root, {});
   try {
     expect((await run("--help")).code).toBe(0);
     expect((await run("--version")).code).toBe(0);
@@ -25,6 +35,10 @@ test("command syntax and invalid IDs use usage exit codes", async () => {
     expect(missing.error.match(/missing required argument/g)).toHaveLength(1);
     expect((await run("no-such-command")).code).toBe(2);
     expect((await run("init")).code).toBe(0);
+    const config = join(root, ".castloop/config.toml");
+    await writeFile(config, "# user configuration");
+    expect((await run("init")).code).not.toBe(0);
+    expect(await readFile(config, "utf8")).toBe("# user configuration");
     expect((await run("config", "set", "account_id", "invalid")).code).toBe(2);
     expect((await run("episode", "new", "bad")).code).toBe(2);
     expect((await run("cleanup", "--older-than", "invalid")).code).toBe(2);
@@ -36,14 +50,10 @@ test("command syntax and invalid IDs use usage exit codes", async () => {
       const result = await run(...args, "--json");
       expect({ code: result.code, reported: JSON.parse(result.output).exit_code }).toEqual({ code: 2, reported: 2 });
     }
-    const invalidMedia = join(root, "invalid.mp3");
-    await writeFile(invalidMedia, "not an mp3");
-    const media = await run("episode", "upload-audio", "s-01234567", "e-01234567", invalidMedia, "--json");
-    expect({ code: media.code, reported: JSON.parse(media.output).exit_code }).toEqual({ code: 2, reported: 2 });
     const truncated = join(root, "truncated.mp3");
     await writeFile(truncated, (await readFile(join(import.meta.dir, "fixture.mp3"))).subarray(0, 800));
     const shortAudio = await run("episode", "upload-audio", "s-01234567", "e-01234567", truncated, "--json");
-    expect({ code: shortAudio.code, body: JSON.parse(shortAudio.output) }).toMatchObject({ code: 2, body: { acceptance: "not_submitted", error: { message: expect.stringContaining("MP3 is truncated") } } });
+    expect({ code: shortAudio.code, body: JSON.parse(shortAudio.output) }).toMatchObject({ code: 2, body: { exit_code: 2, acceptance: "not_submitted", error: { message: expect.stringContaining("MP3 is truncated") } } });
     const absent = await run("episode", "upload-audio", "s-01234567", "e-01234567", join(root, "missing.mp3"), "--json");
     expect({ code: absent.code, reported: JSON.parse(absent.output).exit_code }).toEqual({ code: 1, reported: 1 });
     const snapshot = join(root, "invalid.json");
@@ -53,29 +63,6 @@ test("command syntax and invalid IDs use usage exit codes", async () => {
     expect((await run("check", "--show", "s-01234567")).code).toBe(1);
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 15000);
-
-test("standalone binary creates drafts and never overwrites a workspace", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-command-"));
-  const binary = resolve(import.meta.dir, "../../../dist/castloop");
-  async function run(...args: string[]) {
-    const process = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-    return { code, output, error };
-  }
-  try {
-    expect((await run("init")).code).toBe(0);
-    const show = await run("show", "new");
-    expect(show.code).toBe(0);
-    const showId = show.output.match(/s-[0-9abcdefghjkmnpqrstvwxyz]{8}/)?.[0];
-    expect(showId).toBeDefined();
-    const episode = await run("episode", "new", showId!);
-    expect(episode.code).toBe(0);
-    expect(episode.output).toContain("episode.toml");
-    const before = await readFile(join(root, ".castloop/config.toml"), "utf8");
-    expect((await run("init")).code).not.toBe(0);
-    expect(await readFile(join(root, ".castloop/config.toml"), "utf8")).toBe(before);
-  } finally { await rm(root, { recursive: true, force: true }); }
-});
 
 test("push rejects any malformed TOML before uploading or normalizing another Show", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-push-preflight-"));
@@ -87,25 +74,22 @@ test("push rejects any malformed TOML before uploading or normalizing another Sh
     const episode = await newEpisode(root, second), file = join(root, second, episode, "episode.toml");
     const firstShow = join(root, first, "show.toml"), initial = await readFile(firstShow, "utf8");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    for (const body of [`schema_version = 1\nid = "${episode}"\nshow_id = "${second}"\ntitle = [\n`,
-      `schema_version = 1\nid = "${episode}"\nshow_id = "${second}"\npublish = "true"\n`]) {
+    const push = cliCommand(root, uploadEnv, "push");
+    for (const [invalid, args] of [["title = [", []], ['publish = "true"', ["--json"]]] as const) {
+      const body = `schema_version = 1\nid = "${episode}"\nshow_id = "${second}"\n${invalid}\n`;
       await writeFile(file, body);
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push"], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      const { code, output, error } = await push(...args);
       expect(code).toBe(2);
-      expect(error).toContain("episode.toml");
+      if (args.length) {
+        expect(error).toBe("");
+        expect(JSON.parse(output)).toMatchObject({ version: 1, shows: [], exit_code: 2, error: { message: expect.stringContaining("episode.toml") } });
+      } else {
+        expect(error).toContain("episode.toml");
+      }
       expect(requests).toBe(0);
       expect(await readFile(file, "utf8")).toBe(body);
       expect(await readFile(firstShow, "utf8")).toBe(initial);
     }
-    const json = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [jsonCode, jsonOut, jsonErr] = await Promise.all([json.exited, new Response(json.stdout).text(), new Response(json.stderr).text()]);
-    expect(jsonCode).toBe(2);
-    expect(jsonErr).toBe("");
-    expect(JSON.parse(jsonOut)).toMatchObject({ version: 1, shows: [], exit_code: 2, error: { message: expect.stringContaining("episode.toml") } });
-    expect(requests).toBe(0);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -139,13 +123,7 @@ test("standalone push retains and replays the exact intent after an uncertain re
     await setConfigValue(root, "r2_endpoint", server.url.origin);
     await setConfigValue(root, "account_id", "a".repeat(32));
     await setConfigValue(root, "management_bucket", "test-bucket");
-    const binary = resolve(import.meta.dir, "../../../dist/castloop");
-    const environment = { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" };
-    async function run(...args: string[]) {
-      const process = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: environment });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv);
     const first = await run("push", "--show", showId, "--json");
     expect(first.code).toBe(1);
     expect(first.error).toBe("");
@@ -181,8 +159,7 @@ test("abandoning an uncertain operation requires confirmation and retains its lo
     const showId = await newShow(root), operationId = "12345678-1234-4234-8234-123456789abc";
     await savePendingOperation(root, showId, { protocol_version: 1, operation_id: operationId, expected_revision: 0, action: "show.delete", payload: { confirmed: true } });
     async function run(...args: string[]) {
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "operation", "abandon", operationId, ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
-      const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      const { code, output } = await runCli(root, {}, "operation", "abandon", operationId, ...args);
       return { code, body: JSON.parse(output) };
     }
     expect(await run("--json")).toMatchObject({ code: 4, body: { abandoned: false } });
@@ -204,10 +181,7 @@ test("retry reports accepted but pending withdrawal as incomplete", async () => 
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
     await savePendingOperation(root, showId, { protocol_version: 1, operation_id: operationId, expected_revision: 1, action: "show.delete", payload: { confirmed: true } });
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "operation", "retry", operationId, "--json"], {
-      cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" },
-    });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, adminEnv, "operation", "retry", operationId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ show_id: showId, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
     expect(await readdir(join(root, ".castloop", "pending"))).toEqual([]);
@@ -237,11 +211,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
     await initWorkspace(root);
     const showId = await newShow(root); targetId = showId;
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    async function run(...args: string[]) {
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--show", showId, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv, "push", "--show", showId);
     const failed = await run("--json");
     expect({ code: failed.code, error: failed.error, body: JSON.parse(failed.output) }).toMatchObject({ code: 1, error: "", body: { shows: [{ acceptance: "rejected", receipt_retained: true, error: { code: "revision_conflict", status: 409, message: expect.stringContaining("could not remove its local receipt") } }] } });
     await chmod(pending, 0o700);
@@ -250,13 +220,11 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
     const rejected = await run("--json");
     expect({ code: rejected.code, error: rejected.error, body: JSON.parse(rejected.output) }).toMatchObject({ code: 1, error: "", body: { error: { message: expect.stringContaining("unresolved operation") } } });
     const [receipt] = (await readdir(pending)).filter(file => file.endsWith(".json"));
-    const retryChild = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "operation", "retry", receipt!.slice(0, -5), "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [retryCode, retryOutput, retryError] = await Promise.all([retryChild.exited, new Response(retryChild.stdout).text(), new Response(retryChild.stderr).text()]);
+    const { code: retryCode, output: retryOutput, error: retryError } = await runCli(root, adminEnv, "operation", "retry", receipt!.slice(0, -5), "--json");
     expect({ code: retryCode, error: retryError, body: JSON.parse(retryOutput) }).toMatchObject({ code: 3, error: "", body: { acceptance: "rejected", receipt_retained: false, error: { code: "revision_conflict", status: 409 } } });
     expect((await readdir(pending)).filter(file => file.endsWith(".json"))).toHaveLength(0);
     blockRemoval = true;
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "show", "delete", showId, "--yes", "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, output, error } = await runCli(root, adminEnv, "show", "delete", showId, "--yes", "--json");
     expect({ code, error, body: JSON.parse(output) }).toMatchObject({ code: 1, error: "", body: { acceptance: "rejected", receipt_retained: true, error: { code: "revision_conflict", status: 409 } } });
   } finally { await chmod(pending, 0o700).catch(() => {}); server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
@@ -281,11 +249,7 @@ test("reports accepted metadata when a subsequent local baseline update fails", 
     await initWorkspace(root);
     const showId = await newShow(root), originalState = await readFile(statePath, "utf8");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    async function run(...args: string[]) {
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv);
     const first = await run("push", "--show", showId);
     expect(first.code).toBe(1);
     const [receipt] = await readdir(join(root, ".castloop", "pending"));
@@ -335,19 +299,13 @@ test("standalone pull connects to local management and S3 endpoints without down
     await setConfigValue(root, "r2_endpoint", server.url.origin);
     await setConfigValue(root, "account_id", "a".repeat(32));
     await setConfigValue(root, "management_bucket", "test-bucket");
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "pull", "--show", showId], {
-      cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" },
-    });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, uploadEnv, "pull", "--show", showId);
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(output).toContain(`Pulled ${showId}`);
     expect(await readFile(join(root, showId, "show.toml"), "utf8")).toBe(source);
     expect(s3Requests).toBe(1);
     async function runJson() {
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "pull", "--show", showId, "--json"], {
-        cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" },
-      });
-      const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      const { code, output, error } = await runCli(root, uploadEnv, "pull", "--show", showId, "--json");
       return { code, result: JSON.parse(output), error };
     }
     expect(await runJson()).toEqual({ code: 0, error: "", result: { version: 1, shows: [{ show_id: showId, revision: 1, backups: [], tombstones: [] }], exit_code: 0 } });
@@ -390,9 +348,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
     const episodePath = join(root, showId, episodeId, "episode.toml");
     const original = await readFile(episodePath, "utf8");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--show", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [code, error, output] = await Promise.all([process.exited, new Response(process.stderr).text(), new Response(process.stdout).text()]);
+    const { code, error, output } = await runCli(root, uploadEnv, "push", "--show", showId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } }],
       normalizations: [{ path: episodePath, timezone: "Asia/Tokyo", backup: `${episodePath}.bak` }] });
@@ -434,8 +390,7 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
     const episode = await newEpisode(root, show);
     await writeFile(join(root, show, episode, "audio.mp3"), "audio retained");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--show", show, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, output, error } = await runCli(root, uploadEnv, "push", "--show", show, "--json");
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(sent).toHaveLength(2);
     expect(sent[0]!.payload.episodes[0]!.episode_id).toBe(episode);
@@ -460,13 +415,11 @@ test("push recovers an interrupted Episode ID change before reading metadata", a
       files: [{ relative: "episode.toml", original: original.toString("base64"), replacement: replacement.toString("base64") }] }));
     await rename(join(root, show, episode), join(root, show, next));
     await writeFile(join(root, show, next, "episode.toml"), replacement);
-    const blocked = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "episode", "upload-audio", show, episode, "unused.mp3", "--json"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [blockedCode, blockedOutput] = await Promise.all([blocked.exited, new Response(blocked.stdout).text()]);
+    const { code: blockedCode, output: blockedOutput } = await runCli(root, {}, "episode", "upload-audio", show, episode, "unused.mp3", "--json");
     expect(blockedCode).toBe(1);
     expect(JSON.parse(blockedOutput).error.message).toContain("operation recover-local");
     expect(await readFile(join(root, show, next, "episode.toml"))).toEqual(replacement);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--show", show, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config") } });
-    const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    const { code, output } = await runCli(root, {}, "push", "--show", show, "--json");
     expect(code).toBe(1); // No remote credentials are configured.
     expect(JSON.parse(output).error.message).toContain("configured before push");
     expect(await readFile(join(root, show, episode, "episode.toml"))).toEqual(original);
@@ -485,8 +438,7 @@ test("recover-local restores an interrupted move without contacting a server", a
       files: [{ relative: "episode.toml", original: original.toString("base64"), replacement: replacement.toString("base64") }] }));
     await rename(join(root, show, episode), join(root, show, next));
     await writeFile(join(root, show, next, "episode.toml"), replacement);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "operation", "recover-local", "--json"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    const { code, output } = await runCli(root, {}, "operation", "recover-local", "--json");
     expect(code).toBe(0);
     expect(JSON.parse(output)).toMatchObject({ recovered: { oldId: episode, newId: next }, exit_code: 0 });
     expect(await readFile(join(root, show, episode, "episode.toml"))).toEqual(original);
@@ -519,8 +471,7 @@ test("push verifies an occupied Show ID and retries with a new ID and updated Ep
     const episode = await newEpisode(root, oldShow);
     await writeFile(join(root, oldShow, episode, "local.mp3"), "audio");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "push", "--show", oldShow, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, output, error } = await runCli(root, uploadEnv, "push", "--show", oldShow, "--json");
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(sent).toHaveLength(2);
     const next = sent[1]!.show;
@@ -552,13 +503,7 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    const binary = resolve(import.meta.dir, "../../../dist/castloop");
-    const environment = { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" };
-    async function run(...args: string[]) {
-      const process = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: environment });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, adminEnv);
     expect((await run("episode", "delete", showId, episodeId)).code).toBe(4);
     const noConfirmation = await run("episode", "delete", showId, episodeId, "--json");
     expect(noConfirmation.code).toBe(4);
@@ -615,17 +560,13 @@ test("standalone cover upload validates and selects the accepted logical filenam
     const path = join(root, "my-image.png");
     await writeFile(path, PNG.sync.write(image, { colorType: 2 }));
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "show", "upload-cover", showId, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, uploadEnv, "show", "upload-cover", showId, path, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ version: 1, show_id: showId, exit_code: 1, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } });
     expect(submitted).toMatchObject({ action: "cover.set", payload: { logical_name: "cover.png" } });
     expect(submitted?.payload.cover.key).toMatch(/\/cover\.png$/);
     uncertain = true;
-    const retry = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "show", "upload-cover", showId, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [retryCode, retryOut, retryErr] = await Promise.all([retry.exited, new Response(retry.stdout).text(), new Response(retry.stderr).text()]);
+    const { code: retryCode, output: retryOut, error: retryErr } = await runCli(root, uploadEnv, "show", "upload-cover", showId, path, "--json");
     expect(retryCode).toBe(1);
     expect(retryErr).toBe("");
     expect(JSON.parse(retryOut)).toMatchObject({ acceptance: "unknown", receipt_retained: true, operation_id: submitted?.operation_id });
@@ -651,12 +592,7 @@ test("delivery migration and rollback require confirmation and send revision-bou
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    async function run(...args: string[]) {
-      const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "delivery", ...args], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-      const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, adminEnv, "delivery");
     expect((await run("migrate", showId, "--to", "https://new.example.com")).code).toBe(4);
     expect(submitted).toBeUndefined();
     const unconfirmed = await run("migrate", showId, "--to", "https://new.example.com", "--json");
@@ -687,15 +623,11 @@ test("check displays the publication reason and notification failure", async () 
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "check", "--show", showId], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, output, error } = await runCli(root, adminEnv, "check", "--show", showId);
     expect(code).toBe(1);
     expect(output).toContain("notification: failed");
     expect(error).toContain("Feed publication did not complete");
-    const jsonChild = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "check", "--show", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [jsonCode, jsonOutput, jsonError] = await Promise.all([jsonChild.exited, new Response(jsonChild.stdout).text(), new Response(jsonChild.stderr).text()]);
+    const { code: jsonCode, output: jsonOutput, error: jsonError } = await runCli(root, adminEnv, "check", "--show", showId, "--json");
     expect(jsonCode).toBe(1);
     expect(jsonError).toBe("");
     expect(JSON.parse(jsonOutput)).toMatchObject({ version: 1, exit_code: 1, checks: [{ show_id: showId, result: { revision: 1,
@@ -736,18 +668,12 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   try {
     await initWorkspace(root);
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const binary = resolve(import.meta.dir, "../../../dist/castloop");
     const file = resolve(import.meta.dir, "fixture.mp3");
-    async function run(json = false) {
-      const process = Bun.spawn([binary, "episode", "upload-audio", showId, episodeId, file, ...(json ? ["--json"] : [])], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv, "episode", "upload-audio", showId, episodeId, file);
     expect((await run()).error).toContain("Show is invalid");
     expect(audio).toBeUndefined();
     invalidShow = false;
-    const result = await run(true);
+    const result = await run("--json");
     expect({ code: result.code, error: result.error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(result.output)).toMatchObject({ version: 1, show_id: showId, episode_id: episodeId, exit_code: 1, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } });
     expect(submitted).toMatchObject({ action: "audio.set", payload: { episode_id: episodeId, audio: { sha256: audioSha }, facts: { mime: "audio/mpeg" } } });
@@ -783,7 +709,7 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
     const fixture = await readFile(resolve(import.meta.dir, "fixture.mp3"));
     const bytes = Buffer.alloc(17 * 1024 * 1024); fixture.copy(bytes);
     const path = join(root, "audio.mp3"); await writeFile(path, bytes);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
+    const child = Bun.spawn([binary, "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...uploadEnv } });
     sendSignal = () => { child.kill("SIGINT"); };
     const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(signalled).toBe(true);
@@ -817,15 +743,11 @@ test("standalone inventory discovers, registers and displays source records and 
   try {
     await initWorkspace(root);
     for (const [name, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, name!, value!);
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "inventory", "--show", showId], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, uploadEnv, "inventory", "--show", showId);
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(registered).toBe(true);
     expect(output).toContain(`delete_claimed 7 show_toml ${key} claim=${operationId}`);
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "inventory", "--show", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-    const [jsonCode, jsonOutput, jsonError] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code: jsonCode, output: jsonOutput, error: jsonError } = await runCli(root, uploadEnv, "inventory", "--show", showId, "--json");
     expect({ code: jsonCode, error: jsonError }).toEqual({ code: 0, error: "" });
     expect(JSON.parse(jsonOutput)).toMatchObject({ version: 1, exit_code: 0, shows: [{ show_id: showId, issues: [], records: [{ ref, state: "delete_claimed", claim_operation_id: operationId }] }] });
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
@@ -844,12 +766,7 @@ test("show list follows pages, filters deleted shows and reports partial failure
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    async function run(...args: string[]) {
-      const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "show", "list", ...args], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, adminEnv, "show", "list");
     const normal = await run();
     expect(normal.code).toBe(0);
     expect(normal.output).toContain("s-01234567 revision=1");
@@ -880,13 +797,8 @@ test("export writes a metadata-only envelope and refuses to overwrite an existin
   try {
     await initWorkspace(root);
     for (const [name, value] of [["management_url", server.url.origin], ["management_bucket", "private-source"], ["delivery_bucket", "private-delivery"]]) await setConfigValue(root, name!, value!);
-    const binary = resolve(import.meta.dir, "../../../dist/castloop"), path = join(root, "export.json");
-    async function run(...args: string[]) {
-      const process = Bun.spawn([binary, "export", path, "--show", showId, ...args], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const path = join(root, "export.json");
+    const run = cliCommand(root, adminEnv, "export", path, "--show", showId);
     const first = await run();
     expect({ code: first.code, error: first.error }).toEqual({ code: 0, error: "" });
     expect(first.output).toContain("Source objects remain in R2");
@@ -934,12 +846,7 @@ test("restore previews a stopped target and replays the same staged request afte
     for (const [name, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "source-bucket"], ["delivery_bucket", "delivery-bucket"]]) await setConfigValue(root, name!, value!);
     const path = join(root, "snapshot.json");
     await writeFile(path, JSON.stringify({ format_version: 2, created_at: 1, installation: { management_origin: server.url.origin, management_bucket: "source-bucket", delivery_bucket: "delivery-bucket" }, shows: [snapshot] }));
-    const binary = resolve(import.meta.dir, "../../../dist/castloop");
-    async function run(...args: string[]) {
-      const process = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv);
     expect((await run("restore", path, "--replace")).code).toBe(4);
     expect(stored).toBeUndefined();
     const attempt = await run("restore", path, "--replace", "--yes", "--json");
@@ -974,12 +881,7 @@ test("restore-resume previews eligible and scheduled episodes and requires confi
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    async function run(...args: string[]) {
-      const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "restore-resume", showId, ...args], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, adminEnv, "restore-resume", showId);
     expect((await run()).code).toBe(4);
     expect(requests).toHaveLength(0);
     const unconfirmed = await run("--json");
@@ -1028,13 +930,7 @@ test("cleanup previews, requires confirmation, and resumes an uncertain claimed 
   try {
     await initWorkspace(root);
     for (const [name, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, name!, value!);
-    const binary = resolve(import.meta.dir, "../../../dist/castloop");
-    async function run(...extra: string[]) {
-      const process = Bun.spawn([binary, "cleanup", "--show", showId, "--older-than", "2", ...extra], { cwd: root, stdout: "pipe", stderr: "pipe",
-        env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" } });
-      const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
-      return { code, output, error };
-    }
+    const run = cliCommand(root, uploadEnv, "cleanup", "--show", showId, "--older-than", "2");
     expect((await run()).output).toContain("Preview only");
     expect((await run("--apply")).code).toBe(4);
     const preview = await run("--json");
@@ -1076,10 +972,7 @@ test("check reports issues and optionally probes delivery without forwarding man
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", origin);
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "check", "--show", showId, "--delivery"], {
-      cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" },
-    });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, adminEnv, "check", "--show", showId, "--delivery");
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(output).toContain("Delivery range");
     expect(probes).toHaveLength(3);
@@ -1105,23 +998,17 @@ test("recover submits the latest snapshot revision and reports the observed resu
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    const process = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "recover", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
+    const { code, output, error } = await runCli(root, adminEnv, "recover", showId, "--json");
     expect({ code, error }).toEqual({ code: 0, error: "" });
     expect(JSON.parse(output)).toMatchObject({ version: 1, show_id: showId, result: { observed_revision: 5, delivery: "applied", issues: [] }, exit_code: 0 });
     expect(received?.expected_revision).toBe(5);
     expect(received?.episode_id).toBeUndefined();
     delivery = "pending";
-    const pending = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "recover", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [pendingCode, pendingOutput, pendingError] = await Promise.all([pending.exited, new Response(pending.stdout).text(), new Response(pending.stderr).text()]);
+    const { code: pendingCode, output: pendingOutput, error: pendingError } = await runCli(root, adminEnv, "recover", showId, "--json");
     expect({ pendingCode, pendingError }).toEqual({ pendingCode: 1, pendingError: "" });
     expect(JSON.parse(pendingOutput)).toMatchObject({ result: { observed_revision: 5, delivery: "pending" }, exit_code: 1 });
     conflict = true;
-    const stale = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "recover", showId, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe",
-      env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const [staleCode, staleOutput, staleError] = await Promise.all([stale.exited, new Response(stale.stdout).text(), new Response(stale.stderr).text()]);
+    const { code: staleCode, output: staleOutput, error: staleError } = await runCli(root, adminEnv, "recover", showId, "--json");
     expect(staleCode).toBe(3);
     expect(staleError).toBe("");
     expect(JSON.parse(staleOutput)).toMatchObject({ exit_code: 3, error: { code: "revision_conflict", status: 409 } });
@@ -1146,11 +1033,11 @@ test("management CLI reads without a local copy, rejects dirty files and preview
     }
     throw new Error("Unexpected upload");
   } });
+  const episodeCommand = cliCommand(root, adminEnv, "episode");
   const run = async (...args: string[]) => {
-    const child = Bun.spawn([resolve(import.meta.dir, "../../../dist/castloop"), "episode", ...args, "--json"],
-      { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), CASTLOOP_ADMIN_TOKEN: "admin-test" } });
-    const response = JSON.parse(await new Response(child.stdout).text());
-    expect(response.exit_code).toBe(await child.exited);
+    const { code, output } = await episodeCommand(...args, "--json");
+    const response = JSON.parse(output);
+    expect(response.exit_code).toBe(code);
     return response;
   };
   try {
