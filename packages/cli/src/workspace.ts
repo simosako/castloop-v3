@@ -3,7 +3,7 @@ import { copyFile, link, mkdir, readFile, readdir, rename, unlink, writeFile } f
 import { join } from "node:path";
 import { episodeIdPattern, newId, operationFingerprint, compatibleOperationSchema, showIdPattern, showSchema, parseToml, type Operation } from "@castloop/domain";
 import { episodeTemplate, showTemplate } from "./templates";
-import type { RejectedOperationError } from "./api";
+import { MAX_OPERATION_BYTES, operationBody, type RejectedOperationError } from "./api";
 import { UsageError } from "./errors";
 
 async function assertWorkspace(root: string): Promise<void> {
@@ -120,18 +120,24 @@ export async function installPulledFile(path: string, contents: Uint8Array, back
 export interface PendingOperation { version: 1; show_id: string; operation: Operation; fingerprint: string; local_hash?: string | null }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+// Allow space for the receipt version, Show ID, fingerprint and optional local hash.
+const MAX_RECEIPT_BYTES = MAX_OPERATION_BYTES + 1024;
+
 /** Persist the exact finalized operation before sending it to the management API. */
 export async function savePendingOperation(root: string, showId: string, raw: Operation, local_hash?: string | null): Promise<PendingOperation> {
   if (!showIdPattern.test(showId)) throw new Error("Invalid show ID");
   await assertWorkspace(root);
   const operation = compatibleOperationSchema.parse(raw);
+  operationBody(operation);
   const receipt: PendingOperation = { ...(local_hash !== undefined ? { local_hash } : {}), version: 1, show_id: showId, operation, fingerprint: await operationFingerprint(showId, operation) };
+  const serialized = `${JSON.stringify(receipt)}\n`;
+  if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new UsageError("Pending operation is too large");
   const directory = join(root, ".castloop", "pending");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, `${operation.operation_id}.json`);
   const temp = `${path}.${crypto.randomUUID()}.tmp`;
   try {
-    await writeFile(temp, `${JSON.stringify(receipt)}\n`, { flag: "wx", mode: 0o600 });
+    await writeFile(temp, serialized, { flag: "wx", mode: 0o600 });
     try { await link(temp, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -145,7 +151,7 @@ export async function savePendingOperation(root: string, showId: string, raw: Op
 export async function readPendingOperation(root: string, operationId: string): Promise<PendingOperation> {
   if (!uuidPattern.test(operationId)) throw new UsageError("Invalid operation ID");
   const bytes = await readFile(join(root, ".castloop", "pending", `${operationId}.json`));
-  if (bytes.length > 1024 * 1024) throw new Error("Pending operation is too large");
+  if (bytes.length > MAX_RECEIPT_BYTES) throw new Error("Pending operation is too large");
   const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pending operation");
   const record = value as Record<string, unknown>;

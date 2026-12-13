@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
-import { collectSnapshot } from "./api";
+import { guardedOperationSchema, newGuid, hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
+import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
 
@@ -232,6 +232,39 @@ function parseState(value: unknown): WorkspaceState {
 }
 
 export interface ShowPushPlan { showId: string; baseline: ShowBaseline | undefined; show: CheckedMetadata | null; showSource: CheckedMetadata | null; episodes: CheckedMetadata[] }
+
+export interface PreparedEpisode {
+  file: CheckedMetadata;
+  baseline: FileBaseline | undefined;
+  preview: TimezoneNormalization;
+  at: number | null;
+}
+
+/** Size the actual batch shape before any local rewrite or R2 PUT. The upload
+ * replaces each estimated reference and savePendingOperation checks the final body. */
+export function prepareMetadataBatch(plan: ShowPushPlan,
+  episodes: PreparedEpisode[],
+  confirmed: boolean, force: boolean) {
+  const operationId = crypto.randomUUID();
+  // Single-part TOML PUTs normally return a quoted 32-character ETag.
+  const estimate = (key: string, size: number) => ({ key, size, etag: `"${"0".repeat(32)}"`, sha256: "0".repeat(64) });
+  const show = plan.show && {
+    ...(plan.baseline ? { mode: "update", original_sha256: plan.baseline.files["show.toml"]!.sha256 } : { mode: "create" }),
+    metadata: estimate(`${plan.showId}/_versions/${operationId}/show.toml`, plan.show.bytes.length),
+  };
+  const edits = episodes.map(({ file, baseline, preview, at }) => {
+    const episode_id = file.episodeId!;
+    const metadata = estimate(`${plan.showId}/${episode_id}/_versions/${operationId}/episode.toml`, preview.normalized.length);
+    return baseline ? { mode: "update", episode_id, metadata, original_sha256: baseline.sha256,
+      intent: at === null ? "edit" : "schedule", proposed_at_ms: at, ...(at !== null && force ? { confirm_withdrawal: true } : {}) }
+      : { mode: "create", episode_id, metadata, guid: newGuid() };
+  });
+  const operation = guardedOperationSchema.parse({ protocol_version: 1, operation_id: operationId,
+    expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
+    payload: { ...(show ? { show } : {}), episodes: edits, ...(confirmed ? { confirm_show_stop: true } : {}) } });
+  operationBody(operation);
+  return operation;
+}
 
 /** Preflight every targeted TOML before returning any upload plan. */
 export async function planMetadataPush(root: string, onlyShow?: string): Promise<ShowPushPlan[]> {

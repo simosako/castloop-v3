@@ -3,11 +3,11 @@ import { finishDirect, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
-import { guardedOperationSchema, resolvePublicationTime, episodeSchema, newGuid, parseToml, showIdPattern, showSchema, type Operation } from "@castloop/domain";
+import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
 import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type OperationResponse } from "./api";
-import { applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
+import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { createR2Client, listCandidateShows, putR2Metadata, readR2Metadata } from "./r2";
 import { CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, reportAcceptedLocalFailure, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
@@ -211,7 +211,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           }
         }
       }
-      const episodes = [];
+      const episodes: PreparedEpisode[] = [];
       for (const file of plan.episodes) {
         const baseline = plan.baseline?.files[`${file.episodeId}/episode.toml`];
         let priorEpisode: ReturnType<typeof episodeSchema.parse> | undefined;
@@ -233,7 +233,8 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         }
         episodes.push({ file, baseline, preview, at });
       }
-      preparedPlans.push({ plan, confirmed, episodes });
+      const prepare = () => prepareMetadataBatch(plan, episodes, confirmed, !!options.force);
+      preparedPlans.push({ plan, episodes, prepare, operation: prepare() });
     }
     if (preparedPlans.length) await requireGuards(config.management_url, secrets.admin_token, preparedPlans[0]!.plan.showId);
     // Normalization can rewrite comments/formatting; preserve every original before upload.
@@ -246,22 +247,19 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
     }
     for (let index = 0; index < preparedPlans.length; index++) {
       const prepared = preparedPlans[index]!;
-      const { plan, confirmed, episodes } = prepared;
-      const operationId = crypto.randomUUID();
+      const { plan, episodes, operation } = prepared;
+      const operationId = operation.operation_id;
       let result: OperationResponse | undefined, receiptSaved = false;
       try {
-        const showRef = plan.show ? await putR2Metadata(client, config.management_bucket, `${plan.showId}/_versions/${operationId}/show.toml`, plan.show.bytes) : null;
-        const episodeEdits = [];
-        for (const episode of episodes) {
-          const episodeId = episode.file.episodeId!;
-          const ref = await putR2Metadata(client, config.management_bucket, `${plan.showId}/${episodeId}/_versions/${operationId}/episode.toml`, episode.preview.normalized);
-          const metadata = { ...ref, sha256: ref.sha256! };
-          episodeEdits.push(episode.baseline ? { mode: "update", episode_id: episodeId, metadata,
-            original_sha256: episode.baseline.sha256, intent: episode.at === null ? "edit" : "schedule",
-            proposed_at_ms: episode.at, ...(episode.at !== null && options.force ? { confirm_withdrawal: true } : {}) } : { mode: "create", episode_id: episodeId, metadata, guid: newGuid() });
+        const upload = async (key: string, bytes: Uint8Array) => {
+          const ref = await putR2Metadata(client, config.management_bucket!, key, bytes);
+          return { ...ref, sha256: ref.sha256! };
+        };
+        const { show, episodes: edits } = operation.payload;
+        if (show && plan.show) show.metadata = await upload(show.metadata.key, plan.show.bytes);
+        for (const [i, edit] of edits.entries()) {
+          edit.metadata = await upload(edit.metadata.key, episodes[i]!.preview.normalized);
         }
-        const operation = guardedOperationSchema.parse({ protocol_version: 1, operation_id: operationId, expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
-          payload: { ...(showRef ? { show: { ...(plan.baseline ? {mode: "update", original_sha256: plan.baseline.files["show.toml"]!.sha256} : {mode: "create"}), metadata: { ...showRef, sha256: showRef.sha256! } } } : {}), episodes: episodeEdits, ...(confirmed ? { confirm_show_stop: true as const } : {}) } });
         await savePendingOperation(root, plan.showId, operation);
         receiptSaved = true;
         try { result = await submitOperation(config.management_url, secrets.admin_token, plan.showId, operation); }
@@ -298,7 +296,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
             }
             showIdChanges.push({ old_show_id: oldId, new_show_id: changed.showId, backups: changed.backups });
             log(`Show ID ${oldId} was already in use; created ${changed.showId}. Original TOML files were backed up.`);
-            preparedPlans.splice(index + 1, 0, prepared);
+            preparedPlans.splice(index + 1, 0, { ...prepared, operation: prepared.prepare() });
             continue;
           }
         }
@@ -312,7 +310,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           conflicted.preview = { original: changed.bytes, normalized: changed.bytes, insertedTimezone: null };
           idChanges.push({ show_id: plan.showId, old_episode_id: oldId, new_episode_id: changed.episodeId, backup: changed.backup });
           log(`Episode ID ${oldId} was already in use; created ${changed.episodeId}. Original TOML: ${changed.backup}`);
-          preparedPlans.splice(index + 1, 0, prepared);
+          preparedPlans.splice(index + 1, 0, { ...prepared, operation: prepared.prepare() });
           continue;
         }
         failures++;
@@ -323,7 +321,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
           acceptance: result?.acceptance ?? (rejection ? "rejected" : error instanceof UncertainOperationError ? "unknown" : "not_submitted"),
           receipt_retained: receiptSaved, error: { message, ...(rejection ? { code: rejection.code, status: rejection.status, ...(rejection.path ? { path: rejection.path } : {}) } : {}) } });
         report(`${plan.showId}: ${message}`);
-        const code = error instanceof RejectedOperationError ? error.code === "confirmation_required" ? 4 : error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
+        const code = error instanceof UsageError ? 2 : error instanceof RejectedOperationError ? error.code === "confirmation_required" ? 4 : error.status === 409 ? 3 : [400, 413].includes(error.status) ? 2 : 1 : 1;
         process.exitCode = Math.max(Number(process.exitCode ?? 0), code);
       }
     }

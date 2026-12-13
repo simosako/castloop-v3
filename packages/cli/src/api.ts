@@ -1,3 +1,4 @@
+import { UsageError } from "./errors";
 import { canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, compatibleOperationSchema, hasMetadataGuards, capabilitiesSchema, recoverRequestSchema, showExportSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type Operation, type RecoverRequest } from "@castloop/domain";
 
 export interface SnapshotEpisode { episode_id: string; metadata: ObjectRef; guid: string; deleted: boolean }
@@ -286,6 +287,19 @@ export async function submitRecovery(origin: string, token: string, showId: stri
   return value as unknown as RecoveryResponse;
 }
 
+export const MAX_OPERATION_BYTES = 1024 * 1024;
+
+export function operationBody(operation: Operation): string {
+  const body = JSON.stringify(operation.action === "restore" || operation.action === "restore-resume"
+    ? { protocol_version: operation.protocol_version, operation_id: operation.operation_id, expected_revision: operation.expected_revision, ...operation.payload } : operation);
+  if (Buffer.byteLength(body) > MAX_OPERATION_BYTES) {
+    throw new UsageError(operation.action === "metadata.batch"
+      ? "Metadata request exceeds 1 MiB. Reduce the number of changed files for this Show and push again."
+      : "Operation exceeds 1 MiB");
+  }
+  return body;
+}
+
 /** Do not treat a connection failure or an invalid response as a rejected mutation. */
 export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: (url: URL, options: RequestInit) => Promise<Response> = (url, options) => fetch(url, options), retry = false): Promise<OperationResponse> {
   const operation = compatibleOperationSchema.parse(input);
@@ -293,9 +307,7 @@ export async function submitOperation(origin: string, token: string, showId: str
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
     (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)))) throw new Error("Management URL must be an HTTPS origin or local HTTP origin");
-  const body = JSON.stringify(operation.action === "restore" || operation.action === "restore-resume"
-    ? { protocol_version: operation.protocol_version, operation_id: operation.operation_id, expected_revision: operation.expected_revision, ...operation.payload } : operation);
-  if (new TextEncoder().encode(body).length > 1024 * 1024) throw new Error("Operation exceeds 1 MiB");
+  const body = operationBody(operation);
   let response: Response;
   let payload: unknown;
   try {

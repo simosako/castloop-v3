@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, savePendingOperation } from "../src/workspace";
-import { refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
+import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
 import type { Operation } from "@castloop/domain";
 
 const dirs: string[] = [];
@@ -260,6 +260,34 @@ test("timezone normalization preserves the existing episode zone and backs up or
   await writeFile(path, "changed");
   await expect(applyTimezoneNormalization(path, stalePreview)).rejects.toThrow("changed after");
   expect(await readFile(path, "utf8")).toBe("changed");
+});
+
+test("push sizes the compact batch by references, not by total TOML bytes", () => {
+  const showId = "s-01234567";
+  const plan = { showId, baseline: undefined, show: null, showSource: null, episodes: [] };
+  const bytes = new Uint8Array(256 * 1024);
+  const episodes = Array.from({ length: 3500 }, (_, i) => ({
+    file: { path: "episode.toml", kind: "episode" as const, showId, episodeId: "e-" + String(i).padStart(8, "0"), bytes },
+    baseline: undefined, preview: { original: bytes, normalized: bytes, insertedTimezone: null }, at: null,
+  }));
+  expect(prepareMetadataBatch(plan, episodes.slice(0, 5), false, false).payload.episodes).toHaveLength(5);
+  expect(() => prepareMetadataBatch(plan, episodes, false, false)).toThrow("Reduce the number of changed files");
+});
+
+test("a 1 MiB request leaves room for a readable receipt and one extra byte is rejected before saving", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-limit-")); dirs.push(root);
+  await initWorkspace(root);
+  const showId = "s-01234567";
+  const metadata = { key: "show.toml", size: 1, etag: "あ", sha256: "a".repeat(64) };
+  const operation: Operation = { protocol_version: 1, operation_id: crypto.randomUUID(), expected_revision: 0,
+    action: "metadata.batch", payload: { show: { mode: "create", metadata }, episodes: [] } };
+  metadata.etag += "x".repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(operation)));
+  const saved = await savePendingOperation(root, showId, operation, "f".repeat(64));
+  expect(await readPendingOperation(root, operation.operation_id)).toEqual(saved);
+  await removePendingOperation(root, operation.operation_id);
+  metadata.etag += "x";
+  await expect(savePendingOperation(root, showId, operation)).rejects.toThrow("1 MiB");
+  await expect(assertNoPendingOperations(root, [showId])).resolves.toBeUndefined();
 });
 
 test("pending receipts preserve exact retry intent and reject tampering or ID reuse", async () => {
