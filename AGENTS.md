@@ -7,6 +7,9 @@ castloop hosts podcasts in the administrator's Cloudflare account. Administrator
 - Never symlink/copy the database from another checkout or query that checkout's index for code being edited here. Index contents and daemon files belong to their worktree.
 - The index is removed with its worktree; no separate cleanup is needed.
 
+## Cloudflare operations
+- Use the `cf` CLI for Cloudflare operations. See the [Cloudflare CLI documentation](https://developers.cloudflare.com/cf/).
+
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.
 - Keep installation, deployment, operations and verification guides in `docs/`.
