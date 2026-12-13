@@ -1,7 +1,7 @@
 # Castloop CLI management for people and agents
 
 * **Author:** Akira Shimosako
-* **Status:** Approved design, pending implementation
+* **Status:** Implementation complete
 * **Date:** 2026-12-12
 * **Predecessor:** [Approved concepts brief](working-notes/cli-management/concepts_brief.md)
 * **Baseline:** [Castloop MVP](castloop-mvp.md)
@@ -73,7 +73,7 @@ Intersect `--episode-id`, `--episode-number`, `--status`, `--search`, `--before`
 
 Use one observation time for the selection. Bind paged reads to the filters, ordering, Show revision and delivery state observed on the first page. If publication changes the selection during paging, return a conflict and ask the caller to list again. The revision alone cannot detect an alarm.
 
-Apply this guarantee only to Episode pages within one Show. Keep cross-Show discovery independent, including partial results. Show info returns the earliest `scheduled` Episode, or null if none exists. This matches `castloop episode list <show-id> --status scheduled --sort oldest --limit 1` at the same observation time. Include overdue reservations and mark them overdue in text. Exclude Episodes already in `publishing`.
+Apply this guarantee only to Episode pages within one Show. Keep cross-Show discovery independent, including partial results. Show info returns the earliest `scheduled` Episode, or null if none exists. This matches `castloop episode list <show-id> --status scheduled --sort oldest --limit 1` at the same observation time. Include overdue reservations. Mark past-due `scheduled` entries with `(overdue)` in Show info, Episode info and Episode list text. Use the shared page observation time for lists. Exclude Episodes already in `publishing`.
 
 ### Management API and agent output
 
@@ -151,11 +151,11 @@ Share selection and outcome logic across text and JSON. Keep text tables short w
 | 3 | Conflict, including stale metadata or changed selection |
 | 4 | Missing or cancelled confirmation |
 
-An unchanged direct edit returns the operation ID and current revision even when the CLI detects it locally. A successful list exits 0 even with scheduled or publishing rows. For pending immediate delivery, advise `check --delivery`. Do not repeat an accepted edit.
+An unchanged direct edit returns the operation ID and current revision even when the CLI detects it locally. A successful list exits 0 even with scheduled or publishing rows. For pending immediate delivery, advise `castloop check --show <show> --delivery`. If a local failure also requires receipt recovery, keep that recovery command as the first action. Do not repeat an accepted edit.
 
 The CLI saves the original pending request until the submission outcome is known. Each Show retains only its latest accepted operation ID, fingerprint (digest of the canonical request) and response. A new acceptance replaces that receipt. Before rollback, inspect pending requests in each workspace and resolve uncertainty.
 
-For an uncertain submission, `operation retry` sends the unchanged original ID, payload, revision and resolved instant to the operations endpoint with `?retry=1`. The transport flag stays outside the fingerprint. Return an exact matching receipt first. Reject a matching ID with a different fingerprint. Without a matching receipt, require the original revision both before preparation and at commit. On mismatch return HTTP 409 with `outcome_uncertain` (CLI exit 1), preserve pending state and advise inspection and pull. Never silently convert a retry to a fresh submission. For accepted work with delivery problems use `check` and, if needed, `recover`. Log the trigger, target, revision, scheduled instant and error code without credentials or description text.
+For an uncertain submission, `operation retry` sends the unchanged original ID, payload, revision and resolved instant to the operations endpoint with `?retry=1`. The transport flag stays outside the fingerprint. Return an exact matching receipt first. Reject a matching ID with a different fingerprint. Without a matching receipt, require the original revision both before preparation and at commit. On mismatch return HTTP 409 with `outcome_uncertain` (CLI exit 1), preserve pending state and advise inspection and pull. Never silently convert a retry to a fresh submission. For accepted work with delivery problems use `check` and, if needed, `recover`. Log the trigger, target, revision, scheduled instant and error code without credentials or description text. Use `scheduled_at_ms` for the target Episode or the earliest applicable outstanding release in a batch. Use null if the instant is unknown.
 
 Ship Worker support before guarded CLI writes. Resolve outstanding guarded receipts before rollback. Verify a release crossing the preview boundary, lost responses, local edits during refresh, independent changes to other Episodes, old-format rejection before restore, and identical text and JSON selections across pages. Measure list reads with a populated archive and verify that previews leave no persistent changes.
 
@@ -198,7 +198,7 @@ Run domain tests. Keep existing constructors buildable alongside new contracts.
 
 1. **Define the shared management contract.** In `packages/domain/src/contracts.ts`, specify strict request and response schemas for capabilities, list queries, details, preview and guarded metadata operations. Require the original SHA-256 on each update and preserve create-only ID and GUID checks. Include scheduling intent, resolved instant and explicit withdrawal consent so the server can distinguish rescheduling from a title edit. Reject duplicate targets, missing guards, malformed hashes and unsupported combinations. Keep operation identity tied to the original request. Export the contracts through `packages/domain/src/index.ts`. Extend `packages/domain/test/contracts.test.ts` with accepted and rejected examples, including changed consent under a reused operation ID.
 
-2. **Share time and selection rules.** Add `packages/domain/src/management.ts` **new** for validating the six stored statuses and their transitions and applying list predicates, ordering and limits. In `packages/domain/src/time.ts`, reuse the publication time resolver for explicit offsets and local times. Interpret date bounds in the Show timezone using calendar boundaries, including days with daylight saving changes. Reject ambiguous local times without an offset and nonexistent local times. In `packages/domain/test/management.test.ts` **new** and `packages/domain/test/time.test.ts`, cover Japanese substrings, English case, literal wildcard characters, duplicate Episode numbers, ties, missing fields, offset timestamps and both clock transitions. Verify that a date-only upper bound excludes the entire named day.
+2. **Share time and selection rules.** Define the six Episode statuses in `packages/domain/src/contracts.ts`. Share scheduling conflict checks, list predicates, ordering and limits in `packages/domain/src/management.ts`. The Worker owns status transitions during metadata acceptance and delivery. Test the persisted status through those operations in `packages/worker/test/episode.test.ts` and `packages/worker/test/updates.test.ts`. In `packages/domain/src/time.ts`, reuse the publication time resolver for explicit offsets and local times. Interpret date bounds in the Show timezone using calendar boundaries, including days with daylight saving changes. Reject ambiguous local times without an offset and nonexistent local times. In `packages/domain/test/management.test.ts` **new** and `packages/domain/test/time.test.ts`, cover Japanese substrings, English case, literal wildcard characters, duplicate Episode numbers, ties, missing fields, offset timestamps and both clock transitions. Verify that a date-only upper bound excludes the entire named day.
 
 ### Phase B — Worker and storage
 

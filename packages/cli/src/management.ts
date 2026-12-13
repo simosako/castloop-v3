@@ -9,7 +9,7 @@ import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
 import { createR2Client, putR2Metadata } from "./r2";
 import { assertNoPendingOperations, savePendingOperation, removePendingOperation, removeRejectedReceipt, type PendingOperation } from "./workspace";
-import { CancelledOperation, confirmAction } from "./operations";
+import { deliveryCheck, CancelledOperation, confirmAction } from "./operations";
 import { UsageError } from "./errors";
 
 interface Options {
@@ -83,6 +83,11 @@ Do not repeat the edit. Fix the local error, then run ${localRecovery(result)}.`
 
 function formatTime(value: number | null) {
   return value === null ? "-" : new Date(value).toISOString();
+}
+
+function episodeTime(row: EpisodeSummary, observedAt = Date.now()) {
+  const overdue = row.status === "scheduled" && row.published_at_ms !== null && row.published_at_ms < observedAt;
+  return formatTime(row.published_at_ms) + (overdue ? " (overdue)" : "");
 }
 
 function withDate(row: EpisodeSummary) {
@@ -165,7 +170,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       const page = await list(origin, token, show, opts);
       if (!opts.json) {
         printShow(page);
-        for (const row of page.episodes) console.log(row.status.padEnd(12), formatTime(row.published_at_ms), row.episode_id, row.title ?? "-");
+        for (const row of page.episodes) console.log(row.status.padEnd(12), episodeTime(row, page.observed_at_ms), row.episode_id, row.title ?? "-");
       }
       return output({ ...page, episodes: page.episodes.map(withDate) });
     }
@@ -176,11 +181,10 @@ async function manage(action: string, show: string, episode: string | undefined,
     if (!observed) {
       if (!opts.json) {
         printShow(current);
-        if ("episode_id" in current) console.log(current.status, formatTime(current.published_at_ms), current.episode_id);
+        if ("episode_id" in current) console.log(current.status, episodeTime(current), current.episode_id);
         else {
           const next = current.next_reservation;
-          console.log("Next scheduled episode:", next ? [next.episode_id, formatTime(next.published_at_ms), next.title,
-            next.published_at_ms < Date.now() ? "(overdue)" : ""].join(" ") : "none");
+          console.log("Next scheduled episode:", next ? [next.episode_id, episodeTime(next), next.title].join(" ") : "none");
           console.log(current.counts);
         }
         console.log(current.toml);
@@ -269,7 +273,9 @@ async function manage(action: string, show: string, episode: string | undefined,
     const validation = result.acceptance === "unchanged" ? [] : result.validation_issues;
     const exit = issue ? 1 : validation.some(i => i.severity === "error") ? 2 :
       result.acceptance !== "unchanged" && ["pending", "failed", "blocked"].includes(result.delivery) ? 1 : 0;
-    const next = issue ? localRecovery(result) : local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
+    const next = issue ? localRecovery(result) :
+      result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(show) :
+      local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
     if (!opts.json) {
       printSubmission(result, local);
       if (next && !issue) console.error(next);

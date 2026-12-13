@@ -1,32 +1,6 @@
 import type { EpisodeQuery, EpisodeStatus, EpisodeSummary } from "./contracts";
 import { resolveListBound } from "./time";
 
-export type ReleaseEvent = "start" | "complete" | "fail" | "recover" | "cancel" | "draft" | "reserve" | "invalid";
-
-/** Call after validating consent and the current release identity inside the transaction. */
-export function transitionEpisode(status: EpisodeStatus, event: ReleaseEvent): EpisodeStatus {
-  switch (event) {
-    case "draft": return "draft";
-    case "cancel": return "unpublished";
-    case "invalid": return "error";
-    case "reserve":
-      if (status !== "publishing") return "scheduled";
-      break;
-    case "start":
-      if (status === "published") return status; // Existing release remains available during replacement.
-      if (status === "scheduled" || status === "unpublished" || status === "draft") return "publishing";
-      break;
-    case "recover":
-      if (status === "error" || status === "publishing") return "publishing";
-      break;
-    case "complete":
-    case "fail":
-      if (status === "publishing" || status === "published") return event === "complete" ? "published" : "error";
-      break;
-  }
-  throw new Error(`Invalid release transition: ${status} / ${event}`);
-}
-
 export function scheduleConflict(status: EpisodeStatus, proposedMs: number, nowMs: number,
   force: boolean, unresolvedDelivery: boolean): "invalid_time" | "delivery_unresolved" | "force_required" | null {
   if (!Number.isSafeInteger(proposedMs) || proposedMs <= nowMs) return "invalid_time";

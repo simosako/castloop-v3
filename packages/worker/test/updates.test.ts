@@ -64,13 +64,17 @@ test("metadata and audio updates preserve GUID and do not recopy another Episode
     const audio2 = await put(`${showId}/${second}/_versions/${op(5)}/audio.mp3`, "other audio");
     await accept(4, 3, "audio.set", { episode_id: first, audio: audio1, facts: { mime: "audio/mpeg", duration_ms: 1000 } });
     await accept(5, 4, "audio.set", { episode_id: second, audio: audio2, facts: { mime: "audio/mpeg", duration_ms: 1000 } });
+    const status = () => state.storage.sql.exec<{ status: string }>(
+      "SELECT json_extract(record_json, '$.status') AS status FROM episodes WHERE episode_id = ?", first).one().status;
     const copies: string[] = [];
+    const audioStatuses: string[] = [];
     const publish = async () => {
       const candidate = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, showId, Date.now());
       if (candidate.state !== "ready") throw new Error("Expected a ready candidate");
       try {
         expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, showId, candidate, async (source, path) => {
           copies.push(path);
+          if (path === `${showId}/${first}/audio.mp3`) audioStatuses.push(status());
           const object = await env.MANAGEMENT_BUCKET.get(source.key);
           await env.DELIVERY_BUCKET.put(path, await object!.arrayBuffer());
         }, async () => {})).toBe("applied");
@@ -97,6 +101,8 @@ test("metadata and audio updates preserve GUID and do not recopy another Episode
     expect(inspectFeedEpisode(replacedFeed, guid1, `https://delivery.example.test/${original}`)).toBe(true);
     expect(inspectFeedEpisode(replacedFeed, guid2, `https://delivery.example.test/${other}`)).toBe(true);
     expect(copies).toEqual([original]);
+    expect(audioStatuses).toEqual(["publishing", "published"]);
+    expect(status()).toBe("published");
     expect(await (await env.DELIVERY_BUCKET.get(original))!.text()).toBe("new audio");
     const invalid = episodeText(first, "");
     await expect(preview(edited.sha256, invalid)).resolves.toMatchObject({ changes: [{ feed: "write", audio: "remove" }] });
@@ -108,6 +114,32 @@ test("metadata and audio updates preserve GUID and do not recopy another Episode
     expect(withdrawn).toContain(guid2);
     expect(await env.DELIVERY_BUCKET.head(original)).toBeNull();
     expect(await (await env.DELIVERY_BUCKET.get(other))!.text()).toBe("other audio");
+    expect(status()).toBe("error");
+
+    // A cancellation during the next release must survive the stale completion.
+    const repaired = episodeText(first, "Repaired");
+    const repairRef = await put(`${showId}/${first}/_versions/${op(9)}/episode.toml`, repaired);
+    await accept(9, 8, "metadata.batch", { episodes: [{ mode: "update", episode_id: first, metadata: repairRef }] });
+    const candidate = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, showId, Date.now());
+    if (candidate.state !== "ready") throw new Error("Expected a ready candidate");
+    try {
+      const operation_id = crypto.randomUUID();
+      const metadata = await put(`${showId}/${first}/_versions/${operation_id}/episode.toml`, repaired.replace("publish = true", "publish = false"));
+      const cancel = guardedOperationSchema.parse({ protocol_version: 1, operation_id, expected_revision: 9, action: "metadata.batch",
+        payload: { episodes: [{ mode: "update", episode_id: first, metadata, original_sha256: repairRef.sha256, intent: "unpublish", proposed_at_ms: null }] } });
+      const result = await applyCandidate(state.storage, env.DELIVERY_BUCKET, showId, candidate, async (source, path) => {
+        await env.DELIVERY_BUCKET.put(path, await (await env.MANAGEMENT_BUCKET.get(source.key))!.arrayBuffer());
+        if (path === original) {
+          expect(status()).toBe("publishing");
+          await acceptShowMetadata(state.storage, env.MANAGEMENT_BUCKET, "https://delivery.example.test", showId, cancel);
+        }
+      }, async () => {});
+      expect(result).toBe("pending");
+      expect(status()).toBe("unpublished");
+    } finally { candidate.release(); }
+    expect(await publish()).not.toContain(guid1);
+    expect(await env.DELIVERY_BUCKET.head(original)).toBeNull();
+    expect(status()).toBe("unpublished");
   });
 });
 

@@ -10,6 +10,14 @@ import { inspectAudio, inspectCover } from "./media";
 import { createR2Client, listCandidateShows, listR2ShowObjects, putR2Audio, putR2Cover, readR2Metadata } from "./r2";
 import { UsageError } from "./errors";
 
+export function deliveryCheck(showId: string) {
+  return `castloop check --show ${showId} --delivery`;
+}
+
+export function pendingAdvice(showId: string) {
+  return `Delivery is incomplete. Run ${deliveryCheck(showId)}, then castloop recover ${showId} if still pending.`;
+}
+
 export class CancelledOperation extends Error {}
 
 /** Preserve the server outcome when a later local state/receipt write fails. */
@@ -32,10 +40,11 @@ function mutationFailure(error: unknown, showId: string, episodeId: string | und
 function mutationSuccess(json: boolean, label: string, showId: string, episodeId: string | undefined, result: OperationResponse, baselineUpdated: boolean): void {
   if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
   else if (result.delivery === "failed" || result.delivery === "blocked" || result.delivery === "pending") process.exitCode = 1;
-  if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, result, baseline_updated: baselineUpdated, exit_code: process.exitCode ?? 0 }));
+  if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, result, baseline_updated: baselineUpdated,
+    ...(result.delivery === "pending" ? { next_action: deliveryCheck(showId) } : {}), exit_code: process.exitCode ?? 0 }));
   else {
     console.log(`${label} accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
-    if (result.delivery === "pending") console.log(`Delivery is incomplete; run castloop check --show ${showId}, then castloop recover ${showId} if still pending.`);
+    if (result.delivery === "pending") console.log(pendingAdvice(showId));
     if (!baselineUpdated) console.log("Local metadata baseline is older; run pull before editing or pushing.");
     for (const issue of result.validation_issues) console.error(`${issue.path}: ${issue.message}`);
   }

@@ -195,7 +195,7 @@ test("retry reports accepted but pending withdrawal as incomplete", async () => 
     await savePendingOperation(root, showId, { protocol_version: 1, operation_id: operationId, expected_revision: 1, action: "show.delete", payload: { confirmed: true } });
     const { code, output, error } = await runCli(root, adminEnv, "operation", "retry", operationId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
-    expect(JSON.parse(output)).toMatchObject({ show_id: showId, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
+    expect(JSON.parse(output)).toMatchObject({ show_id: showId, next_action: `castloop check --show ${showId} --delivery`, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
     expect(await readdir(join(root, ".castloop", "pending"))).toEqual([]);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
@@ -362,7 +362,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
     const { code, error, output } = await runCli(root, uploadEnv, "push", "--show", showId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
-    expect(JSON.parse(output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } }],
+    expect(JSON.parse(output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, next_action: `castloop check --show ${showId} --delivery`, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } }],
       normalizations: [{ path: episodePath, timezone: "Asia/Tokyo", backup: `${episodePath}.bak` }] });
     expect(accepted?.payload.episodes).toHaveLength(1);
     expect(accepted?.payload.episodes[0]?.episode_id).toBe(episodeId);
@@ -535,6 +535,7 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
     expect(sent[0]).toMatchObject({ action: "episode.delete", payload: { episode_id: episodeId, confirmed: true } });
     const showResult = await run("show", "delete", showId, "--yes");
     expect(showResult.code).toBe(1);
+    expect(showResult.output).toContain(`castloop check --show ${showId} --delivery`);
     expect(showResult.output).toContain(`castloop recover ${showId}`);
     expect(sent[1]).toMatchObject({ action: "show.delete", payload: { confirmed: true } });
     uncertain = true;
@@ -1121,7 +1122,7 @@ async function directEditFixture() {
   const hash = (text: string) => createHash("sha256").update(text).digest("hex");
   let remote = original, uploaded = "", revision = 7;
   const requests: string[] = [];
-  const hooks = { unchanged: false, supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
+  const hooks = { unchanged: false, delivery: "applied", supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 1, show_id: show, revision, publish: false,
@@ -1144,7 +1145,7 @@ async function directEditFixture() {
       if (hooks.unchanged) return Response.json({ protocol_version: 1, operation_id, revision, acceptance: "unchanged" });
       if (!retry) { remote = uploaded; revision = 9; await hooks.afterSubmit(); }
       return Response.json({ protocol_version: 1, operation_id, accepted_revision: revision, acceptance: retry ? "already_accepted" : "accepted",
-        validation_issues: [], delivery: "applied" });
+        validation_issues: [], delivery: hooks.delivery });
     }
     return new Response(null, { status: 404 });
   } });
@@ -1246,4 +1247,57 @@ test("direct edits leave an absent target absent and preserve superseded local s
       expect(await readdir(f.pending)).toEqual([]);
     } finally { await f.close(); }
   }
+});
+
+test("pending direct edits recommend a delivery probe in text and JSON", async () => {
+  for (const json of [true, false]) {
+    const f = await directEditFixture();
+    try {
+      f.hooks.delivery = "pending";
+      const result = await f.edit(...(json ? ["--json"] : []));
+      const command = `castloop check --show ${f.show} --delivery`;
+      expect(result.code).toBe(1);
+      if (json) expect(JSON.parse(result.output)).toMatchObject({ next_action: command, data: { delivery: "pending" } });
+      else expect(result.error).toContain(command);
+    } finally { await f.close(); }
+  }
+});
+
+test("Episode text and JSON keep the same order and limit across pages and only label overdue reservations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-pages-")), show = "s-01234567";
+  const state = { protocol_version: 1, show_id: show, revision: 7, publish: true, restore_hold: false, withdrawal: null };
+  const rows = ["scheduled", "publishing", "published", "scheduled", "scheduled"].map((status, i) => ({
+    episode_id: "e-0123456" + i, title: "Test " + i, status, published_at_ms: 1000 + i, episode_number: i + 1, sha256: "a".repeat(64),
+  }));
+  const calls: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/episodes")) {
+      const cursor = url.searchParams.get("cursor");
+      calls.push([cursor, url.searchParams.get("limit"), url.searchParams.get("sort"), url.searchParams.get("search")].join("/"));
+      return Response.json({ ...state, observed_at_ms: 1002, episodes: cursor ? rows.slice(2, 4) : rows.slice(0, 2),
+        next_cursor: cursor ? "third" : "second" });
+    }
+    const row = rows.find(item => url.pathname.endsWith("/" + item.episode_id));
+    if (row) return Response.json({ ...state, ...row, audio: null, guid: "guid", issues: [], audio_url: null, feed_url: null, toml: "schema_version=1" });
+    return new Response(null, { status: 404 });
+  } });
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", server.url.origin);
+    const run = cliCommand(root, adminEnv, "episode");
+    const args = ["list", show, "--limit", "4", "--sort", "oldest", "--search", "Test"];
+    const text = await run(...args), json = await run(...args, "--json");
+    expect([text.code, json.code]).toEqual([0, 0]);
+    const pages = ["/4/oldest/Test", "second/2/oldest/Test"];
+    expect(calls).toEqual([...pages, ...pages]);
+    const ids = JSON.parse(json.output).data.episodes.map((item: { episode_id: string }) => item.episode_id);
+    expect(ids).toEqual(rows.slice(0, 4).map(item => item.episode_id));
+    expect(text.output.match(/e-\d{8}/g)).toEqual(ids);
+    expect(text.output.match(/\(overdue\)/g)).toHaveLength(1);
+    expect(text.output).toContain("(overdue) " + ids[0]);
+    expect(json.output).not.toContain("(overdue)");
+    expect((await run("info", show, ids[0])).output).toContain("(overdue)");
+    expect((await run("info", show, ids[1])).output).not.toContain("(overdue)");
+  } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });

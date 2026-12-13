@@ -9,7 +9,7 @@ import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigV
 import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
 import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { createR2Client, listCandidateShows, putR2Metadata, readR2Metadata } from "./r2";
-import { CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
+import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
 import { exportShows } from "./export";
 import { restoreShows, resumeRestore } from "./restore";
@@ -283,14 +283,15 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         receiptSaved = local.receipt_retained;
         const { issue, baseline_updated: baselineUpdated } = local;
         reports.push({ show_id: plan.showId, result, baseline_updated: baselineUpdated,
-          ...(issue ? { operation_id: operationId, acceptance: result.acceptance, receipt_retained: true, error: issue, next_action: localRecovery(result) } : {}) });
+          ...(issue ? { operation_id: operationId, acceptance: result.acceptance, receipt_retained: true, error: issue, next_action: localRecovery(result) }
+            : result.acceptance !== "unchanged" && result.delivery === "pending" ? { next_action: deliveryCheck(plan.showId) } : {}) });
         if (issue || result.acceptance === "unchanged") {
           if (!options.json) printSubmission(result, local);
           if (issue) { failures++; process.exitCode = Math.max(Number(process.exitCode ?? 0), 1); }
           continue;
         }
         log(`Saved ${plan.showId} at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
-        if (result.delivery === "pending") log(`Delivery is incomplete; run castloop check --show ${plan.showId}, then castloop recover ${plan.showId} if still pending.`);
+        if (result.delivery === "pending") log(pendingAdvice(plan.showId));
         if (!baselineUpdated) log("Local metadata baseline is older; run pull before editing or pushing.");
         for (const issue of result.validation_issues) report(`${issue.path}: ${issue.message}`);
         if (result.validation_issues.some(issue => issue.severity === "error")) { failures++; process.exitCode = Math.max(Number(process.exitCode ?? 0), 2); }
@@ -386,13 +387,14 @@ operations.command("retry <operation-id>").description("Replay a saved operation
       if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
       else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked" && receipt.operation.action !== "restore")) process.exitCode = 1;
     }
-    const next_action = issue ? localRecovery(result) : local_refresh === "skipped" ? `castloop pull --show ${showId}` : null;
+    const next_action = issue ? localRecovery(result) :
+      result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(showId) : local_refresh === "skipped" ? `castloop pull --show ${showId}` : null;
     if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, operation_id: operationId, result, local_refresh, baseline_updated,
       receipt_retained, next_action, ...(issue ? { acceptance: result.acceptance, error: issue } : {}), exit_code: process.exitCode ?? 0 }));
     else {
       printSubmission(result, local);
       if (!issue && result.acceptance !== "unchanged") {
-        if (result.delivery === "pending") console.log(`Delivery is incomplete; run castloop check --show ${showId}, then castloop recover ${showId} if still pending.`);
+        if (result.delivery === "pending") console.log(pendingAdvice(showId));
         if (!baseline_updated && local_refresh !== "absent") console.log("Local metadata baseline is older; run pull before editing or pushing.");
       }
     }

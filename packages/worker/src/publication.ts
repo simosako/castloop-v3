@@ -254,7 +254,13 @@ export async function applyCandidate(storage: DurableObjectStorage, bucket: R2Bu
     for (let offset = 0; offset < oldCovers.length; offset += 25) await purge(oldCovers.slice(offset, offset + 25));
   } catch (error) {
     failure = { target, message: error instanceof Error ? error.message : "Delivery failed" };
-    console.error(JSON.stringify({ event: "publication_failed", show_id: showId, target, ...(target.startsWith("e-") ? { episode_id: target } : {}),
+    // A delegated copy failure may identify only the batch, not the failed file.
+    let scheduled_at_ms: number | null = null;
+    for (const item of candidate.episodes) {
+      if (target === "feed" ? !before.unresolvedEligible.has(item.id) : target !== item.id) continue;
+      if (item.at !== undefined && (scheduled_at_ms === null || item.at < scheduled_at_ms)) scheduled_at_ms = item.at;
+    }
+    console.error(JSON.stringify({ event: "publication_failed", scheduled_at_ms, show_id: showId, target, ...(target.startsWith("e-") ? { episode_id: target } : {}),
       revision: candidate.revision, operation_id: candidate.control.last_receipt?.operation_id ?? null, trigger, code: "delivery_failed", error: failure.message }));
   }
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { transitionEpisode, scheduleConflict, selectEpisodes, type EpisodeQuery, type EpisodeSummary } from "../src";
+import { scheduleConflict, selectEpisodes, type EpisodeQuery, type EpisodeSummary } from "../src";
 
 const midnight = Date.parse("2026-01-02T00:00:00+09:00");
 function row(n: number, time: number | null): EpisodeSummary {
@@ -29,17 +29,6 @@ test("date-only and offset filters exclude endpoints and omit undated records", 
   expect(list({ after: "2026-01-01" })).toEqual([5, 2, 3]);
   expect(list({ after: "2026-01-01T15:00:00Z" })).toEqual([5]);
   expect(list({ before: "2026-01-02T00:00:00+09:00" })).toEqual([1]);
-});
-
-test("publication requires a start, interrupted work can recover and withdrawal remains possible", () => {
-  expect(transitionEpisode("scheduled", "start")).toBe("publishing");
-  expect(() => transitionEpisode("scheduled", "complete")).toThrow();
-  expect(transitionEpisode("publishing", "complete")).toBe("published");
-  expect(transitionEpisode("published", "start")).toBe("published");
-  expect(transitionEpisode("publishing", "fail")).toBe("error");
-  expect(transitionEpisode("error", "recover")).toBe("publishing");
-  expect(transitionEpisode("publishing", "cancel")).toBe("unpublished");
-  expect(() => transitionEpisode("publishing", "reserve")).toThrow();
 });
 
 test("force applies only to withdrawal of published Episodes", () => {

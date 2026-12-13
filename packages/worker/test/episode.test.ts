@@ -102,10 +102,15 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
     await expect(prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, at)).rejects.toThrow("unavailable or retired");
     expect(state.storage.sql.exec("SELECT object_key FROM source_pins").toArray()).toHaveLength(0);
     state.storage.sql.exec("UPDATE source_assets SET state = 'present', claim_operation_id = NULL WHERE object_key = ?", audio.key);
+    const status = () => state.storage.sql.exec<{ status: string }>(
+      "SELECT json_extract(record_json, '$.status') AS status FROM episodes WHERE episode_id = ?", ep).one().status;
+    expect(status()).toBe("scheduled");
     const firstAttempt = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, at);
     if (firstAttempt.state !== "ready") throw new Error("Expected ready candidate");
     const events: string[] = [];
+    const copyStatuses: string[] = [];
     const copy = async (source: { key: string }, destination: string, mime: string) => {
+      copyStatuses.push(status());
       events.push(`copy ${mime}`);
       if (mime === "audio/mpeg") throw new Error("injected copy failure");
       const sourceObject = await env.MANAGEMENT_BUCKET.get(source.key);
@@ -113,17 +118,28 @@ test("episode batches preserve GUID and time, reject invalid show changes, and s
     };
     expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, show, firstAttempt, copy, async paths => { events.push(`purge ${paths.join(",")}`); })).toBe("failed");
     firstAttempt.release();
+    expect(copyStatuses).toEqual(["publishing", "publishing"]);
+    expect(status()).toBe("error");
+    copyStatuses.length = 0;
     expect(await env.DELIVERY_BUCKET.head(`${show}/feed.xml`)).toBeNull();
     expect(state.storage.sql.exec<{ state: string }>("SELECT state FROM publication_outcomes WHERE target = ?", ep).one().state).toBe("failed");
     const recovery = await prepareCandidate(state.storage, env.MANAGEMENT_BUCKET, show, at, true);
     if (recovery.state !== "ready") throw new Error("Expected ready recovery candidate");
     events.length = 0;
     const successfulCopy = async (source: { key: string }, destination: string, mime: string) => {
+      copyStatuses.push(status());
       events.push(`copy ${mime}`);
       const sourceObject = await env.MANAGEMENT_BUCKET.get(source.key);
       await env.DELIVERY_BUCKET.put(destination, await sourceObject!.arrayBuffer());
     };
-    expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, show, recovery, successfulCopy, async paths => { events.push(`purge ${paths.join(",")}`); }, "recover")).toBe("applied");
+    const purgeStatuses: string[] = [];
+    expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, show, recovery, successfulCopy, async paths => {
+      purgeStatuses.push(status());
+      events.push(`purge ${paths.join(",")}`);
+    }, "recover")).toBe("applied");
+    expect(copyStatuses).toEqual(["publishing", "publishing"]);
+    expect(purgeStatuses).toEqual(["publishing", "publishing"]);
+    expect(status()).toBe("published");
     recovery.release();
     expect(events[0]).toBe("copy image/png");
     expect(events[1]).toBe("copy audio/mpeg");

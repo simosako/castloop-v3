@@ -3,7 +3,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { configuredHttpsOrigin } from "@castloop/domain";
 import { UnsupportedDataVersion, MAX_REQUEST_BYTES, oversizedToml, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, inventoryRegisterSchema, guardedOperationSchema, compatibleOperationSchema, recoverRequestSchema, restoreRequestSchema, restoreResumeRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type InventoryRegister, type Operation, type RecoverRequest, type RestoreRequest, type RestoreResumeRequest } from "@castloop/domain";
 import { supportedRecords, commitAcceptance, CreationCollision, IdentityConflict, initializeSchema, lookupReceipt, nextScheduledAlarm, readShowControl, readSnapshot, RevisionConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
-import { MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
+import { type EpisodeRecord, MissingConsent, UncertainReplay, Unchanged, acceptShowMetadata, checkShow, UnsupportedOperation, ValidationFailure } from "./show";
 import { applyCandidate, hasCurrentWithdrawal, stoppedWithdrawalIdentity, withdrawDeletedShow } from "./publication";
 import { prepareCandidate } from "./candidate";
 import { SourceIdentityError, SourceMetadataError } from "./objects";
@@ -389,8 +389,9 @@ export class ShowDO extends DurableObject<Env> {
       const row = this.ctx.storage.sql.exec<{ state: string; record_json: string }>("SELECT state, record_json FROM publication_outcomes WHERE target = 'feed'").toArray()[0];
       if (row?.state === "failed" && (JSON.parse(row.record_json) as { desired_identity?: string }).desired_identity === identity) return "failed";
     }
+    const observedAt = Date.now();
     try {
-      const candidate = await prepareCandidate(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, Date.now(), episodeId ?? (trigger === "recover"));
+      const candidate = await prepareCandidate(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, observedAt, episodeId ?? (trigger === "recover"));
       try {
         if (candidate.state === "hold") return "blocked";
         if (candidate.state === "withdraw") return "pending";
@@ -400,7 +401,20 @@ export class ShowDO extends DurableObject<Env> {
         return result === "applied" && candidate.nextAlarm !== null ? "scheduled" : result;
       } finally { candidate.release(); }
     } catch (error) {
-      console.error(JSON.stringify({ event: "publication_preparation_failed", show_id: showId, target: episodeId ?? "feed", ...(episodeId ? { episode_id: episodeId } : {}),
+      // Preparation can fail before a candidate exists. Use the captured revision
+      // and never let a malformed record prevent recording the original failure.
+      let scheduled_at_ms: number | null = null;
+      for (const row of inputs.episodes) {
+        if (episodeId && row.episode_id !== episodeId) continue;
+        try {
+          const record = JSON.parse(row.record_json) as EpisodeRecord;
+          const at = record.time?.instant_ms;
+          if (!record.publish || record.deleted || at == null || !Number.isSafeInteger(at)) continue;
+          if (!episodeId && (at > observedAt || !["scheduled", "publishing"].includes(record.status))) continue;
+          if (scheduled_at_ms === null || at < scheduled_at_ms) scheduled_at_ms = at;
+        } catch { continue; }
+      }
+      console.error(JSON.stringify({ event: "publication_preparation_failed", scheduled_at_ms, show_id: showId, target: episodeId ?? "feed", ...(episodeId ? { episode_id: episodeId } : {}),
         revision: control.revision, operation_id: control.last_receipt?.operation_id ?? null, trigger, code: "dependency_unavailable", error: error instanceof Error ? error.message : "unknown" }));
       return this.ctx.storage.transaction(async () => {
         const current = readShowControl(this.ctx.storage, showId);

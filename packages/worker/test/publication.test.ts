@@ -450,16 +450,40 @@ test("a media purge failure marks affected releases failed and does not advertis
     const ref = control.metadata!;
     const outcome = { record_version: 1, target: episodeId, desired_identity: "episode-identity", applied_identity: null, attempt_revision: null, state: "pending", trigger: "alarm", error: null, notification: null };
     state.storage.sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", episodeId, JSON.stringify(outcome));
-    const candidate = { state: "ready" as const, revision: 1, control, episodes: [{ id: episodeId, desiredIdentity: "episode-identity", state: "eligible" as const, audio: ref, metadata: ref }],
+    const candidate = { state: "ready" as const, revision: 1, control, episodes: [{ id: episodeId, desiredIdentity: "episode-identity", state: "eligible" as const, at: 123456789, audio: ref, metadata: ref }],
       feed: "<rss/>", cover: ref, coverPath: `${showId}/covers/image.png`, nextAlarm: null, release: () => {} };
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(await applyCandidate(state.storage, env.DELIVERY_BUCKET, showId, candidate, async () => {}, async () => { throw new Error("injected purge failure"); }, "alarm")).toBe("failed");
-      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ event: "publication_failed", show_id: showId, target: "feed", revision: 1,
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ event: "publication_failed", scheduled_at_ms: 123456789, show_id: showId, target: "feed", revision: 1,
         operation_id: "12345678-1234-4234-8234-123456789abc", trigger: "alarm", code: "delivery_failed" });
     } finally { log.mockRestore(); }
     expect(state.storage.sql.exec<{ state: string }>("SELECT state FROM publication_outcomes WHERE target = ?", episodeId).one().state).toBe("failed");
     expect(await env.DELIVERY_BUCKET.head(`${showId}/feed.xml`)).toBeNull();
     expect(state.storage.sql.exec("SELECT target FROM delivery_refs").toArray()).toHaveLength(0);
+  });
+});
+
+test("preparation failure logs the earliest due reservation without past releases or future reservations", async () => {
+  const showId = "s-9abcdegh";
+  await runInDurableObject(env.SHOWS.getByName(showId), async (instance: ShowDO, state) => {
+    seed(state, showId, false);
+    state.storage.sql.exec("DELETE FROM publication_outcomes");
+    // Missing source metadata prevents candidate construction.
+    const now = Date.now();
+    for (const [i, status] of ["published", "scheduled", "scheduled", "scheduled"].entries()) {
+      const episode_id = "e-0000000" + i, guid = "guid-" + i;
+      const record = { record_version: 2, episode_id, guid, status, publish: true, deleted: false,
+        time: { instant_ms: [1, now + 60000, now - 1000, now - 2000][i] } };
+      state.storage.sql.exec("INSERT INTO episodes VALUES (?, ?, ?)", episode_id, guid, JSON.stringify(record));
+      state.storage.sql.exec("INSERT INTO publication_outcomes VALUES (?, 'pending', ?)", episode_id,
+        JSON.stringify({ target: episode_id, state: "pending", desired_identity: guid }));
+    }
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await instance.alarm();
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({ event: "publication_preparation_failed",
+        scheduled_at_ms: now - 2000, show_id: showId, target: "feed", revision: 1, trigger: "alarm", code: "dependency_unavailable" });
+    } finally { log.mockRestore(); }
   });
 });
