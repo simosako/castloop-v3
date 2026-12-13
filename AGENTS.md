@@ -28,6 +28,7 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - The authoritative MVP design is `docs/designs/castloop-mvp.md`. Update it when an approved design decision changes; do not treat brainstorming notes or review reports as current specification.
 - Put design reviews and Goldfish review reports in `docs/designs/reviews/`. See the [CLI management reviews](docs/designs/reviews/cli-management/) for the extension.
 - Put EGM brainstorming, alternatives, decision history and other working notes in `docs/designs/working-notes/`. Preserve useful history, but label superseded proposals clearly and link to the authoritative design.
+- Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within Castloop. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
 - Use the [approved CLI management design](docs/designs/cli-management.md) for the CLI extension for people and agents. It takes precedence over the MVP design where the extension changes behavior. Keep the [concepts brief](docs/designs/working-notes/cli-management/concepts_brief.md) as decision history.
 - When moving or adding documentation, update relative Markdown links and this guide so agents can find the current source of truth.
 
