@@ -199,6 +199,33 @@ A separate authenticated probe called the production `managementRead` function i
 
 The stateless probe used 0–1 ms CPU per page. Peak memory and billed usage were unavailable. Full pagination repeatedly scans the archive. Prefer selective queries for routine checks. These single-run observations cannot establish capacity for concurrent clients or large publication batches.
 
+### SQLite listing on Cloudflare, 2026-12-13
+
+At `0700d54`, `bun run test:live` passed on the Free test account. The scheduled GUID appeared in the feed 1,752 ms after the requested time. The CLI verified draft validation, title and status search, preview, a stale edit, MP3 bytes and range delivery, withdrawal and republication with the same GUID.
+
+The authenticated probe repeated the earlier synthetic workload with the production SQLite list handler. All 12 searches returned the expected IDs in order. Each page read one Show TOML from R2 and no Episode TOML or media. Counts include handler control reads and exclude seeding, index creation, routing and version checks. Client times include network latency. CPU comes from `cf observability tail`.
+
+| Episodes | Title query | Pages | SQL rows | DO CPU ms/page | DO CPU ms total | Client ms/page | Client ms total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | Episode | 1 | 102 | 13 | 13 | 197 | 197 |
+| 100 | Episode 9 | 1 | 102 | 3 | 3 | 184 | 184 |
+| 100 | Episode 99 | 1 | 102 | 4 | 4 | 194 | 194 |
+| 100 | absent | 1 | 102 | 4 | 4 | 180 | 180 |
+| 1,000 | Episode | 10 | 15,529 | 4–10 | 55 | 126–350 | 1,642 |
+| 1,000 | Episode 9 | 2 | 3,994 | 5–6 | 11 | 155–212 | 367 |
+| 1,000 | Episode 999 | 1 | 1,002 | 2 | 2 | 118 | 118 |
+| 1,000 | absent | 1 | 1,002 | 3 | 3 | 117 | 117 |
+| 3,000 | Episode | 30 | 136,589 | 16–34 | 729 | 161–231 | 5,574 |
+| 3,000 | Episode 9 | 2 | 9,994 | 18–23 | 41 | 174–181 | 355 |
+| 3,000 | Episode 2999 | 1 | 3,002 | 14 | 14 | 169 | 169 |
+| 3,000 | absent | 1 | 3,002 | 16 | 16 | 267 | 267 |
+
+A second probe alternated the selection code from `2c161d1` and `0700d54` against the same indexed Durable Object. Fetching all 3,000 IDs took 5,372 ms with TypeScript and 5,513 ms with SQLite. A repeat with a 350 ms pause between requests took 5,979 and 6,054 ms respectively, excluding pauses. Both runs verified the exact ID sequence. These samples show no clear latency improvement. SQL rows rose from 90,060 to 136,589 across 30 pages due to the status scan and offset pagination. The last-title and absent searches each read 3,002 rows under both implementations.
+
+The table uses the standalone SQLite run with complete CPU observations. Live tail missed events during both paired runs and captured 29 of 30 Durable Object pages in a separate TypeScript run. No paired CPU total is available. Peak memory and billed usage were unavailable. These results cover listing on synthetic records. They do not measure bulk publication or establish Free-plan capacity.
+
+After both tests, Worker, Durable Object namespace and R2 bucket inventories contained neither test prefix. Container discovery returned 403 during probe deletion. The probe used no Containers.
+
 ## Environment for live testing
 
 Use `cf` for Cloudflare operations. The 2026-12-13 run used `cf` 1.1.0 with the existing account token and ID, plus the two R2 credential pairs (`CASTLOOP_CLI_R2_*` and `CASTLOOP_WORKER_R2_*`). No interactive login was needed. Check `cf auth whoami` and account selection privately. The isolated `cloudflare.config.ts` projects under ignored `.local-test/` used Wrangler 4.173.1 as the build dependency because this version of `cf` rejected the repository's 4.158.0. Keep generated secrets private. Never deploy the local integration adapter. Use a unique run prefix, verify names are unused and record newly created resources. Remove only those resources and temporary secret files, then verify absence via Worker, Durable Object namespace and R2 bucket lists. This run removed all four Workers, two namespaces and two buckets. Container discovery returned 403 during deletion. No Containers were configured or required.
