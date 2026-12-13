@@ -151,3 +151,45 @@
     *   Code: packages/worker/src/management.ts:15-17,76-89 loads every Episode record per page. packages/domain/src/management.ts:17-36 performs title matching and sorting in memory. docs/verification.md:172-187 records the measured read cost.
     *   Priority: The wording can mislead maintainers estimating query cost. Document the measured implementation and its limits before considering optimization.
     *   Proposed action: Design correction
+
+## cli-management.md — Recheck at 9a5295b
+
+*   **[High] Unexplained deviation**: After restore-resume clears the hold, an imported `published` Episode can still appear published while its public files are missing.
+    *   Design: docs/designs/cli-management.md:126-130,215,223 preserve status in the held snapshot, require confirmed audio and feed inclusion for publication, and require interruption handling during restore.
+    *   Code: packages/worker/src/restore.ts:56-63 imports statuses and outcomes. packages/worker/src/index.ts:176-188,204-208 clears the hold and delivery references before rebuilding, leaving eligible Episodes with their imported status and outcome. packages/worker/src/publication.ts:162-178 excludes applied outcomes from the transition and skips published rows. An interruption before the feed write at lines 249-251 can leave the enabled Show reporting published indefinitely.
+    *   Priority: A caller can report a restored release as available even after an interrupted rebuild left it inaccessible.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: Resuming an active restored Show can turn a fully prepared disabled Episode from `unpublished` into `draft`.
+    *   Design: docs/designs/cli-management.md:119-124,130,215 distinguish disabled Episodes by readiness and preserve their status through export and restore.
+    *   Code: packages/worker/src/candidate.ts:137-145 returns a withdrawal decision without readiness facts for disabled Episodes. packages/worker/src/index.ts:183-187 overwrites readiness with false for that decision. On successful withdrawal packages/worker/src/publication.ts:324-328 recomputes the status through packages/worker/src/storage.ts:69-72, which then returns draft even when the imported TOML and MP3 are complete.
+    *   Priority: The administrator can be told that a ready Episode needs repairs after a successful restore.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: An identical schedule request can bypass the server's time and delivery checks, including during dry runs.
+    *   Design: docs/designs/cli-management.md:28,105,113 require future instants and reject scheduling during publication or unresolved failure even with force.
+    *   Code: packages/cli/src/management.ts:210-220,228-243 returns success locally when the serialized TOML is unchanged. For an enabled Episode with an explicit timezone, supplying the identical past publication timestamp can take this branch. packages/worker/src/management.ts:155-159 and packages/worker/src/show.ts:452-464 would check this intent before skipping unchanged content.
+    *   Priority: A human or agent testing a past reservation can receive exit 0 without the server checking the request.
+    *   Proposed action: Code change
+
+*   **[Medium] Unexplained deviation**: Preview can report no feed effect even when acceptance rewrites and purges the feed.
+    *   Design: docs/designs/cli-management.md:97,105,219 require previews to describe feed and audio effects using the same decision as submission.
+    *   Code: packages/worker/src/management.ts:160-166 returns feed none for a valid future reservation with no previous delivery. On an active healthy Show, packages/worker/src/index.ts:393-402 still applies the complete candidate and packages/worker/src/publication.ts:244-251 deletes, writes and purges feed.xml. packages/worker/test/updates.test.ts:60 also expects none for an undelivered Episode without audio.
+    *   Priority: The caller cannot distinguish unchanged membership in RSS from the absence of a public file write.
+    *   Proposed action: Design correction
+
+*   **[Low] Missing implementation**: The preview contract omits the affected feed and audio paths.
+    *   Design: docs/designs/cli-management.md:219 asks for the observed time and affected feed and audio paths.
+    *   Code: packages/domain/src/contracts.ts:160-165 accepts only the target ID, fields, effect enums and consent in each change. packages/worker/src/management.ts:139-142,164-170 supplies no path and packages/cli/src/management.ts:245-248 prints only effects, fields, consent and optional publication time.
+    *   Priority: Clients expecting explicit paths must obtain or derive them separately.
+    *   Proposed action: Design correction
+
+*   **[Low] Unexplained deviation**: Failure events do not consistently include the required diagnostic fields.
+    *   Design: docs/designs/cli-management.md:164,223 require trigger, target, revision, scheduled instant or null, and an error code.
+    *   Code: packages/worker/src/publication.ts:103-104 omits scheduled_at_ms on show_withdrawal_failed. packages/worker/src/index.ts:208,257,347 logs only the event, Show ID and message for restore, acceptance and alarm executor exceptions, unlike the preparation failure at lines 407-419.
+    *   Priority: Operators cannot correlate these exceptional failures with a release using the documented log fields.
+    *   Proposed action: Code change
+
+### Final disposition for v0.2.0
+
+The CLI management review is closed. [Deferred items](../../../backlog.md) cover H1 and M1 (P2) and L2 (P3). M2 is accepted as a local no-op. M3 and L1 are resolved by clarifying the [preview contract](../../cli-management.md#editing-and-acceptance). The effects refer to the target's public content and omit file paths.

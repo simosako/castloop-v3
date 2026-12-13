@@ -2,6 +2,17 @@
 
 castloop hosts podcasts in the administrator's Cloudflare account. Administrators use the standalone CLI to edit and publish shows; listeners retrieve feeds and episodes.
 
+## Development and release decisions
+
+Design for one administrator running a lightweight podcast service on Cloudflare's free tier. Favor practical, maintainable solutions. Allow temporary inconsistencies when retrying from the beginning can restore the intended state. Avoid complex safeguards for unlikely combinations of failures.
+
+- Normally run one design review and one post-implementation EGM drift report per feature. After fixes, test the affected behavior. Repeat a full review only for a material change in scope or risk, or at the user's request.
+- Triage findings by likelihood, user impact, recoverability and cost of repair. EGM severity alone does not set release priority.
+- P0 covers data loss, credential exposure and unintended publication. P1 covers broken core workflows in ordinary use or failures that are difficult to recover from. Resolve both before release.
+- Defer recoverable edge cases (P2) to the [backlog](docs/backlog.md). Accept minor inconveniences or wording differences (P3), or clarify the documentation. Revisit deferred work when usage or evidence changes its priority.
+- Development is complete when automated and live tests pass and no P0 or P1 findings remain. Outstanding P2 and P3 items do not require another review.
+- Handle routine fixes, tests, documentation clarifications and triage independently. Consult the maintainer before changing user-facing behavior, architecture, dependencies, external services, operating costs or security, or adding substantial complexity.
+
 ## CodeGraph in Git worktrees
 - The `.codegraph/` index is local and untracked; only `.codegraph/.gitignore` is tracked. Initialize each newly created worktree with `codegraph init -y` before agent work.
 - Never symlink/copy the database from another checkout or query that checkout's index for code being edited here. Index contents and daemon files belong to their worktree.
