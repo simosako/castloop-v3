@@ -5,6 +5,8 @@
 * **Date:** 2026-11-08
 * **Predecessor:** [Consolidated concepts brief](working-notes/concepts_brief.md)
 
+> The [approved SQLite metadata design](metadata-storage.md) supersedes the storage, discovery, protocol and backup rules below for the next release. This document still describes the deployed baseline.
+
 ## Overview
 
 Castloop lets one administrator publish public podcasts in their own Cloudflare account. The administrator edits show and episode metadata as TOML and uses a standalone CLI to transfer metadata, upload media and inspect publication results. Listeners receive podcast RSS, cover images and MP3 audio through Cloudflare.

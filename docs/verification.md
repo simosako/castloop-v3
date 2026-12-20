@@ -23,6 +23,20 @@ The [scenario](../packages/cli/integration/live.ts) builds the CLI and uses the 
 
 A zero exit requires successful checks and verified cloud cleanup. On failure, read the stage and prefix in the output. After Ctrl-C, allow cleanup to finish. A hard kill, lost connectivity or revoked permission can leave resources behind. Inspect only the printed prefix with `cf workers list`, `cf durable-objects namespaces list` and `cf r2 buckets list --name-contains <prefix>`. Check ownership before removing anything. Inspect the corresponding ignored local run directory for temporary secrets after a hard kill. A new run always uses a fresh prefix.
 
+## Adding one Episode to a published archive
+
+On 2026-12-20, a disposable Free-plan test at `06eb4c5` used real R2 buckets, a SQLite Show Durable Object, the private copier and workers.dev delivery. A temporary authenticated fixture populated existing source and delivery objects, published records, delivery references and a complete baseline RSS. This bypassed bulk publication during setup. Each Episode had its own TOML, GUID and copy of the same 1,167-byte synthetic MP3. Before each measurement the public feed contained the expected distinct GUIDs. A stale baseline during setup prompted a fresh deployment for the 999-Episode case.
+
+The last Episode used the unchanged management operations in order, with the TOML and audio already staged. Times are client-observed wall time for one request each, excluding setup and uploads. Both writes were accepted in each case. The first operation expected a missing-audio validation issue. The second had no validation issues.
+
+| Published → intended | `metadata.batch` | `audio.set` | Observed public RSS | New MP3 |
+| --- | --- | --- | --- | --- |
+| 100 → 101 | 2.650 s, blocked | 2.073 s, applied | 101 unique GUIDs | 200, identical bytes |
+| 499 → 500 | 7.759 s, failed | 3.941 s, failed | 499 original GUIDs | 404 |
+| 999 → 1,000 | 25.861 s, failed | 30.318 s, failed | 999 original GUIDs | 404 |
+
+Both failures recorded `delivery_failed` on the feed during the metadata operation. The audio operation still reported failed delivery. These observations do not establish the exact first failing archive size. A separate diagnostic in the same Show Durable Object issued R2 GET and HEAD calls in groups of eight Episodes. Cloudflare returned “Too many API requests by single Worker invocation” with 993 reads completed when the first error surfaced. Other requests were in flight. The [Free internal service limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests) is 1,000 per invocation. The existing [candidate preparation](../packages/worker/src/candidate.ts#L131-L155) alone needs 1,002 reads for 500 complete Episodes and 2,002 for 1,000, including Show and cover. This establishes a read constraint independent of bulk copying. The normal API exposed only a generic delivery error. XML rendering CPU was not isolated.
+
 ## Installation guide walkthrough
 
 On 2026-11-16, the installation guide was exercised against new R2 buckets and three newly named Workers in the existing Free-plan test account. The repository was cloned from GitHub, dependencies were installed with the lockfile and the CLI was built. Wrangler created both buckets and the seven-day incomplete-multipart lifecycle rule. Configurations were generated using the guide's script, then the two placeholders, private copier, management and delivery Workers were deployed in the documented order. An unauthenticated management request returned 401 and the configured administrator token was accepted.
