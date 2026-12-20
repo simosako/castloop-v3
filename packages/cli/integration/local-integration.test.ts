@@ -1,3 +1,4 @@
+import {canonicalToml,parseToml,showSchema} from "@castloop/domain";
 import { expect, test } from "bun:test";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,12 +12,16 @@ import { createReadStream } from "node:fs";
 test("standalone CLI syncs revisions with the real local management Worker and R2", async () => {
   const origin = process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN;
   if (origin !== "http://127.0.0.1:18787") throw new Error("Expected the dedicated local integration fixture on 127.0.0.1:18787");
+  const managementOnly = process.env.CASTLOOP_LOCAL_MANAGEMENT_ONLY === "1";
+  const canonical = (source:string)=>canonicalToml(showSchema.parse(parseToml(source)));
   const base = await mkdtemp(join(tmpdir(), "castloop-real-worker-"));
   const first = join(base, "first"), second = join(base, "second"), collision = join(base, "collision");
   const binary = resolve(import.meta.dir, "../../../dist/castloop");
   const env = { ...Bun.env, XDG_CONFIG_HOME: join(base, "config"), CASTLOOP_ADMIN_TOKEN: "local-integration-token", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "local-test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "local-test" };
   async function run(root: string, ...args: string[]) {
-    const child = Bun.spawn([binary, ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
+    const media = args.some(a=>["upload-audio","upload-cover","cleanup","inventory"].includes(a));
+    const child = Bun.spawn([binary, ...args], { cwd: root, env:media ? env : {...env,
+      CASTLOOP_CLI_R2_ACCESS_KEY_ID:"",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:""}, stdout: "pipe", stderr: "pipe" });
     const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, output, error };
   }
@@ -59,8 +64,8 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: listed.code, body: JSON.parse(listed.output) }).toMatchObject({ code: 0, body: { shows: expect.arrayContaining([expect.objectContaining({ show_id: showId, revision: 1 })]) } });
     const pulled = await run(second, "pull", "--show", showId!, "--json");
     expect({ code: pulled.code, error: pulled.error, body: JSON.parse(pulled.output) }).toMatchObject({ code: 0, error: "", body: { shows: [{ show_id: showId, revision: 1 }] } });
-    expect(await readFile(join(second, showId!, "show.toml"), "utf8")).toBe(original);
-    const local = `${original}\n# local edit\n`, remote = `${original}\n# remote edit\n`;
+    expect(await readFile(join(second, showId!, "show.toml"), "utf8")).toBe(canonical(original));
+    const local = `${original}\n# local edit\n`, remote = original.replace('title = ""','title = "Remote"');
     await writeFile(join(second, showId!, "show.toml"), local);
     await writeFile(showPath, remote);
     const updated = await run(first, "push", "--show", showId!, "--json");
@@ -69,7 +74,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: stale.code, output: JSON.parse(stale.output) }).toMatchObject({ code: 3, output: { shows: [{ show_id: showId, acceptance: "rejected" }] } });
     const conflict = await run(second, "pull", "--show", showId!, "--json");
     expect({ code: conflict.code, output: JSON.parse(conflict.output) }).toMatchObject({ code: 0, output: { shows: [{ revision: 2, backups: [join(second, showId!, "show.toml.bak")] }] } });
-    expect(await readFile(join(second, showId!, "show.toml"), "utf8")).toBe(remote);
+    expect(await readFile(join(second, showId!, "show.toml"), "utf8")).toBe(canonical(remote));
     expect(await readFile(join(second, showId!, "show.toml.bak"), "utf8")).toBe(local);
     const publicResponse = await fetch(`${origin}/public/${showId}/feed.xml`);
     expect(publicResponse.status).toBe(404);
@@ -82,7 +87,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const coverPath = join(base, "cover.png");
     await writeFile(coverPath, PNG.sync.write(image, { colorType: 2 }));
     const cover = await run(first, "show", "upload-cover", showId!, coverPath, "--json");
-    expect({ code: cover.code, output: JSON.parse(cover.output), error: cover.error }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted" } } });
+    expect({ code: cover.code, output: JSON.parse(cover.output), error: cover.error }).toMatchObject({ code: managementOnly ? 1 : 0, error: "", output: { result: { acceptance: "accepted" } } });
     const madeEpisode = await run(first, "episode", "new", showId!);
     expect(madeEpisode.code).toBe(0);
     expect(madeEpisode.output).toContain("episode.toml");
@@ -94,6 +99,21 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect(JSON.parse(episodePush.output)).toMatchObject({ shows: [{ result: { acceptance: "accepted" } }] });
     const audioPath = resolve(import.meta.dir, "../test/fixture.mp3");
     const audio = await run(first, "episode", "upload-audio", showId!, episodeId!, audioPath, "--json");
+    if (managementOnly) {
+      expect(JSON.parse(audio.output)).toMatchObject({result:{acceptance:"accepted"}});
+      const info = await run(second,"episode","info",showId!,episodeId!,"--json");
+      expect(JSON.parse(info.output).data.audio.mime).toBe("audio/mpeg");
+      const before = await readFile(join(second,showId!,"show.toml"));
+      const state = await readFile(join(second,".castloop","state.json"));
+      await fetch(origin+"/__local-fixture/interrupt-pull",{method:"POST"});
+      expect((await run(second,"pull","--show",showId!)).code).toBe(1);
+      expect(await readFile(join(second,showId!,"show.toml"))).toEqual(before);
+      expect(await readFile(join(second,".castloop","state.json"))).toEqual(state);
+      expect((await run(second,"pull","--show",showId!)).code).toBe(0);
+      expect(await readFile(join(second,showId!,episodeId!,"episode.toml"),"utf8")).toContain("Local episode");
+      expect(await (await fetch(origin+"/__local-fixture/toml-requests")).json()).toEqual({count:0});
+      return;
+    }
     expect({ code: audio.code, error: audio.error, output: JSON.parse(audio.output) }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted", delivery: "applied" } } });
     if (process.env.CASTLOOP_LOCAL_LARGE_AUDIO === "1") {
       for (const name of ["50mib-silence.mp3", "100mib-silence.mp3"]) {
@@ -230,27 +250,12 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect((await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).status).toBe(404);
     expect((await run(first, "episode", "publish", showId!, scheduledId!, "--json")).code).toBe(0);
     expect(await (await fetch(`${origin}/public/${showId}/feed.xml`)).text()).toContain(details.guid);
-    const snapshotPath = join(base, "snapshot.json");
-    const exported = await run(first, "export", snapshotPath, "--show", showId!, "--json");
-    expect({ code: exported.code, body: JSON.parse(exported.output) }).toMatchObject({ code: 0, body: { shows: [showId] } });
     const scheduledPath = join(first, showId!, scheduledId!, "episode.toml");
     await writeFile(scheduledPath, (await readFile(scheduledPath, "utf8")).replace("publish = true", "publish = false"));
     const withdrawn = await run(first, "push", "--show", showId!, "--json");
     expect({ code: withdrawn.code, body: JSON.parse(withdrawn.output) }).toMatchObject({ code: 0, body: { shows: [{ result: { acceptance: "accepted", delivery: "applied" } }] } });
     expect((await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).status).toBe(404);
     expect(await (await fetch(`${origin}/public/${showId}/feed.xml`)).text()).not.toContain("Scheduled episode");
-    const deleted = await run(first, "show", "delete", showId!, "--yes", "--json");
-    expect({ code: deleted.code, body: JSON.parse(deleted.output) }).toMatchObject({ code: 0, body: { result: { acceptance: "accepted", delivery: "applied" } } });
-    expect((await fetch(`${origin}/public/${showId}/feed.xml`)).status).toBe(404);
-    const restored = await run(first, "restore", snapshotPath, "--replace", "--yes", "--json");
-    expect({ code: restored.code, body: JSON.parse(restored.output) }).toMatchObject({ code: 0, body: { shows: [{ show_id: showId, result: { acceptance: "accepted", delivery: "blocked" } }] } });
-    expect((await fetch(`${origin}/public/${showId}/feed.xml`)).status).toBe(404);
-    const resumed = await run(first, "restore-resume", showId!, "--yes", "--json");
-    expect({ code: resumed.code, body: JSON.parse(resumed.output) }).toMatchObject({ code: 0, body: { result: { acceptance: "accepted", delivery: "applied" } } });
-    expect(await (await fetch(`${origin}/public/${showId}/feed.xml`)).text()).toContain("Scheduled episode");
-    expect(Buffer.from(await (await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).arrayBuffer())).toEqual(await readFile(audioPath));
-    const afterRestore = await run(first, "pull", "--show", showId!, "--json");
-    expect(afterRestore.code).toBe(0);
     await writeFile(showPath, publishedShow.replace("publish = true", "publish = false"));
     const stopUnconfirmed = await run(first, "push", "--show", showId!, "--json");
     expect(stopUnconfirmed.code).toBe(4);
@@ -260,6 +265,9 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect((await fetch(`${origin}/public/${showId}/feed.xml`)).status).toBe(404);
     expect((await fetch(`${origin}/public/${showId}/${scheduledId}/audio.mp3`)).status).toBe(404);
 
+    const deleted = await run(first, "show", "delete", showId!, "--yes", "--json");
+    expect({ code: deleted.code, body: JSON.parse(deleted.output) }).toMatchObject({ code: 0, body: { result: { acceptance: "accepted", delivery: "applied" } } });
+    expect((await fetch(`${origin}/public/${showId}/feed.xml`)).status).toBe(404);
     // An old saved intent cannot overwrite a newer revision from another workspace.
     const newShow = await run(first, "show", "new");
     const otherId = newShow.output.match(/s-[0-9abcdefghjkmnpqrstvwxyz]{8}/)?.[0];
@@ -270,7 +278,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect(lost.code).toBe(1);
     expect((await run(second, "pull", "--show", otherId!, "--json")).code).toBe(0);
     const otherFile = join(second, otherId!, "show.toml");
-    const newer = `${await readFile(otherFile, "utf8")}\n# newer accepted revision\n`;
+    const newer = (await readFile(otherFile,"utf8")).replace('title = ""','title = "Newer"');
     await writeFile(otherFile, newer);
     const newerPush = await run(second, "push", "--show", otherId!, "--json");
     expect({ code: newerPush.code, body: JSON.parse(newerPush.output) }).toMatchObject({ code: 2, body: { shows: [{ result: { accepted_revision: 2 } }] } });

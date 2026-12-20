@@ -57,6 +57,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   async publicRoute(showId: string): Promise<{ state: "serve" | "missing" | "redirect"; base: string | null }> {
+    if (!this.supported) return {state:"missing",base:null};
     const state = showState(this.ctx.storage.sql, showId);
     if (!state || state.deleted || state.held || !this.ctx.storage.sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length)
       return {state:"missing",base:null};
@@ -66,7 +67,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   listing(showId: string) {
-    if (!this.compatible()) return { ok:false as const, code:"unsupported_data_version",message:"Unsupported Show data" };
+    if (!this.compatible()) return { ok:false as const, code:"unsupported_data_version",message:"Unsupported Show data. Schema 2 requires a fresh deployment." };
     const control = showState(this.ctx.storage.sql,showId);
     if (!control) return null;
     return {ok:true as const,data:{show_id:showId,revision:control.revision,deleted:!!control.deleted,
@@ -74,7 +75,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   snapshot(showId: string, cursor?: string) {
-    if (!this.compatible()) return { ok: false as const, status: 409, code: "unsupported_data_version", message: "Unsupported Show data" };
+    if (!this.compatible()) return { ok: false as const, status: 409, code: "unsupported_data_version", message: "Unsupported Show data. Schema 2 requires a fresh deployment." };
     try { return { ok: true as const, data: versionSnapshot(this.ctx.storage, showId, cursor) }; }
     catch (error) {
       if (error instanceof SnapshotChanged) return { ok: false as const, status: 409, code: "snapshot_revision_changed", message: error.message };
@@ -99,13 +100,13 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   inventory(showId: string, cursor?: string) {
-    try { return { ok: true as const, data: readInventory(this.ctx.storage, showId, cursor, 2) }; }
+    try { return { ok: true as const, data: readInventory(this.ctx.storage, showId, cursor) }; }
     catch (error) { if (error instanceof IdentityConflict) return { ok: false as const, message: error.message }; throw error; }
   }
 
   async inventoryRegister(showId: string, raw: InventoryRegister) {
     const input = inventoryRegisterSchema.parse(raw);
-    const result = await registerInventory(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, input.objects, 2);
+    const result = await registerInventory(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, input.objects);
     return { protocol_version: 2 as const, show_id: showId, ...result };
   }
 
@@ -146,6 +147,13 @@ async function isAuthorized(request: Request, expected: string | undefined): Pro
   // Bun's DOM globals omit this Workers extension; it is present in generated runtime types.
   const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual(a: ArrayBuffer, b: ArrayBuffer): boolean };
   return subtle.timingSafeEqual(a, b);
+}
+
+function success(data: unknown) {
+  const body = JSON.stringify(data);
+  if (new TextEncoder().encode(body).length > MAX_REQUEST_BYTES)
+    return issue(413,"size_limit","Response exceeds 1 MiB. Reduce the page or batch size.");
+  return new Response(body,{headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
 }
 
 function issue(status: number, code: string, message: string): Response {
@@ -194,7 +202,7 @@ export default {
       const [, showId, resource] = scoped;
       const stub = env.SHOWS.getByName(showId);
       try {
-        if (!await stub.compatible()) return issue(409, "unsupported_data_version", "Unsupported Show data");
+        if (!await stub.compatible()) return issue(409, "unsupported_data_version", "Unsupported Show data. Schema 2 requires a fresh deployment.");
         if ((request.method === "GET" && /^(info|episodes(\/e-[0-9abcdefghjkmnpqrstvwxyz]{8})?)$/.test(resource)) ||
             (request.method === "POST" && resource === "preview")) {
           if (resource !== "episodes" && url.search) return issue(400, "malformed_input", "Unexpected query");
@@ -213,7 +221,7 @@ export default {
             } catch (e) { return e instanceof BodyTooLarge ? issue(413, "preview_too_large", "Preview exceeds 1 MiB") : issue(400, "malformed_input", "Invalid preview"); }
           }
           const result = await stub.management(showId, resource, url.search, body);
-          return result.ok ? Response.json(result.data, { headers: { "Cache-Control": "no-store" } }) : issue(result.status, result.code, result.message);
+          return result.ok ? success(result.data) : issue(result.status, result.code, result.message);
         }
       } catch { return issue(503, "dependency_unavailable", "Show state unavailable"); }
     }
@@ -249,7 +257,7 @@ export default {
         if ([...url.searchParams.keys()].some(key => key !== "cursor") || url.searchParams.getAll("cursor").length > 1) return issue(400, "malformed_input", "Invalid query parameters");
         try {
           const result = await env.SHOWS.getByName(showId).inventory(showId, url.searchParams.get("cursor") ?? undefined);
-          return result.ok ? Response.json(result.data, { headers: { "Cache-Control": "no-store" } }) : issue(400, "malformed_input", result.message);
+          return result.ok ? success(result.data) : issue(400, "malformed_input", result.message);
         } catch { return issue(503, "dependency_unavailable", "Inventory unavailable"); }
       }
       if (url.search) return issue(400, "malformed_input", "Unexpected query parameters");
@@ -258,7 +266,7 @@ export default {
       catch (error) { return issue(error instanceof BodyTooLarge ? 413 : 400, error instanceof BodyTooLarge ? "size_limit" : "malformed_input", "Invalid or oversized request body"); }
       const parsed = inventoryRegisterSchema.safeParse(body);
       if (!parsed.success) return issue(400, "malformed_input", "Invalid inventory request");
-      try { return Response.json(await env.SHOWS.getByName(showId).inventoryRegister(showId, parsed.data), { headers: { "Cache-Control": "no-store" } }); }
+      try { return success(await env.SHOWS.getByName(showId).inventoryRegister(showId, parsed.data)); }
       catch { return issue(503, "dependency_unavailable", "Inventory inspection unavailable"); }
     }
     const cleanup = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/cleanup\/(claim|complete)$/.exec(url.pathname);
@@ -273,12 +281,12 @@ export default {
           const parsed = cleanupClaimSchema.safeParse(body);
           if (!parsed.success) return issue(400, "malformed_input", "Invalid cleanup claim");
           const result = await env.SHOWS.getByName(showId).cleanupClaim(showId, parsed.data);
-          return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+          return success(result);
         }
         const parsed = cleanupCompleteSchema.safeParse(body);
         if (!parsed.success) return issue(400, "malformed_input", "Invalid cleanup completion");
         const result = await env.SHOWS.getByName(showId).cleanupComplete(showId, parsed.data);
-        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+        return success(result);
       } catch (error) {
         console.error(JSON.stringify({ event: "cleanup_request_failed", message: error instanceof Error ? error.message : "unknown" }));
         return issue(503, "dependency_unavailable", "Cleanup outcome is uncertain; inspect claims before retrying");
@@ -290,7 +298,7 @@ export default {
       try {
         const result = await env.SHOWS.getByName(check[1]!).check(check[1]!,url.searchParams.get("cursor") ?? undefined);
         if (!result.ok) return issue(result.status, result.code, result.message);
-        return Response.json(result.data, { headers: { "Cache-Control": "no-store" } });
+        return success(result.data);
       } catch (error) {
         console.error(JSON.stringify({ event: "check_failed", message: error instanceof Error ? error.message : "unknown" }));
         return issue(503, "dependency_unavailable", "Check unavailable");
@@ -308,7 +316,7 @@ export default {
         const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data, url.search === "?retry=1");
         if (!result.ok && result.code === "outcome_uncertain") return Response.json({ protocol_version: 2, operation_id: parsed.data.operation_id, acceptance: "uncertain", issues: [{ code: result.code, message: result.message, path: "", severity: "error" }] }, { status: 409, headers: { "Cache-Control": "no-store" } });
         if (!result.ok) return rejected(result.status, result.code, result.message, parsed.data.operation_id, "path" in result ? result.path : "");
-        return Response.json(result.data, { headers: { "Cache-Control": "no-store" } });
+        return success(result.data);
       } catch (error) {
         console.error(JSON.stringify({ event: "operation_failed", message: error instanceof Error ? error.message : "unknown" }));
         return issue(503, "dependency_unavailable", "Operation outcome is uncertain; retry the saved operation");
@@ -320,7 +328,7 @@ export default {
     try {
       const result = await env.SHOWS.getByName(match[1]!).snapshot(match[1]!, url.searchParams.get("cursor") ?? undefined);
       if (!result.ok) return issue(result.status, result.code, result.message);
-      return Response.json(result.data, { headers: { "Cache-Control": "no-store" } });
+      return success(result.data);
     } catch (error) {
       console.error(JSON.stringify({ event: "snapshot_failed", message: error instanceof Error ? error.message : "unknown" }));
       return issue(503, "dependency_unavailable", "Snapshot unavailable");

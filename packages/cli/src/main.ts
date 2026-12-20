@@ -6,13 +6,10 @@ import { join } from "node:path";
 import { UnsupportedDataVersion, resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
-import { requireGuards, collectSnapshot, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
+import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
 import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
-import { createR2Client, listCandidateShows, putR2Metadata, readR2Metadata } from "./r2";
 import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
-import { exportShows } from "./export";
-import { restoreShows, resumeRestore } from "./restore";
 import { UsageError } from "./errors";
 
 const program = new Command();
@@ -53,7 +50,7 @@ shows.command("list").description("List shows discovered in the management bucke
   } catch (error) {
     if (!options.json) throw error;
     process.exitCode = 1;
-    console.log(JSON.stringify({ version: 1, shows: [], issues: [], incomplete: true, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: 1 }));
+    console.log(JSON.stringify({ version: 1, shows: [], issues: [], incomplete: true, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: 1 }));
   }
 });
 shows.command("new").description("Create a local show draft").option("--json").action(async (options: {json?: boolean}) => {
@@ -97,18 +94,14 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
   const root = process.cwd();
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
-  if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) {
-    throw new Error("Management URL, account ID, management bucket and credentials must be configured before pull");
-  }
-  const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint,
-    accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
-  try {
-    const shows = options.show ? [options.show] : await listCandidateShows(client, config.management_bucket);
+  if (!config.management_url || !secrets.admin_token) throw new Error("Configure the management URL and token");
+  if (options.show) await requireGuards(config.management_url,secrets.admin_token,options.show);
+  {
+    const shows = options.show ? [options.show] : await discoverShows(config.management_url,secrets.admin_token);
     let failures = 0;
     for (const showId of shows) {
       try {
-        const result = await pullShow(root, showId, { getPage: cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor),
-          readObject: ref => readR2Metadata(client, config.management_bucket!, ref) });
+        const result = await pullShow(root, showId, { getPage: cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor) });
         reports.push({ show_id: showId, ...result });
         if (!options.json) {
           console.log(`Pulled ${showId}.`);
@@ -122,14 +115,14 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
         if (!options.json) console.error(`${showId}: ${message}`);
       }
     }
-    if (!shows.length && !options.json) console.log("No show prefixes found.");
+    if (!shows.length && !options.json) console.log("No Shows found.");
     if (failures) { if (!options.json) console.error("Pull was incomplete; review the reported shows and retry."); process.exitCode = 1; }
-  } finally { client.destroy(); }
+  }
   if (options.json) console.log(JSON.stringify({ version: 1, shows: reports, exit_code: process.exitCode ?? 0 }));
   } catch (error) {
     if (!options.json) throw error;
     process.exitCode = error instanceof UsageError ? 2 : 1;
-    console.log(JSON.stringify({ version: 1, shows: reports, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
+    console.log(JSON.stringify({ version: 1, shows: reports, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
   }
 });
 program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; delivery?: boolean; json?: boolean }) => {
@@ -137,29 +130,13 @@ program.command("check").description("Inspect validation and delivery status wit
   catch (error) {
     if (!options.json) throw error;
     const code = error instanceof UsageError ? 2 : 1;
-    console.log(JSON.stringify({ version: 1, checks: [], error: error instanceof Error ? error.message : String(error), exit_code: code }));
+    console.log(JSON.stringify({ version: 1, checks: [], code:error instanceof RejectedOperationError ? error.code : undefined, error: error instanceof Error ? error.message : String(error), exit_code: code }));
     process.exitCode = code;
   }
 });
 program.command("inventory").description("Inspect source objects and register attributable versions").option("--show <show>", "show ID; omit to discover shows").option("--json", "output a machine-readable result").action(async (options: { show?: string; json?: boolean }) => {
   try { await inventoryShows(process.cwd(), options.show, options.json); }
-  catch (error) { if (!options.json) throw error; process.exitCode = error instanceof UsageError ? 2 : 1; console.log(JSON.stringify({ version: 1, shows: [], error: { message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode })); }
-});
-program.command("export <file>").description("Export show metadata and source references without media bodies").option("--show <show>", "show ID; omit to export discovered shows").option("--json", "output a machine-readable result").action(async (file: string, options: { show?: string; json?: boolean }) => {
-  try { await exportShows(process.cwd(), file, options.show, options.json); }
-  catch (error) { if (!options.json) throw error; process.exitCode = error instanceof UsageError ? 2 : 1; console.log(JSON.stringify({ version: 1, path: file, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode })); }
-});
-program.command("restore <file>").description("Restore metadata under a publication hold").option("--replace", "allow replacement of stopped shows").option("--yes", "confirm restore without a prompt").option("--json", "output a machine-readable result").action(async (file: string, options: { replace?: boolean; yes?: boolean; json?: boolean }) => {
-  try { await restoreShows(process.cwd(), file, options.replace, options.yes, options.json); }
-  catch (error) {
-    if (!options.json) throw error;
-    const code = error instanceof UnsupportedDataVersion ? error.code : error instanceof UsageError ? "malformed_input" : undefined;
-    process.exitCode = error instanceof CancelledOperation ? 4 : code ? 2 : 1;
-    console.log(JSON.stringify({ version: 1, shows: [], error: { code, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
-  }
-});
-program.command("restore-resume <show>").description("Preview and resume a restored show").option("--yes", "confirm resume without a prompt").option("--json", "output a machine-readable result").action(async (show: string, options: { yes?: boolean; json?: boolean }) => {
-  await resumeRestore(process.cwd(), show, options.yes, options.json);
+  catch (error) { if (!options.json) throw error; process.exitCode = error instanceof UsageError ? 2 : 1; console.log(JSON.stringify({ version: 1, shows: [], error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode })); }
 });
 program.command("cleanup").description("Preview or remove old unreferenced private versions").requiredOption("--older-than <days>", "minimum age in full days").option("--show <show>", "show ID; omit to discover shows").option("--apply", "apply cleanup after confirmation").option("--yes", "confirm cleanup without a prompt").option("--json", "output a machine-readable result")
   .action(async (options: { olderThan: string; show?: string; apply?: boolean; yes?: boolean; json?: boolean }) => {
@@ -194,23 +171,22 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
   await assertNoPendingOperations(root, plans.filter(plan => plan.show || plan.episodes.length).map(plan => plan.showId));
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
-  if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, management bucket and credentials must be configured before push");
-  const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
+  if (!config.management_url || !secrets.admin_token) throw new Error("Configure the management URL and token");
+  await requireGuards(config.management_url,secrets.admin_token);
   let failures = 0;
-  try {
+  {
     const preparedPlans = [];
     for (const plan of plans) {
       if (!plan.show && !plan.episodes.length) continue;
       const previous = plan.baseline?.files["show.toml"];
       if (plan.baseline && !previous) throw new Error(`${plan.showId}: previous show metadata is unavailable; pull before updating`);
       let showSource = plan.showSource?.bytes;
-      if (!showSource && previous) showSource = (await readR2Metadata(client, config.management_bucket, previous.ref)).bytes;
+      if (!showSource && previous) showSource = Buffer.from((await detail(config.management_url,secrets.admin_token,plan.showId)).toml);
       if (!showSource) throw new Error(`${plan.showId}: show metadata is unavailable`);
       const show = showSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(showSource)));
       let confirmed = false;
       if (plan.show && previous && show.publish !== true) {
-        const prior = await readR2Metadata(client, config.management_bucket, previous.ref);
-        const oldShow = showSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(prior.bytes)));
+        const oldShow = await detail(config.management_url,secrets.admin_token,plan.showId);
         if (oldShow.publish === true) {
           if (options.yes) confirmed = true;
           else {
@@ -228,8 +204,8 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         let priorEpisode: ReturnType<typeof episodeSchema.parse> | undefined;
         let previousTimezone: string | undefined;
         if (baseline) {
-          const old = await readR2Metadata(client, config.management_bucket, baseline.ref);
-          priorEpisode = episodeSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(old.bytes)));
+          const old = await detail(config.management_url,secrets.admin_token,plan.showId,file.episodeId);
+          priorEpisode = episodeSchema.parse(parseToml(old.toml));
           previousTimezone = priorEpisode.timezone;
         }
         const preview = prepareTimezoneNormalization(file.bytes, baseline ? undefined : show.timezone, previousTimezone);
@@ -247,7 +223,6 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
       const prepare = () => prepareMetadataBatch(plan, episodes, confirmed, !!options.force);
       preparedPlans.push({ plan, episodes, prepare, operation: prepare() });
     }
-    if (preparedPlans.length) await requireGuards(config.management_url, secrets.admin_token, preparedPlans[0]!.plan.showId);
     // Normalization can rewrite comments/formatting; preserve every original before upload.
     for (const prepared of preparedPlans) for (const episode of prepared.episodes) {
       if (!episode.preview.insertedTimezone) continue;
@@ -262,15 +237,6 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
       const operationId = operation.operation_id;
       let result: SubmissionResult | undefined, receiptSaved = false;
       try {
-        const upload = async (key: string, bytes: Uint8Array) => {
-          const ref = await putR2Metadata(client, config.management_bucket!, key, bytes);
-          return { ...ref, sha256: ref.sha256! };
-        };
-        const { show, episodes: edits } = operation.payload;
-        if (show && plan.show) show.metadata = await upload(show.metadata.key, plan.show.bytes);
-        for (const [i, edit] of edits.entries()) {
-          edit.metadata = await upload(edit.metadata.key, episodes[i]!.preview.normalized);
-        }
         const receipt = await savePendingOperation(root, plan.showId, operation);
         receiptSaved = true;
         try { result = await submitOperation(config.management_url, secrets.admin_token, plan.showId, operation); }
@@ -297,10 +263,10 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         if (result.validation_issues.some(issue => issue.severity === "error")) { failures++; process.exitCode = Math.max(Number(process.exitCode ?? 0), 2); }
         else if (result.delivery === "blocked" || result.delivery === "failed" || result.delivery === "pending") { failures++; process.exitCode = Math.max(Number(process.exitCode ?? 0), 1); }
       } catch (error) {
-        if (error instanceof RejectedOperationError && error.status === 409 && error.code === "revision_conflict" && error.operationMatched && !receiptSaved && !plan.baseline && plan.show && showIdChanges.length < 10) {
+        if (error instanceof RejectedOperationError && error.status === 409 && (error.code === "revision_conflict" || (error.code==="identity_conflict" && error.path==="show.id")) && error.operationMatched && !receiptSaved && !plan.baseline && plan.show && showIdChanges.length < 10) {
           // A revision conflict alone is not an ID collision. Confirm that the
           // target Show exists before moving any local draft.
-          const snapshot = await collectSnapshot(plan.showId, cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, plan.showId, cursor));
+          const snapshot = await detail(config.management_url,secrets.admin_token,plan.showId);
           if (snapshot.revision > 0) {
             const oldId = plan.showId;
             const changed = await reidentifyShowDraft(root, oldId, plan.show.bytes, episodes.map(episode => ({ episodeId: episode.file.episodeId!, bytes: episode.preview.normalized })));
@@ -344,7 +310,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
     }
     if (!preparedPlans.length) log("No changed metadata.");
     if (failures) report("Push was incomplete; review the reported shows.");
-  } finally { client.destroy(); }
+  }
   if (options.json) console.log(JSON.stringify({ version: 1, shows: reports, normalizations, id_changes: idChanges, show_id_changes: showIdChanges, exit_code: Number(process.exitCode ?? 0) }));
   } catch (error) {
     if (!options.json) throw error;
@@ -363,7 +329,7 @@ operations.command("recover-local").description("Restore a local ID change inter
   } catch (error) {
     if (!options.json) throw error;
     process.exitCode = 1;
-    console.log(JSON.stringify({ version: 1, recovered: null, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: 1 }));
+    console.log(JSON.stringify({ version: 1, recovered: null, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: 1 }));
   }
 });
 operations.command("retry <operation-id>").description("Replay a saved operation exactly").option("--json", "output a machine-readable result").action(async (operationId: string, options: { json?: boolean }) => {
@@ -378,6 +344,7 @@ operations.command("retry <operation-id>").description("Replay a saved operation
     const config = await readConfig(root);
     const secrets = await readSecrets(credentialsDirectory());
     if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
+    await requireGuards(config.management_url,secrets.admin_token,receipt.show_id);
     result = await submitOperation(config.management_url, secrets.admin_token, receipt.show_id, receipt.operation, undefined, true);
     const local = await finishSubmission(root, config.management_url, secrets.admin_token, receipt, result);
     const { local_refresh, baseline_updated, receipt_retained, issue } = local;
@@ -385,7 +352,7 @@ operations.command("retry <operation-id>").description("Replay a saved operation
     if (issue) process.exitCode = 1;
     else if (result.acceptance !== "unchanged") {
       if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
-      else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked" && receipt.operation.action !== "restore")) process.exitCode = 1;
+      else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked")) process.exitCode = 1;
     }
     const next_action = issue ? localRecovery(result) :
       result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(showId) : local_refresh === "skipped" ? `castloop pull --show ${showId}` : null;
@@ -399,7 +366,7 @@ operations.command("retry <operation-id>").description("Replay a saved operation
       }
     }
   } catch (error) {
-    if (error instanceof RejectedOperationError && receiptSaved) {
+    if (error instanceof RejectedOperationError && error.operationMatched && receiptSaved) {
       try { await removeRejectedReceipt(process.cwd(), operationId, error); receiptSaved = false; }
       catch (cleanupError) { error = cleanupError; }
     }
@@ -428,7 +395,7 @@ operations.command("abandon <operation-id>").description("Stop retrying an uncer
     if (!options.json) throw error;
     const code = error instanceof CancelledOperation ? 4 : error instanceof UsageError ? 2 : 1;
     process.exitCode = code;
-    console.log(JSON.stringify({ version: 1, operation_id: operationId, show_id: showId ?? null, abandoned: false, error: { message: error instanceof Error ? error.message : String(error) }, exit_code: code }));
+    console.log(JSON.stringify({ version: 1, operation_id: operationId, show_id: showId ?? null, abandoned: false, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: code }));
   }
 });
 

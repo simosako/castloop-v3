@@ -202,7 +202,8 @@ export const metadataV2Schema = z.strictObject({
 }).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
 export type MetadataV2 = z.infer<typeof metadataV2Schema>;
 
-export const mutationV2Schema = z.union([metadataV2Schema, ...assetAndDeleteOperations(2)]);
+export const mutationV2Schema = z.union([metadataV2Schema, ...assetAndDeleteOperations(2),
+  z.strictObject({...base,...v2,action:z.literal("delivery.set"),payload:z.strictObject({target_base:nonempty,confirmed:z.literal(true)})})]);
 export type MutationV2 = z.infer<typeof mutationV2Schema>;
 
 const targetHash = z.strictObject({ episode_id: id.nullable(), sha256: digest });

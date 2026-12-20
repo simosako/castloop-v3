@@ -1,4 +1,4 @@
-import { checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV2Schema,
+import { MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV2Schema,
   mutationV2Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
   type Episode, type EpisodeStatus, type MutationV2, type ReadinessIssue, type Show } from "@castloop/domain";
 import { inspectUpload, registerUpload, selectedAsset } from "./assets";
@@ -45,6 +45,14 @@ function currentEpisode(sql: SqlStorage, id: string) {
   return previous;
 }
 
+async function prepareInput<T extends Show | Episode>(metadata:T,asset:string|null) {
+  try { return await prepareVersion(metadata,asset); }
+  catch (error) {
+    if (error instanceof Error && error.message==="Canonical TOML exceeds 256 KiB") throw new ValidationFailure(error.message);
+    throw error;
+  }
+}
+
 function parseInput(text:string, target: Parameters<typeof parseMetadata>[1]) {
   try { return parseMetadata(text,target); }
   catch (error) { throw new ValidationFailure(error instanceof Error ? error.message : "Invalid TOML"); }
@@ -67,7 +75,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
   const issues = op.action === "episode.delete" || op.action === "show.delete" ? [] :
     issuesFor("show.", checkShowReadiness(show, artwork));
   const stop = !!before?.metadata.publish && !show.publish;
-  const version = edit || op.action === "cover.set" ? await prepareVersion(show,
+  const version = edit || op.action === "cover.set" ? await prepareInput(show,
     op.action === "cover.set" ? op.payload.cover.key : before?.asset ?? null) : null;
   const episodes: EpisodeChange[] = [];
   const changes = batch?.episodes ?? [];
@@ -86,7 +94,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
       // Invalid local times remain editable drafts. Readiness supplies the diagnostic below.
       if (!(error instanceof Error)) throw error;
     }
-    const prepared = await prepareVersion(data, previous?.asset ?? null);
+    const prepared = await prepareInput(data, previous?.asset ?? null);
     episodes.push({ ...prepared, previous, instantMs, guid: item.mode === "create" ? item.guid : previous!.guid });
   }
   if (op.action === "audio.set") {
@@ -189,6 +197,7 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
   showId: string, input: MutationV2, replay = false): Promise<Result> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
   const op = mutationV2Schema.parse(input);
+  if (op.action==="delivery.set") throw new ValidationFailure("Delivery migration requires the publication executor");
   const fingerprint = await operationFingerprint(showId, op);
   const sql = storage.sql;
   for (let attempt = 0; ; attempt++) {
@@ -213,7 +222,7 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
       if (!Number.isSafeInteger(observed + 1)) throw new RevisionConflict("Show revision limit reached");
       const acceptedAt = Date.now();
       const response = apply(sql, op, plan, initialBase, object, observed + 1, acceptedAt);
-      if (new TextEncoder().encode(JSON.stringify(response)).length > 1024*1024)
+      if (new TextEncoder().encode(JSON.stringify(response)).length > MAX_REQUEST_BYTES)
         throw new ValidationFailure("Operation response exceeds 1 MiB. Reduce the batch.");
       if (response.acceptance === "accepted") sql.exec(
         "UPDATE show_control SET revision=?,accepted_at_ms=?,last_receipt=?",

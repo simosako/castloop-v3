@@ -47,10 +47,10 @@ test("inventory discovers abandoned media, excludes reserved objects and never r
   const operation = await audio(1);
   const ref = operation.payload.audio;
   const refs = [{ key: folder!.key, size: 0, etag: folder!.httpEtag, sha256: null }, marker, old, ref];
-  const scan = await registerInventory(storage, bucket, showId, refs, 2);
+  const scan = await registerInventory(storage, bucket, showId, refs);
   expect(scan.registered).toEqual([ref]);
   expect(scan.skipped.map(s => s.key)).toEqual([old.key]);
-  expect(readInventory(storage, showId, undefined, 2).records).toMatchObject([{ ref, registered_at: null }]);
+  expect(readInventory(storage, showId).records).toMatchObject([{ ref, registered_at: null }]);
   const id = crypto.randomUUID();
   const claim = () => claimMedia(storage, showId, id, refs, 1, later);
   storage.sql.exec("INSERT INTO source_pins VALUES (?, 'active')", ref.key);
@@ -75,7 +75,7 @@ test("registration validates staged ownership and upgrades inventory facts atomi
   const ref = op.payload.audio;
   await expect(inspectUpload(bucket, showId, { ...op, operation_id: crypto.randomUUID() })).rejects.toThrow();
   await expect(inspectUpload(bucket, showId, { ...op, payload: { ...op.payload, audio: { ...ref, sha256: "b".repeat(64) } } })).rejects.toThrow("digest");
-  await registerInventory(storage, bucket, showId, [ref], 2);
+  await registerInventory(storage, bucket, showId, [ref]);
   const object = await inspectUpload(bucket, showId, op);
   storage.transactionSync(() => registerUpload(storage.sql, showId, op, object, Date.now()));
   expect(selectedAsset(storage.sql, showId, ref.key)).toMatchObject({ ref, facts: op.payload.facts });

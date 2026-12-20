@@ -1,4 +1,5 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
+import {managementRead} from "../src/management";
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
@@ -109,4 +110,110 @@ test("preview and acceptance agree on incomplete drafts without staging TOML", a
   expect((await post("operations",await batch("Third",1,accepted.targets[0]!.sha256))).status).toBe(409);
   expect((await post("operations?retry=1",create)).status).toBe(409);
   expect((await env.MANAGEMENT_BUCKET.list({prefix:show+"/"})).objects.map(o=>o.key)).toEqual([show+"/"]);
+});
+
+const put = async (key: string, text: string) => {
+  const bytes = new TextEncoder().encode(text);
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const stored = await env.MANAGEMENT_BUCKET.put(key, bytes, { customMetadata: { sha256 } });
+  return { key, etag: stored!.httpEtag, size: bytes.length, sha256 };
+};
+const showToml = (showId: string) => `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Show"\ndescription = "Description"\nwebsite = "https://example.com"\nlanguage = "en"\ntimezone = "UTC"\nartwork = "cover.png"\ncategories = [{name="Technology"}]\nexplicit = false\n`;
+
+test("serial conversion checks the entire proposed batch before preview or acceptance", async () => {
+  const showId = "s-01234567";
+  const ids = ["e-01234567", "e-12345678", "e-23456789", "e-3456789a"];
+  const episode = (id: string, index: number) => `schema_version = 1
+id = "${id}"
+show_id = "${showId}"
+title = "Part ${index}"
+publish = ${index !== 2}
+published_at = ${index === 1 ? 2099 : 2020}-01-01T00:00:00Z
+timezone = "UTC"
+description = "Details"
+`;
+  await runInDurableObject(env.SHOWS.getByName(showId), async (_instance: ShowDO, { storage }) => {
+    const bucket = env.MANAGEMENT_BUCKET;
+    const accept = (operation_id: string, expected_revision: number, payload: object, action = "metadata.batch") =>
+      acceptMutation(storage, bucket, "https://delivery.example.test", showId,
+        mutationV2Schema.parse({
+          protocol_version: 2, operation_id, expected_revision, action, payload,
+        }));
+    const create = crypto.randomUUID(), artwork = crypto.randomUUID(), add = crypto.randomUUID();
+    const show = showToml(showId);
+    const created = await accept(create, 0, { show: { mode: "create", toml: show }, episodes: [] });
+    const cover = await put(`${showId}/_versions/${artwork}/cover.png`, "cover");
+    await accept(artwork, 1, { logical_name: "cover.png", cover,
+      facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } }, "cover.set");
+    const episodes = await Promise.all(ids.map(async (id, i) => ({
+      mode: "create", episode_id: id, guid: "urn:uuid:" + crypto.randomUUID(),
+      toml:episode(id,i),
+    })));
+    const added = await accept(add, 2, { episodes });
+    storage.sql.exec("UPDATE episodes SET deleted=1 WHERE episode_id=?", ids[3]!);
+    const change = crypto.randomUUID();
+    const serial = showToml(showId) + 'type = "serial"\n';
+    const guard = { mode: "update", original_sha256: created.targets[0]!.sha256 };
+    const preview = (edits: object[]) => managementRead(storage, showId, "preview", "", {
+      protocol_version: 2, payload: { show: { ...guard, toml: serial }, episodes: edits },
+    });
+    const submit = (edits: object[]) => accept(change, 3, { show: { ...guard, toml:serial }, episodes: edits });
+    const snapshot = () => ["show_control", "episodes", "publication_outcomes", "source_assets"].map(table =>
+      storage.sql.exec(`SELECT * FROM ${table}`).toArray());
+    const saved = snapshot();
+    for (const call of [preview, submit]) {
+      await expect(call([])).rejects.toThrow(/episode_number.*e-01234567  Part 0\ne-12345678  Part 1$/s);
+    }
+    const inline = [];
+    for (const [i, id] of ids.slice(0, 2).entries()) {
+      const update = { mode: "update", original_sha256: added.targets[i]!.sha256, episode_id: id,
+        intent: "edit", proposed_at_ms: null };
+      const toml = episode(id, i) + `episode_number = ${i + 1}\n`;
+      inline.push({ ...update, toml });
+    }
+    await expect(preview(inline.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
+    await expect(submit(inline.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
+    await expect(preview(inline)).resolves.toMatchObject({ protocol_version: 2 });
+    expect(snapshot()).toEqual(saved);
+    await expect(submit(inline)).resolves.toMatchObject({ acceptance: "accepted", accepted_revision: 4 });
+  });
+});
+
+test("preview and acceptance enforce the same new Episode identities", async () => {
+  const showId = "s-56789abc";
+  const send = (route: string, body: object) => SELF.fetch(`https://example.test/v1/shows/${showId}/${route}`, {
+    method: "POST", headers: { "Castloop-Protocol":"2", authorization: "Bearer local-test-token", "content-type": "application/json" },
+    body: JSON.stringify({ protocol_version: 2, ...body }),
+  });
+  const create = crypto.randomUUID(), artwork = crypto.randomUUID();
+  const show = showToml(showId);
+  const cover = await put(`${showId}/_versions/${artwork}/cover.png`, "cover");
+  expect((await send("operations", { operation_id: create, expected_revision: 0, action: "metadata.batch",
+    payload: { show: { mode: "create", toml: show }, episodes: [] } })).status).toBe(200);
+  expect((await send("operations", { operation_id: artwork, expected_revision: 1, action: "cover.set",
+    payload: { logical_name: "cover.png", cover, facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false } } })).status).toBe(200);
+
+  const episode = (episode_id: string, guid = "urn:uuid:" + crypto.randomUUID()) => ({ mode: "create", episode_id, guid });
+  const check = async (expected_revision: number, items: ReturnType<typeof episode>[], status: number) => {
+    const operation_id = crypto.randomUUID();
+    const inline = items.map(item => ({ ...item, toml: `schema_version=1\nid="${item.episode_id}"\nshow_id="${showId}"\n` }));
+    const preview = await send("preview", { payload: { episodes: inline } });
+    const commit = await send("operations", { operation_id, expected_revision, action: "metadata.batch", payload: { episodes: inline } });
+    for (const response of [preview, commit]) {
+      expect(response.status).toBe(status);
+      if (status === 409) expect(await response.json()).toMatchObject({ issues: [{ code: "identity_conflict" }] });
+      else await response.text();
+    }
+  };
+  const first = episode("e-01234567"), second = episode("e-12345678");
+  await check(2, [first], 200);
+  await check(3, [episode(first.episode_id)], 409);
+  await check(3, [episode(second.episode_id, first.guid)], 409);
+  await check(3, [episode(second.episode_id, "not-a-guid")], 400);
+  await check(3, [second, episode("e-23456789", second.guid)], 409);
+  expect((await send("operations", { operation_id: crypto.randomUUID(), expected_revision: 3, action: "episode.delete",
+    payload: { episode_id: first.episode_id, confirmed: true } })).status).toBe(200);
+  await check(4, [episode(first.episode_id)], 409);
+  await check(4, [episode(second.episode_id, first.guid)], 409);
+  await check(4, [second, episode("e-23456789")], 200);
 });

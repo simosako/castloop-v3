@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { MAX_TOML_BYTES, guardedOperationSchema, newGuid, hasMetadataGuards, episodeIdPattern, episodeSchema, newId, objectRefSchema, parseToml, showIdPattern, showSchema, stringifyToml, type ObjectRef, type Operation } from "@castloop/domain";
+import { MAX_TOML_BYTES, metadataV2Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV2 as Operation } from "@castloop/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
@@ -24,10 +24,12 @@ export async function preflightMetadata(files: MetadataFile[]): Promise<CheckedM
       const parsed = parseToml(source);
       if (file.kind === "show") {
         const show = showSchema.parse(parsed);
+        canonicalToml(show);
         if (show.id !== file.showId) throw new Error("Show ID does not match its path");
       } else {
         if (!file.episodeId || !episodeIdPattern.test(file.episodeId)) throw new Error("Invalid episode ID");
         const episode = episodeSchema.parse(parsed);
+        canonicalToml(episode);
         if (episode.id !== file.episodeId || episode.show_id !== file.showId) throw new Error("Episode identity does not match its path");
       }
       checked.push({ ...file, bytes });
@@ -201,12 +203,12 @@ export async function reidentifyShowDraft(root: string, showId: string, expected
   throw new Error("Could not allocate an unused show ID");
 }
 
-export interface FileBaseline { sha256: string; local_sha256?: string; ref: ObjectRef; deleted: boolean }
+export interface FileBaseline { sha256: string; local_sha256?: string; deleted: boolean }
 export interface ShowBaseline { revision: number; files: Record<string, FileBaseline> }
 interface WorkspaceState { version: 1; shows: Record<string, ShowBaseline> }
 interface PullDependencies {
   getPage(cursor?: string): Promise<unknown>;
-  readObject(ref: ObjectRef): Promise<{ bytes: Uint8Array; etag: string }>;
+
 }
 function digest(bytes: Uint8Array): string { return createHash("sha256").update(bytes).digest("hex"); }
 async function readOptional(path: string): Promise<Buffer | null> {
@@ -225,7 +227,7 @@ function parseState(value: unknown): WorkspaceState {
       if (!(path === "show.toml" || /^e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/episode\.toml$/.test(path)) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid workspace file state");
       const file = item as Record<string, unknown>;
       if (file.local_sha256 !== undefined && (typeof file.local_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.local_sha256))) throw new Error("Invalid local baseline");
-      if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) || typeof file.deleted !== "boolean" || !objectRefSchema.safeParse(file.ref).success) throw new Error("Invalid workspace file state");
+      if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) || typeof file.deleted !== "boolean" || file.ref !== undefined) throw new Error("Invalid workspace file state");
     }
   }
   return state as unknown as WorkspaceState;
@@ -240,30 +242,30 @@ export interface PreparedEpisode {
   at: number | null;
 }
 
-/** Size the actual batch shape before any local rewrite or R2 PUT. The upload
- * replaces each estimated reference and savePendingOperation checks the final body. */
+/** Preflight the exact encoded request before local rewrites. */
 export function prepareMetadataBatch(plan: ShowPushPlan,
   episodes: PreparedEpisode[],
   confirmed: boolean, force: boolean) {
   const operationId = crypto.randomUUID();
-  // Single-part TOML PUTs normally return a quoted 32-character ETag.
-  const estimate = (key: string, size: number) => ({ key, size, etag: `"${"0".repeat(32)}"`, sha256: "0".repeat(64) });
   const show = plan.show && {
     ...(plan.baseline ? { mode: "update", original_sha256: plan.baseline.files["show.toml"]!.sha256 } : { mode: "create" }),
-    metadata: estimate(`${plan.showId}/_versions/${operationId}/show.toml`, plan.show.bytes.length),
+    toml: new TextDecoder().decode(plan.show.bytes),
   };
   const edits = episodes.map(({ file, baseline, preview, at }) => {
     const episode_id = file.episodeId!;
-    const metadata = estimate(`${plan.showId}/${episode_id}/_versions/${operationId}/episode.toml`, preview.normalized.length);
-    return baseline ? { mode: "update", episode_id, metadata, original_sha256: baseline.sha256,
+    const toml = new TextDecoder().decode(preview.normalized);
+    return baseline ? { mode: "update", episode_id, toml, original_sha256: baseline.sha256,
       intent: at === null ? "edit" : "schedule", proposed_at_ms: at, ...(at !== null && force ? { confirm_withdrawal: true } : {}) }
-      : { mode: "create", episode_id, metadata, guid: newGuid() };
+      : { mode: "create", episode_id, toml, guid: newGuid() };
   });
-  const operation = guardedOperationSchema.parse({ protocol_version: 1, operation_id: operationId,
+  const operation = { protocol_version: 2, operation_id: operationId,
     expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
-    payload: { ...(show ? { show } : {}), episodes: edits, ...(confirmed ? { confirm_show_stop: true } : {}) } });
-  operationBody(operation);
-  return operation;
+    payload: { ...(show ? { show } : {}), episodes: edits, ...(confirmed ? { confirm_show_stop: true } : {}) } } as const;
+  if (Buffer.byteLength(JSON.stringify(operation))>1024*1024) {
+    const paths = [plan.show?.path,...episodes.map(e=>e.file.path)].filter(Boolean);
+    throw new UsageError("Metadata request exceeds 1 MiB. Reduce changed files: "+paths.join(", "));
+  }
+  return metadataV2Schema.parse(operation);
 }
 
 /** Preflight every targeted TOML before returning any upload plan. */
@@ -308,26 +310,19 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
   const state = parseState(JSON.parse(await readFile(statePath, "utf8")));
   const snapshot = await collectSnapshot(showId, deps.getPage);
   const previous = state.shows[showId];
-  const entries = [{ relative: "show.toml", ref: snapshot.show.metadata, deleted: snapshot.show.deleted, episodeId: undefined as string | undefined },
-    ...snapshot.episodes.map(item => ({ relative: `${item.episode_id}/episode.toml`, ref: item.metadata, deleted: snapshot.show.deleted || item.deleted, episodeId: item.episode_id }))];
-  async function download(entry: typeof entries[number]) {
-    if (entry.deleted) return { ...entry, bytes: null, sha256: previous?.files[entry.relative]?.sha256 ?? "0".repeat(64) };
-    if (entry.ref.size > MAX_TOML_BYTES) throw new Error(`${entry.relative}: TOML exceeds 256 KiB`);
-    const object = await deps.readObject(entry.ref);
-    if (object.etag !== entry.ref.etag || object.bytes.length !== entry.ref.size) throw new Error(`${entry.relative}: object identity mismatch`);
-    const sha256 = digest(object.bytes);
-    if (entry.ref.sha256 && sha256 !== entry.ref.sha256) throw new Error(`${entry.relative}: object digest mismatch`);
-    const parsed = parseToml(new TextDecoder("utf-8", { fatal: true }).decode(object.bytes));
-    if (entry.episodeId) {
-      const episode = episodeSchema.parse(parsed);
-      if (episode.id !== entry.episodeId || episode.show_id !== showId) throw new Error(`${entry.relative}: episode identity mismatch`);
-    } else if (showSchema.parse(parsed).id !== showId) throw new Error(`${entry.relative}: show identity mismatch`);
-    return { ...entry, bytes: object.bytes, sha256 };
-  }
-  const downloads: Awaited<ReturnType<typeof download>>[] = [];
-  for (let index = 0; index < entries.length; index += 8) {
-    downloads.push(...await Promise.all(entries.slice(index, index + 8).map(download)));
-  }
+  const downloads = snapshot.entries.map(entry=>{
+    const relative = entry.episode_id ? entry.episode_id+"/episode.toml" : "show.toml";
+    if (entry.deleted || snapshot.entries[0]!.deleted)
+      return {relative,deleted:true,bytes:null,sha256:previous?.files[relative]?.sha256 ?? "0".repeat(64)};
+    const bytes = Buffer.from(entry.toml);
+    if (digest(bytes)!==entry.sha256) throw new Error(relative+": object digest mismatch");
+    const raw = parseToml(entry.toml);
+    if (entry.episode_id) {
+      const episode = episodeSchema.parse(raw);
+      if (episode.id!==entry.episode_id || episode.show_id!==showId) throw new Error(relative+": episode identity mismatch");
+    } else if (showSchema.parse(raw).id!==showId) throw new Error(relative+": show identity mismatch");
+    return {relative,deleted:false,bytes,sha256:entry.sha256};
+  });
 
   const files = await Promise.all(downloads.map(async entry => {
     const path = join(root, showId, entry.relative);
@@ -370,7 +365,7 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
       // Keeping a dirty file must never mark its unsent bytes as synchronized.
       const local_sha256 = file.decision === "keep" && file.local && digest(file.local) !== file.sha256
         ? prior?.local_sha256 ?? prior?.sha256 : file.sha256;
-      nextFiles[file.relative] = { sha256: file.sha256, local_sha256, ref: file.ref, deleted: file.deleted };
+      nextFiles[file.relative] = { sha256: file.sha256, local_sha256, deleted: file.deleted };
     }
     state.shows[showId] = { revision: snapshot.revision, files: nextFiles };
     const stateTemp = `${statePath}.${crypto.randomUUID()}.tmp`;
@@ -384,11 +379,11 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
 }
 
 /** Advance the local baseline only after a structurally valid acceptance response. */
-export async function recordAcceptedOperation(root: string, showId: string, operation: Operation, acceptedRevision: number): Promise<boolean> {
-  const guarded = hasMetadataGuards(operation);
+export async function recordAcceptedOperation(root: string, showId: string, operation: Operation, acceptedRevision: number, targets: {episode_id:string|null;sha256:string}[] = [], refreshed=false): Promise<boolean> {
+  const guarded = operation.action==="metadata.batch";
   if (!showIdPattern.test(showId) || !Number.isSafeInteger(acceptedRevision) ||
-    (guarded ? acceptedRevision <= operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
-  if (operation.action === "restore" || operation.action === "restore-resume") return false;
+    (guarded ? acceptedRevision < operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
+
   const path = join(root, ".castloop", "state.json");
   const state = parseState(JSON.parse(await readFile(path, "utf8")));
   const old = state.shows[showId];
@@ -399,14 +394,15 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
   if (!guarded && (old?.revision ?? 0) !== operation.expected_revision) return false;
   const files = { ...(old?.files ?? {}) };
   if (operation.action === "metadata.batch") {
-    if (operation.payload.show) {
-      const ref = operation.payload.show.metadata;
-      files["show.toml"] = { sha256: ref.sha256, ref, deleted: false };
-    }
-    for (const episode of operation.payload.episodes) {
-      const ref = episode.metadata;
-      files[`${episode.episode_id}/episode.toml`] = { sha256: ref.sha256, ref, deleted: false };
-    }
+    const edits = operation.payload;
+    const record = (id:string|null,toml:string) => {
+      const sha256 = targets.find(item=>item.episode_id===id)?.sha256;
+      if (!sha256) throw new Error("Missing confirmed metadata hash");
+      files[id ? id+"/episode.toml" : "show.toml"] = {sha256,
+        local_sha256:refreshed ? sha256 : digest(Buffer.from(toml)),deleted:false};
+    };
+    if (edits.show) record(null,edits.show.toml);
+    for (const item of edits.episodes) record(item.episode_id,item.toml);
   } else if (operation.action === "episode.delete") {
     const key = `${operation.payload.episode_id}/episode.toml`;
     if (files[key]) files[key] = { ...files[key], deleted: true };

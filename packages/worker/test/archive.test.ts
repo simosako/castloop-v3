@@ -103,7 +103,7 @@ test("builds complete 100-, 1000- and 3000-episode candidates from SQLite and bo
               return result;
             } } } as unknown as DurableObjectStorage;
             const beforePage = performance.now();
-            const page = await managementRead(measured, bucket, showId, "episodes", params.toString());
+            const page = await managementRead(measured, showId, "episodes", params.toString());
             page_ms.push(performance.now() - beforePage);
             sql_rows.push(cursors.reduce((sum, result) => sum + result.rowsRead, 0));
             if (!("episodes" in page)) throw new Error("Expected a page");

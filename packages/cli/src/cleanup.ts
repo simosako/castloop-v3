@@ -1,10 +1,11 @@
+import {requireGuards,discoverShows} from "./api";
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { canonicalJson, cleanupClaimSchema, showIdPattern, type CleanupClaim, type ObjectRef } from "@castloop/domain";
 import { fetchInventory, submitCleanupClaim, submitCleanupComplete, type InventoryRecord } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { CancelledOperation, confirmAction } from "./operations";
-import { createR2Client, deleteClaimedR2Object, listCandidateShows } from "./r2";
+import { createR2Client, deleteClaimedR2Object } from "./r2";
 import { UsageError } from "./errors";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -17,10 +18,11 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
   if (!Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(days * 86400000) || (onlyShow !== undefined && !showIdPattern.test(onlyShow))) throw new UsageError("Cleanup requires a positive integer number of days and a valid show ID");
   const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
+  if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   const dir = join(root, ".castloop", "pending");
   try {
-    const shows = onlyShow ? [onlyShow] : await listCandidateShows(client, config.management_bucket);
+    const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
     const localReceipts: Receipt[] = [];
     let files: string[];
     try { files = await readdir(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; files = []; }
@@ -67,7 +69,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
         try { await deleteClaimedR2Object(client, config.management_bucket!, ref); }
         catch (error) { failures++; const message = error instanceof Error ? error.message : String(error); events.push({ type: "delete_error", show_id: showId, operation_id: operationId, key: ref.key, message }); if (!json) console.error(`${ref.key}: ${message}`); }
       }
-      const result = await submitCleanupComplete(config.management_url!, secrets.admin_token!, showId, { protocol_version: 1, operation_id: operationId, keys: refs.map(ref => ref.key) });
+      const result = await submitCleanupComplete(config.management_url!, secrets.admin_token!, showId, { protocol_version: 2, operation_id: operationId, keys: refs.map(ref => ref.key) });
       for (const key of result.deleted) { events.push({ type: "deleted", show_id: showId, operation_id: operationId, key }); if (!json) console.log(`Deleted ${key}`); }
       for (const item of result.unresolved) { failures++; events.push({ type: "unresolved", show_id: showId, operation_id: operationId, ...item }); if (!json) console.error(`${item.key}: ${item.issues.join("; ")}`); }
       return result.unresolved.length === 0;
@@ -97,7 +99,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
       });
       for (let i = 0; i < candidates.length; i += 100) {
         const operationId = crypto.randomUUID();
-        const request: CleanupClaim = { protocol_version: 1, operation_id: operationId, older_than_days: days, candidates: candidates.slice(i, i + 100).map(item => item.ref) };
+        const request: CleanupClaim = { protocol_version: 2, operation_id: operationId, older_than_days: days, candidates: candidates.slice(i, i + 100).map(item => item.ref) };
         const receipt: Receipt = { version: 1, show_id: show, request };
         await writeFile(join(dir, `cleanup-${operationId}.json`), `${JSON.stringify(receipt)}\n`, { flag: "wx", mode: 0o600 });
         events.push({ type: "claim_prepared", show_id: show, operation_id: operationId, candidates: request.candidates });
