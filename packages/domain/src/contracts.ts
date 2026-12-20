@@ -72,7 +72,7 @@ export function canonicalJson(value: unknown): string {
   throw new Error("Value is not JSON");
 }
 
-export async function operationFingerprint(showId: string, operation: Operation): Promise<string> {
+export async function operationFingerprint(showId: string, operation: Operation | MetadataV2): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson({ ...operation, show_id: showId }));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -180,3 +180,60 @@ export function hasMetadataGuards(operation: Operation): boolean {
     (operation.payload.show?.mode === "update" || operation.payload.episodes.some(item => item.mode === "update")) &&
     guardedOperationSchema.safeParse(operation).success;
 }
+
+// Protocol 2 exchanges inline TOML. Only media operations carry private R2 refs.
+export const MANAGEMENT_PROTOCOL = 2;
+export const MAX_MEDIA_PROBES = 50;
+const v2 = { protocol_version: z.literal(MANAGEMENT_PROTOCOL) };
+export const capabilitiesV2Schema = z.strictObject(v2);
+const inlineToml = nonempty.refine(text => !oversizedToml(text), "TOML exceeds 256 KiB");
+const inlineBatch = guardedBatch({ toml: inlineToml }).refine(validTargets, "Invalid or duplicate targets");
+const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
+export const previewV2Schema = z.strictObject({ ...v2, payload: inlineBatch }).refine(fitsEnvelope, "Preview exceeds 1 MiB");
+export const metadataV2Schema = z.strictObject({
+  ...base, ...v2, action: z.literal("metadata.batch"), payload: inlineBatch,
+}).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
+export type MetadataV2 = z.infer<typeof metadataV2Schema>;
+
+const targetHash = z.strictObject({ episode_id: id.nullable(), sha256: digest });
+export const metadataResultV2Schema = z.strictObject({
+  ...v2, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted", "unchanged"]),
+  accepted_revision: positive, targets: z.array(targetHash), validation_issues: z.array(issue),
+  delivery: z.enum(["applied", "scheduled", "pending", "blocked", "failed"]),
+});
+const pageV2 = { ...v2, show_id: showId, revision: positive, next_cursor: nonempty.nullable() };
+export const snapshotV2Schema = z.strictObject({
+  ...pageV2, entries: z.array(z.discriminatedUnion("deleted", [
+    targetHash.extend({ deleted: z.literal(false), toml: inlineToml }),
+    z.strictObject({ episode_id: id.nullable(), deleted: z.literal(true) }),
+  ])),
+}).refine(fitsEnvelope, "Snapshot exceeds 1 MiB");
+export const checkV2Schema = z.strictObject({
+  ...pageV2, issues: z.array(issue), probes: safeInteger.max(MAX_MEDIA_PROBES), incomplete: z.boolean(),
+}).refine(fitsEnvelope, "Diagnostics exceed 1 MiB");
+
+const hold = { ...v2, hold_id: uuid };
+const start = { ...v2, action: z.literal("start"), confirmed: z.literal(true) };
+export const restoreV2Schema = z.union([
+  z.strictObject({ ...start, bookmark: nonempty }),
+  z.strictObject({ ...start, time: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ ...v2, action: z.literal("status") }),
+  z.strictObject({ ...hold, action: z.enum(["undo", "cancel"]), confirmed: z.literal(true) }),
+]);
+const attempt = { ...hold, attempt_id: uuid, revision: positive, evaluation_time_ms: safeInteger };
+export const rebuildV2Schema = z.discriminatedUnion("action", [
+  z.strictObject({ ...hold, action: z.literal("preview") }),
+  z.strictObject({ ...attempt, action: z.enum(["verify", "copy"]), offset: safeInteger }),
+  z.strictObject({ ...attempt, action: z.literal("reset"), confirm_publication: z.literal(true), confirm_downtime: z.literal(true) }),
+  z.strictObject({ ...attempt, action: z.literal("finalize") }),
+]);
+const recoveryAction = z.enum(["start", "status", "undo", "cancel", "preview", "verify", "reset", "copy", "finalize"]);
+export const holdV2Schema = z.strictObject({
+  ...hold, mode: z.enum(["pitr", "current"]), undo_available: z.boolean(),
+  outcome: z.enum(["restart_pending", "unapplied", "applied", "unknown", "current"]),
+  allowed_actions: z.array(recoveryAction),
+});
+export const recoveryErrorV2Schema = z.strictObject({
+  ...v2, code: z.enum(["restart_pending", "unknown_outcome", "undo_unavailable", "stale_attempt", "verification_incomplete", "consent_required"]),
+  message: nonempty, next_action: recoveryAction,
+});
