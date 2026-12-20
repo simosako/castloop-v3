@@ -393,3 +393,25 @@ test("a failed direct rename preserves the original TOML and removes the tempora
   expect(await readFile(path, "utf8")).toBe("original");
   expect(await readdir(root)).toEqual(["episode.toml"]);
 });
+
+test("pull compares local formatting and remote canonical values independently", () => {
+  expect(decidePull("canonical", "formatted", "new", "formatted")).toBe("install");
+  expect(decidePull("canonical", "edited", "canonical", "formatted")).toBe("keep");
+  expect(decidePull("canonical", "edited", "new", "formatted")).toBe("backup-and-install");
+});
+
+test("inline receipts retain exact TOML and refuse incompatible replay without deleting files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-inline-")); dirs.push(root);
+  await initWorkspace(root);
+  const show = await newShow(root);
+  const path = join(root, show, "show.toml");
+  const toml = await readFile(path, "utf8");
+  const id = crypto.randomUUID();
+  const saved = await savePendingOperation(root, show, { protocol_version: 2, operation_id: id, expected_revision: 0,
+    action: "metadata.batch", payload: { show: { mode: "create", toml }, episodes: [] } });
+  expect(saved.version).toBe(2);
+  await expect(readPendingOperation(root, id, 1)).rejects.toThrow("Incompatible");
+  expect(await readPendingOperation(root, id, 2)).toEqual(saved);
+  expect(await readFile(path, "utf8")).toBe(toml);
+  await removePendingOperation(root, id);
+});

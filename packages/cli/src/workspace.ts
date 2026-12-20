@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { episodeIdPattern, newId, operationFingerprint, compatibleOperationSchema, showIdPattern, showSchema, parseToml, type Operation } from "@castloop/domain";
+import { metadataV2Schema, type MetadataV2, episodeIdPattern, newId, operationFingerprint, compatibleOperationSchema, showIdPattern, showSchema, parseToml, type Operation } from "@castloop/domain";
 import { episodeTemplate, showTemplate } from "./templates";
 import { MAX_OPERATION_BYTES, operationBody, type RejectedOperationError } from "./api";
 import { UsageError } from "./errors";
@@ -41,7 +41,7 @@ export async function reservedDraftIds(root: string, showId?: string): Promise<S
   for (const filename of files) {
     const id = filename.endsWith(".json") ? filename.slice(0, -5) : "";
     if (!uuidPattern.test(id)) continue;
-    const receipt = await readPendingOperation(root, id);
+    const receipt = await readReceipt(root, id);
     if (!showId) ids.add(receipt.show_id);
     else if (receipt.show_id === showId && receipt.operation.action === "metadata.batch") {
       for (const episode of receipt.operation.payload.episodes) if (episode.mode === "create") ids.add(episode.episode_id);
@@ -88,11 +88,11 @@ export async function newEpisode(root: string, showId: string, generate: () => s
 export type PullDecision = "keep" | "install" | "backup-and-install" | "tombstone";
 
 /** Compare a previously fetched baseline, local bytes and the new remote bytes. */
-export function decidePull(baseline: string | null, local: string | null, remote: string | null): PullDecision {
+export function decidePull(baseline: string | null, local: string | null, remote: string | null, localBaseline = baseline): PullDecision {
   if (remote === null) return "tombstone";
   if (local === null) return "install";
   if (local === remote || remote === baseline) return "keep";
-  if (baseline !== null && local === baseline) return "install";
+  if (localBaseline !== null && local === localBaseline) return "install";
   return "backup-and-install";
 }
 
@@ -118,18 +118,23 @@ export async function installPulledFile(path: string, contents: Uint8Array, back
 }
 
 export interface PendingOperation { version: 1; show_id: string; operation: Operation; fingerprint: string; local_hash?: string | null }
+export interface PendingMetadataV2 { version: 2; show_id: string; operation: MetadataV2; fingerprint: string; local_hash?: string | null }
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 // Allow space for the receipt version, Show ID, fingerprint and optional local hash.
 const MAX_RECEIPT_BYTES = MAX_OPERATION_BYTES + 1024;
 
 /** Persist the exact finalized operation before sending it to the management API. */
-export async function savePendingOperation(root: string, showId: string, raw: Operation, local_hash?: string | null): Promise<PendingOperation> {
+export function savePendingOperation(root: string, showId: string, raw: Operation, local_hash?: string | null): Promise<PendingOperation>;
+export function savePendingOperation(root: string, showId: string, raw: MetadataV2, local_hash?: string | null): Promise<PendingMetadataV2>;
+export async function savePendingOperation(root: string, showId: string, raw: Operation | MetadataV2, local_hash?: string | null) {
   if (!showIdPattern.test(showId)) throw new Error("Invalid show ID");
   await assertWorkspace(root);
-  const operation = compatibleOperationSchema.parse(raw);
-  operationBody(operation);
-  const receipt: PendingOperation = { ...(local_hash !== undefined ? { local_hash } : {}), version: 1, show_id: showId, operation, fingerprint: await operationFingerprint(showId, operation) };
+  const operation = raw.protocol_version === 2 ? metadataV2Schema.parse(raw) : compatibleOperationSchema.parse(raw);
+  if (operation.protocol_version === 1) operationBody(operation);
+  const common = { ...(local_hash !== undefined ? { local_hash } : {}), show_id: showId, fingerprint: await operationFingerprint(showId, operation) };
+  const receipt: PendingOperation | PendingMetadataV2 = operation.protocol_version === 2
+    ? { ...common, version: 2, operation } : { ...common, version: 1, operation };
   const serialized = `${JSON.stringify(receipt)}\n`;
   if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new UsageError("Pending operation is too large");
   const directory = join(root, ".castloop", "pending");
@@ -141,26 +146,35 @@ export async function savePendingOperation(root: string, showId: string, raw: Op
     try { await link(temp, path); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const old = await readPendingOperation(root, operation.operation_id);
+      const old = await readReceipt(root, operation.operation_id);
       if (old.show_id !== showId || old.fingerprint !== receipt.fingerprint) throw new Error("Pending operation ID already exists with different intent");
     }
   } finally { await unlink(temp).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
   return receipt;
 }
 
-export async function readPendingOperation(root: string, operationId: string): Promise<PendingOperation> {
+export async function readPendingOperation(root: string, operationId: string, version?: 1): Promise<PendingOperation>;
+export async function readPendingOperation(root: string, operationId: string, version: 2): Promise<PendingMetadataV2>;
+export async function readPendingOperation(root: string, operationId: string, version = 1) {
+  const receipt = await readReceipt(root, operationId);
+  if (receipt.version !== version) throw new Error("Incompatible pending operation. Local files retained. Use the matching CLI before retrying.");
+  return receipt;
+}
+
+async function readReceipt(root: string, operationId: string): Promise<PendingOperation | PendingMetadataV2> {
   if (!uuidPattern.test(operationId)) throw new UsageError("Invalid operation ID");
   const bytes = await readFile(join(root, ".castloop", "pending", `${operationId}.json`));
   if (bytes.length > MAX_RECEIPT_BYTES) throw new Error("Pending operation is too large");
   const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pending operation");
   const record = value as Record<string, unknown>;
-  if (record.version !== 1 || typeof record.show_id !== "string" || !showIdPattern.test(record.show_id) || typeof record.fingerprint !== "string") throw new Error("Invalid pending operation");
-  const operation = compatibleOperationSchema.parse(record.operation);
+  if ((record.version !== 1 && record.version !== 2) || typeof record.show_id !== "string" || !showIdPattern.test(record.show_id) || typeof record.fingerprint !== "string") throw new Error("Invalid pending operation");
+  const operation = record.version === 2 ? metadataV2Schema.parse(record.operation) : compatibleOperationSchema.parse(record.operation);
   if (operation.operation_id !== operationId || await operationFingerprint(record.show_id, operation) !== record.fingerprint) throw new Error("Pending operation identity or fingerprint mismatch");
   const local = record.local_hash;
   if (local !== undefined && local !== null && (typeof local !== "string" || !/^[0-9a-f]{64}$/.test(local))) throw new Error("Invalid local observation");
-  return { version: 1, show_id: record.show_id, operation, fingerprint: record.fingerprint, ...(local !== undefined ? { local_hash: local } : {}) };
+  const common = { show_id: record.show_id, fingerprint: record.fingerprint, ...(local !== undefined ? { local_hash: local } : {}) };
+  return operation.protocol_version === 2 ? { ...common, version: 2, operation } : { ...common, version: 1, operation };
 }
 
 /** A new push must not disguise an earlier, possibly accepted, uncertain request. */
@@ -173,13 +187,13 @@ export async function assertNoPendingOperations(root: string, showIds: readonly 
     if (!name.endsWith(".json")) continue;
     const id = name.slice(0, -5);
     if (!uuidPattern.test(id)) continue; // Other receipt types have their own prefix.
-    const receipt = await readPendingOperation(root, id);
+    const receipt = await readReceipt(root, id);
     if (showIds.includes(receipt.show_id)) throw new Error(`Show ${receipt.show_id} has an unresolved operation; run castloop operation retry ${id} before pushing`);
   }
 }
 
 export async function removePendingOperation(root: string, operationId: string): Promise<void> {
-  await readPendingOperation(root, operationId);
+  await readReceipt(root, operationId);
   await unlink(join(root, ".castloop", "pending", `${operationId}.json`));
 }
 

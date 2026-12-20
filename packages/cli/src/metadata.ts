@@ -201,7 +201,7 @@ export async function reidentifyShowDraft(root: string, showId: string, expected
   throw new Error("Could not allocate an unused show ID");
 }
 
-export interface FileBaseline { sha256: string; ref: ObjectRef; deleted: boolean }
+export interface FileBaseline { sha256: string; local_sha256?: string; ref: ObjectRef; deleted: boolean }
 export interface ShowBaseline { revision: number; files: Record<string, FileBaseline> }
 interface WorkspaceState { version: 1; shows: Record<string, ShowBaseline> }
 interface PullDependencies {
@@ -224,6 +224,7 @@ function parseState(value: unknown): WorkspaceState {
     for (const [path, item] of Object.entries(show.files)) {
       if (!(path === "show.toml" || /^e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/episode\.toml$/.test(path)) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid workspace file state");
       const file = item as Record<string, unknown>;
+      if (file.local_sha256 !== undefined && (typeof file.local_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.local_sha256))) throw new Error("Invalid local baseline");
       if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) || typeof file.deleted !== "boolean" || !objectRefSchema.safeParse(file.ref).success) throw new Error("Invalid workspace file state");
     }
   }
@@ -287,7 +288,10 @@ export async function planMetadataPush(root: string, onlyShow?: string): Promise
   const plans: ShowPushPlan[] = [];
   for (const showId of ids) {
     const baseline = state.shows[showId];
-    const changed = checked.filter(file => file.showId === showId && digest(file.bytes) !== baseline?.files[file.kind === "show" ? "show.toml" : `${file.episodeId}/episode.toml`]?.sha256);
+    const changed = checked.filter(file => {
+      const prior = baseline?.files[file.kind === "show" ? "show.toml" : `${file.episodeId}/episode.toml`];
+      return file.showId === showId && digest(file.bytes) !== (prior?.local_sha256 ?? prior?.sha256);
+    });
     const show = changed.find(file => file.kind === "show") ?? null;
     if (show && baseline?.files["show.toml"]?.deleted) throw new Error(`${showId}: a deleted show cannot be recreated with push`);
     const episodes = changed.filter(file => file.kind === "episode");
@@ -328,7 +332,8 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
   const files = await Promise.all(downloads.map(async entry => {
     const path = join(root, showId, entry.relative);
     const local = await readOptional(path);
-    const decision = decidePull(previous?.files[entry.relative]?.sha256 ?? null, local ? digest(local) : null, entry.bytes ? entry.sha256 : null);
+    const prior = previous?.files[entry.relative];
+    const decision = decidePull(prior?.sha256 ?? null, local ? digest(local) : null, entry.bytes ? entry.sha256 : null, prior?.local_sha256);
     return { ...entry, path, local, decision, temporary: `${path}.${crypto.randomUUID()}.tmp` };
   }));
   const backups: string[] = [];
@@ -360,7 +365,13 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
       if (file.decision === "install" || file.decision === "backup-and-install") await rename(file.temporary, file.path);
     }
     const nextFiles = { ...(previous?.files ?? {}) };
-    for (const file of files) nextFiles[file.relative] = { sha256: file.sha256, ref: file.ref, deleted: file.deleted };
+    for (const file of files) {
+      const prior = previous?.files[file.relative];
+      // Keeping a dirty file must never mark its unsent bytes as synchronized.
+      const local_sha256 = file.decision === "keep" && file.local && digest(file.local) !== file.sha256
+        ? prior?.local_sha256 ?? prior?.sha256 : file.sha256;
+      nextFiles[file.relative] = { sha256: file.sha256, local_sha256, ref: file.ref, deleted: file.deleted };
+    }
     state.shows[showId] = { revision: snapshot.revision, files: nextFiles };
     const stateTemp = `${statePath}.${crypto.randomUUID()}.tmp`;
     staged.push(stateTemp);
@@ -415,7 +426,8 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
 export async function localObservation(root: string, showId: string, relative: string) {
   const bytes = await readOptional(join(root, showId, relative));
   const state = parseState(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")));
-  return { local: bytes ? digest(bytes) : null, baseline: state.shows[showId]?.files[relative]?.sha256 };
+  const prior = state.shows[showId]?.files[relative];
+  return { local: bytes ? digest(bytes) : null, baseline: prior?.local_sha256 ?? prior?.sha256 };
 }
 
 /** Write the temporary file before the last local check. Keep the final check and rename adjacent. */
