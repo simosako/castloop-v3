@@ -39,3 +39,26 @@ export function resolveListBound(value: string, timezone: string, side: "before"
   return side === "after" ? instant.epochMilliseconds + 1 :
     instant.round({ smallestUnit: "millisecond", roundingMode: "ceil" }).epochMilliseconds;
 }
+
+type ReleaseInput = Pick<import("./validation").Episode, "published_at" | "timezone">;
+
+/** Persist the TOML datetime without a bracketed zone. An offset distinguishes repeated hours. */
+export function publicationText(value: ReleaseInput["published_at"]): string | null {
+  if (!value) return null;
+  return value instanceof Temporal.ZonedDateTime ? value.toPlainDateTime().toString() + value.offset : value.toString();
+}
+
+export function publicationValue(text: string): NonNullable<ReleaseInput["published_at"]> {
+  const offset = /([+-]\d\d:\d\d)$/.exec(text);
+  return offset ? Temporal.ZonedDateTime.from(text + "[" + offset[1] + "]") : Temporal.PlainDateTime.from(text);
+}
+
+/** An existing Episode owns its zone even when a subsequent edit omits it. */
+export function resolveRelease(input: ReleaseInput, showZone?: string,
+  previous?: ReleaseInput & { instant_ms: number | null }) {
+  const timezone = input.timezone ?? previous?.timezone ?? showZone;
+  if (!input.published_at || !timezone) return { timezone, instant_ms: null };
+  if (previous && previous.timezone === timezone && publicationText(input.published_at) === publicationText(previous.published_at))
+    return { timezone, instant_ms: previous.instant_ms };
+  return { timezone, instant_ms: resolvePublicationTime(input.published_at, timezone) };
+}
