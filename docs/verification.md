@@ -2,7 +2,11 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
-## SQLite metadata transition, Phase C
+## SQLite metadata transition, Phase D
+
+The full local integration run passed 126 assertions, including automatic scheduled publication. The six publication-related suites passed 27 tests including the 999 to 1,000 archive, migration and failure recovery. Phase E still needs to retire the old file restore module (including its obsolete withdrawal import) and five tests.
+
+### Phase C history
 
 The [metadata storage plan](designs/metadata-storage.md#implementation-phases-and-exit-criteria) requires a fresh database. Keep this intermediate branch local. Use a separate persistence directory for schema 2. The older deployment observations below describe the previous implementation.
 
@@ -11,7 +15,7 @@ On 2026-12-20 the domain suite passed 31 tests, the CLI passed 80, and the deliv
 Build with `bun run build:cli`. Start the [local fixture](../packages/worker/test/local-integration/management.jsonc) using the Wrangler command below with `--persist-to .local-test/phase-c-state`. In another terminal run
 
 ```sh
-CASTLOOP_LOCAL_MANAGEMENT_ONLY=1 CASTLOOP_LOCAL_INTEGRATION_ORIGIN=http://127.0.0.1:18787 bun test scripts/local-integration.test.ts
+CASTLOOP_LOCAL_INTEGRATION_ORIGIN=http://127.0.0.1:18787 bun test scripts/local-integration.test.ts
 ```
 
 The management Worker suite passed 38 tests and failed 50. Phase D covers 45 failures in archive, updates, episode, publication, migration and notification tests. These depend on schema 1 fixtures, staged TOML or the publication executor and alarm. Phase E replaces the five file export and restore tests with PITR coverage. Package source type checks passed. The repository-wide TypeScript check still reports three alarm calls in publication tests and one legacy restore call in the migration test. Keep these failures visible until those paths are implemented. Do not deploy this checkpoint.

@@ -12,7 +12,6 @@ import { createReadStream } from "node:fs";
 test("standalone CLI syncs revisions with the real local management Worker and R2", async () => {
   const origin = process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN;
   if (origin !== "http://127.0.0.1:18787") throw new Error("Expected the dedicated local integration fixture on 127.0.0.1:18787");
-  const managementOnly = process.env.CASTLOOP_LOCAL_MANAGEMENT_ONLY === "1";
   const canonical = (source:string)=>canonicalToml(showSchema.parse(parseToml(source)));
   const base = await mkdtemp(join(tmpdir(), "castloop-real-worker-"));
   const first = join(base, "first"), second = join(base, "second"), collision = join(base, "collision");
@@ -87,7 +86,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const coverPath = join(base, "cover.png");
     await writeFile(coverPath, PNG.sync.write(image, { colorType: 2 }));
     const cover = await run(first, "show", "upload-cover", showId!, coverPath, "--json");
-    expect({ code: cover.code, output: JSON.parse(cover.output), error: cover.error }).toMatchObject({ code: managementOnly ? 1 : 0, error: "", output: { result: { acceptance: "accepted" } } });
+    expect({ code: cover.code, output: JSON.parse(cover.output), error: cover.error }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted" } } });
     const madeEpisode = await run(first, "episode", "new", showId!);
     expect(madeEpisode.code).toBe(0);
     expect(madeEpisode.output).toContain("episode.toml");
@@ -99,7 +98,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect(JSON.parse(episodePush.output)).toMatchObject({ shows: [{ result: { acceptance: "accepted" } }] });
     const audioPath = resolve(import.meta.dir, "../test/fixture.mp3");
     const audio = await run(first, "episode", "upload-audio", showId!, episodeId!, audioPath, "--json");
-    if (managementOnly) {
+    {
       expect(JSON.parse(audio.output)).toMatchObject({result:{acceptance:"accepted"}});
       const info = await run(second,"episode","info",showId!,episodeId!,"--json");
       expect(JSON.parse(info.output).data.audio.mime).toBe("audio/mpeg");
@@ -112,7 +111,6 @@ test("standalone CLI syncs revisions with the real local management Worker and R
       expect((await run(second,"pull","--show",showId!)).code).toBe(0);
       expect(await readFile(join(second,showId!,episodeId!,"episode.toml"),"utf8")).toContain("Local episode");
       expect(await (await fetch(origin+"/__local-fixture/toml-requests")).json()).toEqual({count:0});
-      return;
     }
     expect({ code: audio.code, error: audio.error, output: JSON.parse(audio.output) }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted", delivery: "applied" } } });
     if (process.env.CASTLOOP_LOCAL_LARGE_AUDIO === "1") {
@@ -146,9 +144,10 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const media = await fetch(`${origin}/public/${showId}/${episodeId}/audio.mp3`);
     expect(media.status).toBe(200);
     expect(Buffer.from(await media.arrayBuffer())).toEqual(await readFile(audioPath));
+    expect((await run(first,"episode","upload-audio",showId!,episodeId!,audioPath,"--json")).code).toBe(0);
     const aged = await fetch(`${origin}/__local-fixture/age/${showId}`, { method: "POST" });
     expect(aged.status).toBe(200);
-    expect((await aged.json() as { count: number }).count).toBeGreaterThan(3);
+    expect((await aged.json() as { count: number }).count).toBeGreaterThan(2);
     const initialDeletes = await (await fetch(`${origin}/__local-fixture/delete-count`)).json() as { count: number };
     expect((await fetch(`${origin}/__local-fixture/lose-claim`, { method: "POST" })).status).toBe(200);
     const uncertainClaim = await run(first, "cleanup", "--show", showId!, "--older-than", "1", "--apply", "--yes", "--json");

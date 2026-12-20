@@ -1,3 +1,4 @@
+import { checkBudget, RenderLimit } from "./candidate";
 import { canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
   previewV2Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
   type EpisodeQuery, type EpisodeSummary } from "@castloop/domain";
@@ -123,6 +124,11 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
         JSON.stringify(Reflect.get(a,key)) !== JSON.stringify(Reflect.get(b,key)));
     };
     const active = !!plan.show.publish && !plan.issues.some(i => i.path.startsWith("show."));
+    if(active) try {checkBudget(sql,plan.show,plan.items.map(i=>i.metadata));}
+    catch(error) {
+      if(!(error instanceof RenderLimit)) throw error;
+      plan.issues.push({path:"feed",code:"size_limit",message:error.message,severity:"error"});
+    }
     if (plan.version && plan.version.sha256 !== ref.sha256) changes.push({
       episode_id:null, fields:fields(show,plan.show), consent:plan.stop ? "yes" : "none",
       feed:plan.stop ? "remove" : active ? "write" : "none",

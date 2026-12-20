@@ -1,3 +1,6 @@
+import { publish,preflightMigration,type Delivery } from "./publication";
+import { notifyFailures } from "./notification";
+import { recoverRequestSchema,type RecoverRequest } from "@castloop/domain";
 import { managementRead, showState } from "./management";
 import { diagnostics } from "./diagnostics";
 import { acceptMutation } from "./acceptance";
@@ -110,10 +113,60 @@ export class ShowDO extends DurableObject<Env> {
     return { protocol_version: 2 as const, show_id: showId, ...result };
   }
 
+  private busy=false;
+  private async publishOnce(id:string,trigger:"acceptance"|"alarm"|"recover",episode?:string,targets?:Set<string>) {
+    return publish(this.ctx.storage,this.env,id,trigger,episode,targets);
+  }
+  private async runPublication(id:string,trigger:"acceptance"|"alarm"|"recover",episode?:string,targets?:Set<string>):Promise<Delivery>{
+    const result=await this.publishOnce(id,trigger,episode,targets);
+    if(result==="failed" && this.env.EMAIL_FROM && this.env.EMAIL_TO) {
+      try { await notifyFailures(this.ctx.storage,id,undefined,notice=>this.env.NOTIFIER.send(notice)); }
+      catch {console.error("notification_dispatch_failed");}
+    }
+    return result;
+  }
+  async alarm(){
+    if(!this.supported) return;
+    const storage=this.ctx.storage;
+    const id=storage.sql.exec<{show_id:string}>("SELECT show_id FROM show_control WHERE deleted=0 AND NOT EXISTS(SELECT 1 FROM rebuild)").toArray()[0]?.show_id;
+    if(!id) return;
+    if(!storage.sql.exec("SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision WHERE e.deleted=0 AND e.status='scheduled' AND v.instant_ms<=?",Date.now()).toArray().length) return;
+    if(this.busy){await storage.setAlarm(Date.now()+2000);return;}
+    this.busy=true;
+    try {await this.runPublication(id,"alarm");}
+    catch {console.error("publication_alarm_failed");}
+    finally {this.busy=false;}
+  }
+  async recover(id:string,request:RecoverRequest){
+    const storage=this.ctx.storage;
+    const state=showState(storage.sql,id);
+    if(!state || request.episode_id && !storage.sql.exec("SELECT 1 FROM episodes WHERE episode_id=?",request.episode_id).toArray().length)
+      return {ok:false as const,status:404,code:"not_found",message:"Show or Episode not found"};
+    if(this.busy || state.held || state.revision!==request.expected_revision || state.pending_base && request.episode_id)
+      return {ok:false as const,status:409,code:"revision_conflict",message:"Check Show revision, restore hold and pending migration before retrying"};
+    this.busy=true;
+    try {
+      const delivery=await this.runPublication(id,"recover",request.episode_id);
+      return {ok:true as const,data:{protocol_version:2,observed_revision:state.revision,operation_id:request.operation_id,delivery,issues:[]}};
+    } finally { this.busy=false; }
+  }
+
   async operation(showId: string, raw: unknown, replay = false) {
+    if(this.busy) return {ok:false as const,status:409,code:"revision_conflict",message:"Show busy. Refresh and retry."};
+    this.busy=true;
     try {
       const request = mutationV2Schema.parse(raw);
-      const data = await acceptMutation(this.ctx.storage,this.env.MANAGEMENT_BUCKET,this.env.DELIVERY_BASE,showId,request,replay);
+      const data = await acceptMutation(this.ctx.storage,this.env.MANAGEMENT_BUCKET,this.env.DELIVERY_BASE,showId,request,replay,
+        base=>preflightMigration(this.ctx.storage.sql,this.env,showId,base));
+      if(data.acceptance==="accepted"){
+        const targets=request.action==="metadata.batch" && !request.payload.show ? new Set(request.payload.episodes.map(e=>e.episode_id)):
+          request.action==="audio.set" || request.action==="episode.delete"?new Set([request.payload.episode_id]):undefined;
+        try {
+          const delivery=await this.runPublication(showId,"acceptance",undefined,targets);
+          if(delivery!=="applied" || data.delivery!=="blocked") data.delivery=delivery;
+          this.ctx.storage.sql.exec("UPDATE show_control SET last_receipt=json_set(last_receipt,'$.response.delivery',?) WHERE revision=?",data.delivery,data.accepted_revision);
+        } catch { data.delivery="pending"; console.error("publication_executor_unavailable"); }
+      }
       return {ok:true as const,data};
     } catch (error) {
       if (error instanceof RevisionConflict) return { ok: false as const, status: 409, code: "revision_conflict", message: error.message };
@@ -124,7 +177,7 @@ export class ShowDO extends DurableObject<Env> {
       if (error instanceof ValidationFailure || error instanceof RangeError || (error instanceof Error && error.name==="ZodError"))
         return {ok:false as const,status:400,code:"malformed_input",message:error.message};
       throw error;
-    }
+    } finally {this.busy=false;}
   }
 
   async check(showId: string, cursor?: string) {
@@ -203,6 +256,12 @@ export default {
       const stub = env.SHOWS.getByName(showId);
       try {
         if (!await stub.compatible()) return issue(409, "unsupported_data_version", "Unsupported Show data. Schema 2 requires a fresh deployment.");
+        if(request.method==="POST" && resource==="recover" && !url.search){
+          const parsed=recoverRequestSchema.safeParse(await readBoundedJson(request).catch(()=>null));
+          if(!parsed.success) return issue(400,"malformed_input","Invalid recovery request");
+          const result=await stub.recover(showId,parsed.data);
+          return result.ok?success(result.data):issue(result.status,result.code,result.message);
+        }
         if ((request.method === "GET" && /^(info|episodes(\/e-[0-9abcdefghjkmnpqrstvwxyz]{8})?)$/.test(resource)) ||
             (request.method === "POST" && resource === "preview")) {
           if (resource !== "episodes" && url.search) return issue(400, "malformed_input", "Unexpected query");

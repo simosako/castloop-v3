@@ -75,7 +75,7 @@ export function selectedEpisode(sql: SqlStorage, episodeId: string, selection: S
   return episodeFromRow(row);
 }
 
-function episodeFromRow(row: Row) {
+export function episodeFromRow(row: Row) {
   const episodeId = row.episode_id;
   const data = fields(row, ["title", "description", "timezone", "website", "episode_number", "season_number", "episode_type"],
     ["publish", "explicit"]);

@@ -318,7 +318,7 @@ export async function recoverShow(root: string, showId: string, episodeId?: stri
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   await requireGuards(config.management_url,secrets.admin_token,showId);
-  const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
+  const snapshot = await fetchCheck(config.management_url,secrets.admin_token,showId);
   operationId = crypto.randomUUID();
   const result = await submitRecovery(config.management_url, secrets.admin_token, showId, { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, ...(episodeId ? { episode_id: episodeId } : {}) });
   if (result.issues.some(item => item.severity === "error") || result.delivery === "blocked") process.exitCode = 2;

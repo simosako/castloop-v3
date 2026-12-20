@@ -61,9 +61,6 @@ test("an older notification cannot overwrite a newer failure", async () => {
 test("a failure remains eligible for notification when a newer revision is accepted", async () => {
   const id = "s-23456789";
   await runInDurableObject(env.SHOWS.getByName(id), async (instance: ShowDO, state) => {
-    const control = { record_version: 2, show_id: id, revision: 1, metadata: null, cover: null, deleted: false, accepted_at: 1,
-      last_receipt: null, current_delivery: { base: "https://delivery.example.test", previous_base: null, migration_operation_id: null, applied_revision: 0 }, pending_delivery: null, restore_hold: false };
-    state.storage.sql.exec("INSERT INTO show_control VALUES (1, ?, 1, ?)", id, JSON.stringify(control));
     const target = instance as unknown as { publishOnce: () => Promise<"failed">; runPublication: (show: string, trigger: "acceptance") => Promise<string>; env: Omit<Env, "EMAIL_FROM" | "EMAIL_TO"> & { EMAIL_FROM: string; EMAIL_TO: string } };
     const previousFrom = target.env.EMAIL_FROM, previousTo = target.env.EMAIL_TO;
     target.env.EMAIL_FROM = "sender@example.com";
@@ -72,7 +69,6 @@ test("a failure remains eligible for notification when a newer revision is accep
     const publish = vi.spyOn(target, "publishOnce").mockImplementation(async () => {
       state.storage.sql.exec("INSERT INTO publication_outcomes VALUES ('feed', 'failed', ?)", JSON.stringify(failure()));
       state.storage.sql.exec("INSERT INTO publication_outcomes VALUES ('e-01234567', 'failed', ?)", JSON.stringify({ ...failure(), target: "e-01234567", attempt_revision: 2 }));
-      state.storage.sql.exec("UPDATE show_control SET revision = 3, record_json = ?", JSON.stringify({ ...control, revision: 3 }));
       return "failed";
     });
     try {

@@ -138,6 +138,10 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
     })), 2);
   }
   let changed = false;
+  if(op.action==="delivery.set"){
+    sql.exec("UPDATE show_control SET pending_base=?,pending_migration_id=?,pending_revision=?",op.payload.target_base,op.operation_id,revision);
+    changed=true;
+  }
   if (version) {
     targets.push({ episode_id: null, sha256: version.sha256 });
     if (version.sha256 !== before?.sha256 || version.asset !== before.asset) {
@@ -194,10 +198,10 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
 /** A revision change during preparation invalidates the whole plan, including carried-forward media.
  * Reprepare guarded text once against the latest selection. Media and deletions require the exact revision. */
 export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bucket, initialBase: string,
-  showId: string, input: MutationV2, replay = false): Promise<Result> {
+  showId: string, input: MutationV2, replay = false, migrate?: (base:string)=>Promise<void>): Promise<Result> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
   const op = mutationV2Schema.parse(input);
-  if (op.action==="delivery.set") throw new ValidationFailure("Delivery migration requires the publication executor");
+
   const fingerprint = await operationFingerprint(showId, op);
   const sql = storage.sql;
   for (let attempt = 0; ; attempt++) {
@@ -210,6 +214,10 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
       throw new RevisionConflict("Show revision changed; pull before retrying");
     if (row?.deleted) throw new IdentityConflict("Show is deleted");
     if (sql.exec("SELECT 1 FROM rebuild").toArray().length) throw new IdentityConflict("Rebuild in progress");
+    if(op.action==="delivery.set"){
+      if(!migrate) throw new ValidationFailure("Missing migration preflight");
+      await migrate(op.payload.target_base);
+    }
     const plan = await prepareMutation(sql, showId, op);
     if (!row) await ensureShowPlaceholder(bucket, showId);
     const object = op.action === "audio.set" || op.action === "cover.set" ? await inspectUpload(bucket, showId, op) : null;

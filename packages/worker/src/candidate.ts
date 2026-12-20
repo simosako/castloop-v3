@@ -1,189 +1,85 @@
-import { canonicalJson, checkShowReadiness, episodeSchema, parseToml, renderFeed, selectEpisode, showSchema, type Episode, type Show, type ObjectRef, type ReadinessIssue } from "@castloop/domain";
-import { readMetadataSource, verifySourceRef } from "./objects";
-import { IdentityConflict, readShowControl, SnapshotChanged, type ShowControl } from "./storage";
-import type { EpisodeRecord } from "./show";
+import { canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@castloop/domain";
+import { selectedAsset } from "./assets";
+import { episodeFromRow, selectedShow } from "./versions";
+import { IdentityConflict } from "./storage";
+import type { CopyItem } from "./copy-contract";
 
-export async function assessShowDelivery(bucket: R2Bucket, control: ShowControl, show: Show, previewRestore = false) {
-  const cover = control.cover?.logical_name === show.artwork ? control.cover : null;
-  let coverAvailable = false;
-  if (cover) {
-    try { await verifySourceRef(bucket, cover.ref, { kind: "cover", showId: show.id, operationId: cover.ref.key.split("/")[2] ?? "" }); coverAvailable = true; }
-    catch { /* The prior valid feed must remain available. */ }
+export class RenderLimit extends Error {}
+// Estimate peak working bytes, allowing for XML expansion, intermediate strings and output.
+export const renderBudget = 64 * 1024 ** 2;
+function cost(item: Episode | Show) {
+  return 4096 + 24 * new TextEncoder().encode([item.title,item.description,item.website].join("")).length;
+}
+export function checkBudget(sql:SqlStorage, show:Show, edits:Episode[]=[], published=false, target?:string) {
+  const overrides = new Map(edits.map(m=>[m.id,m]));
+  let bytes = cost(show) + edits.reduce((n,m)=>n+cost(m),0);
+  const pointer = published ? (target ? "CASE WHEN e.episode_id=? THEN e.current_revision ELSE e.published_revision END" : "e.published_revision") : "e.current_revision";
+  for(const row of sql.exec<{id:string; size:number}>(`SELECT v.episode_id id,
+    length(CAST(coalesce(v.title,'') AS BLOB))+length(CAST(coalesce(v.description,'') AS BLOB))+
+    length(CAST(coalesce(v.website,'') AS BLOB)) size FROM episodes e JOIN episode_versions v
+    ON v.episode_id=e.episode_id AND v.revision=${pointer} WHERE e.deleted=0`,...(published && target?[target]:[])))
+    if(!overrides.has(row.id)) bytes+=4096+24*row.size;
+  if(bytes>renderBudget) throw new RenderLimit(`Estimated rendering bytes ${bytes} exceed ${renderBudget}. Shorten descriptions and recover.`);
+  return bytes;
+}
+
+export function prepareCandidate(sql:SqlStorage, id:string, now:number, retry:boolean|string=false, rebuild=false, render=true) {
+  const control=sql.exec<{revision:number;deleted:number;delivery_base:string;pending_base:string|null;migration_operation_id:string|null}>(
+    "SELECT revision,deleted,delivery_base,pending_base,migration_operation_id FROM show_control WHERE show_id=?",id).toArray()[0];
+  if(!control) throw new IdentityConflict("Show not found");
+  const {revision}=control;
+  const current=selectedShow(sql,"current")!;
+  if(control.deleted || !current.metadata.publish) return {state:"withdraw" as const,revision,id};
+  const asset=selectedAsset(sql,id,current.asset);
+  const invalid=checkShowReadiness(current.metadata,asset?.kind==="cover" && asset.logical_name===current.metadata.artwork ? asset.facts:undefined).length>0;
+  const target=typeof retry==="string"?retry:undefined;
+  const prior=selectedShow(sql,"published");
+  const historical=invalid || !!(target && prior);
+  const version=historical?prior:current;
+  const blocked={state:"hold" as const,revision,id};
+  if(!version || (invalid && rebuild)) return blocked;
+  const show=version.metadata;
+  const art=selectedAsset(sql,id,version.asset);
+  if(art?.kind!=="cover" || !art.ref.sha256 || art.state!=="present") return blocked;
+  const base=(!historical && control.pending_base) || control.delivery_base;
+  const cover:CopyItem={source:art.ref,path:id+"/covers/"+art.ref.sha256+(art.facts.mime==="image/png"?".png":".jpg"),mime:art.facts.mime};
+  const media=[cover];
+  const entries:Parameters<typeof renderFeed>[0]["episodes"][number][]=[];
+  const decisions:{id:string;revision:number;state:"withdraw"|"scheduled"|"eligible"|"invalid"|"failed";media?:CopyItem;status:string;prior:number|null;outcome:string|null}[]=[];
+  if(invalid && !sql.exec(`SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
+    WHERE (e.deleted OR v.publish IS NOT 1) AND (e.published_revision IS NOT NULL OR e.status='error') AND (? IS NULL OR e.episode_id=?) LIMIT 1`,target??null,target??null).toArray().length) return blocked;
+  checkBudget(sql,show,[],historical,target);
+  for(const row of sql.exec(`SELECT e.guid,e.deleted,e.status,e.published_revision,e.current_revision,e.episode_id id,
+    o.state outcome,i.publish intent,v.* FROM episodes e JOIN episode_versions i ON i.episode_id=e.episode_id AND i.revision=e.current_revision
+    LEFT JOIN publication_outcomes o ON o.target=e.episode_id
+    LEFT JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=CASE
+    WHEN ? AND e.episode_id IS NOT ? THEN e.published_revision ELSE e.current_revision END
+    ORDER BY e.episode_id`,Number(historical),target??null)) {
+    const eid=String(row.id);
+    const focused=!target || target===eid;
+    const withdraw=!!row.deleted || !row.intent;
+    const frozen=historical && (!focused || invalid && !withdraw);
+    if(!frozen && !focused || frozen && !row.published_revision) continue;
+    const info={id:eid,revision:Number(row.current_revision),status:String(row.status),prior:row.published_revision as number|null,outcome:row.outcome as string|null};
+    if(!frozen && withdraw) { decisions.push({...info,state:"withdraw"}); continue; }
+    if(!frozen && invalid) continue;
+    const {metadata,instantMs,guid,asset:key}=episodeFromRow({...row,show_id:id});
+    const audio=selectedAsset(sql,id,key);
+    if(audio && (audio.kind!=="audio" || audio.episode_id!==eid || audio.state!=="present")) throw new IdentityConflict("Audio ownership or state changed");
+    const timezone=metadata.timezone!;
+    const selection=selectEpisode(show,{metadata,deleted:false,failed:!frozen && row.outcome==="failed",
+      time:instantMs===null?null:{instant_ms:instantMs,timezone,input_signature:canonicalJson({timezone,published_at:String(metadata.published_at)})},
+      audio:audio?{mime:audio.facts.mime,size:audio.ref.size,durationMs:audio.facts.duration_ms}:undefined},now,!!retry);
+    if(!frozen && selection.state!=="eligible") {decisions.push({...info,state:selection.state}); continue;}
+    if(!audio || instantMs===null) throw new IdentityConflict("Missing delivered audio");
+    const item:CopyItem={source:audio.ref,path:id+"/"+eid+"/audio.mp3",mime:"audio/mpeg"};
+    media.push(item);
+    if(!frozen) decisions.push({...info,state:"eligible",media:item});
+    entries.push({metadata,guid,publishedAt:instantMs,audioBytes:audio.ref.size,durationMs:audio.facts.duration_ms});
   }
-  const issues = checkShowReadiness(show, coverAvailable ? cover!.facts : undefined);
-  if (control.restore_hold && !previewRestore) issues.push({ path: "show", message: "Restore hold requires an explicit resume" });
-  return { cover, issues };
+  const migration=base!==control.delivery_base || control.migration_operation_id;
+  const feed=render?renderFeed({show,baseUrl:base,artworkUrl:base+"/"+cover.path,episodes:entries,builtAt:now,
+    ...(migration?{newFeedUrl:base+"/"+id+"/feed.xml"}:{})}):"";
+  return {state:"ready" as const,id,revision,showRevision:version.revision,base,historical,media,decisions,feed,cover};
 }
-
-export async function assessEpisodeDelivery(bucket: R2Bucket, show: Show, metadata: Episode,
-  record: Pick<EpisodeRecord, "audio" | "time">, now: number, failed = false, retryFailed = false) {
-  if (!metadata.publish) return { state: "withdraw" as const };
-  if (failed && !retryFailed) return { state: "failed" as const };
-  const { audio, time } = record;
-  if (audio) {
-    try {
-      await verifySourceRef(bucket, audio.ref, { kind: "audio", showId: show.id, episodeId: metadata.id, operationId: audio.ref.key.split("/")[3] ?? "" });
-    } catch (error) {
-      return { state: "invalid" as const, issues: [{ path: "source", message: error instanceof Error ? error.message : "Source unavailable" }] };
-    }
-  }
-  const facts = audio ? { mime: audio.facts.mime, size: audio.ref.size, durationMs: audio.facts.duration_ms } : undefined;
-  return selectEpisode(show, { metadata, deleted: false, audio: facts, time, failed }, now, retryFailed);
-}
-
-interface CapturedEpisode { record: EpisodeRecord; failed: boolean; desiredIdentity: string }
-export interface FeedSnapshot {
-  show: ObjectRef; cover: ObjectRef; coverPath: string; base: string;
-  episodes: { id: string; identity: string; metadata: ObjectRef; audio: ObjectRef; guid: string; publishedAt: number; durationMs: number }[];
-}
-export interface CandidateEpisode {
-  id: string;
-  state: "withdraw" | "invalid" | "scheduled" | "failed" | "eligible";
-  issues?: ReadinessIssue[];
-  at?: number;
-  audio?: ObjectRef;
-  metadata?: ObjectRef;
-  desiredIdentity: string;
-  feedEntry?: FeedSnapshot["episodes"][number];
-  serialReady?: boolean;
-}
-export type PublicationCandidate = {
-  revision: number;
-  control: ShowControl;
-  episodes: CandidateEpisode[];
-  release: () => void;
-} & (
-  | { state: "hold"; issues: ReadinessIssue[] }
-  | { state: "withdraw" }
-  | { state: "ready"; feed: string; cover: ObjectRef; coverPath: string; nextAlarm: number | null; snapshot?: FeedSnapshot; targeted?: boolean; serial?: boolean }
-);
-
-/**
- * Capture and pin sources in the same transaction so a concurrent cleanup
- * cannot retire a source between selecting it and reading/copying it.
- * The caller keeps the pins until every external read or copy has settled.
- */
-export async function prepareCandidate(storage: DurableObjectStorage, bucket: R2Bucket, showId: string, now: number, retryFailed: boolean | string = false, previewRestore = false): Promise<PublicationCandidate> {
-  if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid publication time");
-  const executionId = crypto.randomUUID();
-  const captured = storage.transactionSync(() => {
-    const control = readShowControl(storage, showId);
-    if (!control || !control.metadata || !control.revision) throw new IdentityConflict("Show does not exist");
-    const rows = storage.sql.exec<{ episode_id: string; guid: string; record_json: string; state: string | null; outcome_json: string | null }>(
-      "SELECT e.episode_id, e.guid, e.record_json, o.state, o.record_json AS outcome_json FROM episodes e LEFT JOIN publication_outcomes o ON o.target = e.episode_id ORDER BY e.episode_id").toArray();
-    const episodes: CapturedEpisode[] = rows.map(row => {
-      const record = JSON.parse(row.record_json) as EpisodeRecord;
-      if (record.record_version !== 2 || record.episode_id !== row.episode_id || record.guid !== row.guid || typeof record.deleted !== "boolean" || typeof record.publish !== "boolean") throw new IdentityConflict("Episode record identity is inconsistent");
-      const outcome = row.outcome_json ? JSON.parse(row.outcome_json) as { target?: string; state?: string; desired_identity?: string } : null;
-      if (!outcome || outcome.target !== record.episode_id || outcome.state !== row.state || typeof outcome.desired_identity !== "string") throw new IdentityConflict("Episode publication outcome is inconsistent");
-      return { record, failed: row.state === "failed", desiredIdentity: outcome.desired_identity };
-    });
-    const priorRow = storage.sql.exec<{ record_json: string }>("SELECT record_json FROM delivery_refs WHERE target = 'feed'").toArray()[0];
-    const prior = priorRow ? JSON.parse(priorRow.record_json) as { snapshot?: FeedSnapshot } : null;
-    if (!control.deleted) {
-      const snapshot = prior?.snapshot;
-      const refs = [control.metadata, ...(control.cover ? [control.cover.ref] : []), ...episodes.filter(item => !item.record.deleted && item.record.publish).flatMap(item => [item.record.metadata, ...(item.record.audio ? [item.record.audio.ref] : [])]),
-        ...(snapshot ? [snapshot.show, snapshot.cover, ...snapshot.episodes.flatMap(item => [item.metadata, item.audio])] : [])];
-      const seen = new Map<string, string>();
-      for (const ref of refs) {
-        const identity = canonicalJson(ref);
-        if (seen.has(ref.key)) {
-          if (seen.get(ref.key) !== identity) throw new IdentityConflict("Conflicting identities for the same source key");
-          continue;
-        }
-        seen.set(ref.key, identity);
-        const asset = storage.sql.exec<{ state: string; record_json: string }>("SELECT state, record_json FROM source_assets WHERE object_key = ?", ref.key).toArray()[0];
-        if (!asset || asset.state !== "present") throw new IdentityConflict("Selected source is unavailable or retired");
-        const record = JSON.parse(asset.record_json) as { ref?: ObjectRef; state?: string };
-        if (record.state !== "present" || !record.ref || canonicalJson(record.ref) !== identity) throw new IdentityConflict("Selected source identity is inconsistent");
-        storage.sql.exec("INSERT INTO source_pins (object_key, execution_id) VALUES (?, ?)", ref.key, executionId);
-      }
-    }
-    return { control, episodes, snapshot: prior?.snapshot };
-  });
-  const release = () => { storage.sql.exec("DELETE FROM source_pins WHERE execution_id = ?", executionId); };
-  try {
-    if (captured.control.deleted) return { state: "withdraw", revision: captured.control.revision, control: captured.control, episodes: [], release };
-    const showRef = captured.control.metadata!;
-    const showOp = showRef.key.split("/")[2] ?? "";
-    const show = showSchema.parse(parseToml(await readMetadataSource(bucket, showRef, { kind: "show_toml", showId, operationId: showOp })));
-    if (show.publish !== true) return { state: "withdraw", revision: captured.control.revision, control: captured.control, episodes: [], release };
-    const { cover, issues } = await assessShowDelivery(bucket, captured.control, show, previewRestore);
-    if (issues.length) {
-      if (previewRestore || captured.control.restore_hold) return { state: "hold", revision: captured.control.revision, control: captured.control, episodes: [], issues, release };
-      const snapshot = captured.snapshot;
-      const withdrawals = captured.episodes.filter(item => (item.record.deleted || !item.record.publish) && (typeof retryFailed !== "string" || item.record.episode_id === retryFailed) && (!item.failed || !!retryFailed));
-      const removed = new Set(withdrawals.map(item => item.record.episode_id));
-      if (!snapshot || !snapshot.episodes.some(item => removed.has(item.id))) return { state: "hold", revision: captured.control.revision, control: captured.control, episodes: [], issues, release };
-      const oldShow = showSchema.parse(parseToml(await readMetadataSource(bucket, snapshot.show, { kind: "show_toml", showId, operationId: snapshot.show.key.split("/")[2] ?? "" })));
-      const remaining = snapshot.episodes.filter(item => !removed.has(item.id));
-      const feedItems = await Promise.all(remaining.map(async item => ({ metadata: episodeSchema.parse(parseToml(await readMetadataSource(bucket, item.metadata,
-        { kind: "episode_toml", showId, episodeId: item.id, operationId: item.metadata.key.split("/")[3] ?? "" }))), guid: item.guid,
-        publishedAt: item.publishedAt, audioBytes: item.audio.size, durationMs: item.durationMs })));
-      if (readShowControl(storage, showId)?.revision !== captured.control.revision) throw new SnapshotChanged("Show changed while building publication candidate");
-      const nextSnapshot = { ...snapshot, episodes: remaining };
-      const feed = renderFeed({ show: oldShow, baseUrl: snapshot.base, artworkUrl: `${snapshot.base}/${snapshot.coverPath}`, episodes: feedItems, builtAt: now,
-        ...(captured.control.current_delivery.migration_operation_id ? { newFeedUrl: `${snapshot.base}/${showId}/feed.xml` } : {}) });
-      return { state: "ready", revision: captured.control.revision, control: captured.control,
-        episodes: withdrawals.map(item => ({ id: item.record.episode_id, desiredIdentity: item.desiredIdentity, state: "withdraw" as const })),
-        feed, cover: snapshot.cover, coverPath: snapshot.coverPath, nextAlarm: null, snapshot: nextSnapshot, targeted: typeof retryFailed === "string", release };
-    }
-    const results: { decision: CandidateEpisode; feedItem?: Parameters<typeof renderFeed>[0]["episodes"][number] }[] = [];
-    // Bounded groups prevent an archive with many episodes from starting an
-    // unbounded number of simultaneous R2 reads.
-    const selected = typeof retryFailed === "string" ? captured.episodes.filter(item => item.record.episode_id === retryFailed) : captured.episodes;
-    for (let offset = 0; offset < selected.length; offset += 8) {
-      const group = selected.slice(offset, offset + 8);
-      results.push(...await Promise.all(group.map(async ({ record, failed, desiredIdentity }) => {
-        if (record.deleted || !record.publish) return { decision: { id: record.episode_id, desiredIdentity, state: "withdraw" as const } };
-        try {
-          const text = await readMetadataSource(bucket, record.metadata, { kind: "episode_toml", showId, episodeId: record.episode_id, operationId: record.metadata.key.split("/")[3] ?? "" });
-          const metadata = episodeSchema.parse(parseToml(text));
-          if (metadata.publish !== record.publish) throw new IdentityConflict("Episode publication intent is inconsistent");
-          const selection = await assessEpisodeDelivery(bucket, show, metadata, record, now, failed, !!retryFailed);
-          const decision: CandidateEpisode = { id: record.episode_id, desiredIdentity, state: selection.state, ...(selection.state === "invalid" ? { issues: selection.issues } : {}),
-            ...("at" in selection ? { at: selection.at } : {}), metadata: record.metadata, serialReady: !!metadata.episode_number, ...(record.audio ? { audio: record.audio.ref } : {}) };
-          if (selection.state === "eligible" && record.audio) decision.feedEntry = { id: record.episode_id, identity: desiredIdentity, metadata: record.metadata, audio: record.audio.ref, guid: record.guid, publishedAt: selection.at, durationMs: record.audio.facts.duration_ms };
-          return selection.state === "eligible" && record.audio
-            ? { decision, feedItem: { metadata, guid: record.guid, publishedAt: selection.at, audioBytes: record.audio.ref.size, durationMs: record.audio.facts.duration_ms } }
-            : { decision };
-        } catch (error) {
-          if (failed && !retryFailed) return { decision: { id: record.episode_id, desiredIdentity, state: "failed" as const } };
-          return { decision: { id: record.episode_id, desiredIdentity, state: "invalid" as const, issues: [{ path: "source", message: error instanceof Error ? error.message : "Source unavailable" }] } };
-        }
-      })));
-    }
-    if (readShowControl(storage, showId)?.revision !== captured.control.revision) throw new SnapshotChanged("Show changed while building publication candidate");
-    const extension = cover!.facts.mime === "image/png" ? "png" : "jpg";
-    if (!cover!.ref.sha256) throw new IdentityConflict("Cover digest is missing");
-    const coverPath = `${showId}/covers/${cover!.ref.sha256}.${extension}`;
-    const base = captured.control.pending_delivery?.base ?? captured.control.current_delivery.base;
-    if (typeof retryFailed === "string" && captured.snapshot) {
-      const prior = captured.snapshot;
-      const oldShow = showSchema.parse(parseToml(await readMetadataSource(bucket, prior.show, { kind: "show_toml", showId, operationId: prior.show.key.split("/")[2] ?? "" })));
-      const entries = prior.episodes.filter(item => item.id !== retryFailed);
-      const target = results[0];
-      if (target?.decision.feedEntry) entries.push(target.decision.feedEntry);
-      entries.sort((a, b) => a.id.localeCompare(b.id));
-      const feedItems = await Promise.all(entries.map(async item => ({ metadata: episodeSchema.parse(parseToml(await readMetadataSource(bucket, item.metadata,
-        { kind: "episode_toml", showId, episodeId: item.id, operationId: item.metadata.key.split("/")[3] ?? "" }))), guid: item.guid,
-        publishedAt: item.publishedAt, audioBytes: item.audio.size, durationMs: item.durationMs })));
-      if (readShowControl(storage, showId)?.revision !== captured.control.revision) throw new SnapshotChanged("Show changed while building publication candidate");
-      const feed = renderFeed({ show: oldShow, baseUrl: prior.base, artworkUrl: `${prior.base}/${prior.coverPath}`, episodes: feedItems, builtAt: now,
-        ...(captured.control.current_delivery.migration_operation_id ? { newFeedUrl: `${prior.base}/${showId}/feed.xml` } : {}) });
-      return { state: "ready", revision: captured.control.revision, control: captured.control, episodes: results.map(item => item.decision), feed,
-        cover: prior.cover, coverPath: prior.coverPath, nextAlarm: target?.decision.state === "scheduled" ? target.decision.at ?? null : null,
-        snapshot: { ...prior, episodes: entries }, targeted: true, serial: show.type === "serial", release };
-    }
-    const migration = (captured.control.pending_delivery && captured.control.pending_delivery.base !== captured.control.current_delivery.base) || captured.control.current_delivery.migration_operation_id;
-    const feed = renderFeed({ show, baseUrl: base, artworkUrl: `${base}/${coverPath}`, episodes: results.flatMap(item => item.feedItem ? [item.feedItem] : []), builtAt: now,
-      ...(migration ? { newFeedUrl: `${base}/${showId}/feed.xml` } : {}) });
-    const future = results.flatMap(item => item.decision.state === "scheduled" && item.decision.at !== undefined ? [item.decision.at] : []);
-    const snapshot: FeedSnapshot = { show: showRef, cover: cover!.ref, coverPath, base, episodes: results.flatMap(item => item.decision.feedEntry ? [item.decision.feedEntry] : []) };
-    return { state: "ready", revision: captured.control.revision, control: captured.control, episodes: results.map(item => item.decision), feed, cover: cover!.ref, coverPath, snapshot, targeted: typeof retryFailed === "string", serial: show.type === "serial",
-      nextAlarm: future.reduce<number | null>((earliest, time) => earliest === null || time < earliest ? time : earliest, null), release };
-  } catch (error) {
-    release();
-    throw error;
-  }
-}
+export type Candidate=ReturnType<typeof prepareCandidate>;
