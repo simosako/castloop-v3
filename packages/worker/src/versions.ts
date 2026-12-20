@@ -1,5 +1,7 @@
-import { canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
+import { MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV2Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
   type Episode, type Show } from "@castloop/domain";
+
+import { IdentityConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
 
 type Selection = "current" | "published";
 type Version<T> = { metadata: T; revision: number; sha256: string; asset: string | null };
@@ -70,10 +72,87 @@ export function selectedEpisode(sql: SqlStorage, episodeId: string, selection: S
     JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.${pointer}
     JOIN show_control c ON c.singleton=1 WHERE e.episode_id=?`, episodeId).toArray()[0];
   if (!row) return null;
+  return episodeFromRow(row);
+}
+
+function episodeFromRow(row: Row) {
+  const episodeId = row.episode_id;
   const data = fields(row, ["title", "description", "timezone", "website", "episode_number", "season_number", "episode_type"],
     ["publish", "explicit"]);
   if (typeof row.published_at === "string") data.published_at = publicationValue(row.published_at);
   const metadata = episodeSchema.parse({ schema_version: 1, id: episodeId, show_id: row.show_id, ...data });
   return { metadata, revision: Number(row.revision), sha256: String(row.sha256), asset: row.audio_object_key as string | null,
     instantMs: row.instant_ms as number | null, guid: String(row.guid) };
+}
+
+type Snapshot = ReturnType<typeof snapshotV2Schema.parse>;
+type Entry = Snapshot["entries"][number];
+
+export const episodePageSql = `SELECT c.show_id,e.deleted,e.guid,v.* FROM episodes e
+  JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
+  JOIN show_control c ON c.singleton=1 WHERE e.episode_id>? ORDER BY e.episode_id LIMIT 101`;
+
+/** A null position means the Show alone filled the previous page. */
+function position(cursor: string, showId: string, revision: number) {
+  if (!/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) throw new IdentityConflict("Invalid snapshot cursor");
+  let value;
+  try { value = JSON.parse(atob(cursor.replaceAll("-", "+").replaceAll("_", "/"))); }
+  catch { throw new IdentityConflict("Invalid snapshot cursor"); }
+  if (!Array.isArray(value) || value.length !== 4 || value[0] !== 2 || value[1] !== showId ||
+    !Number.isSafeInteger(value[2]) || !(value[3] === null || (typeof value[3] === "string" && episodeIdPattern.test(value[3]))))
+    throw new IdentityConflict("Invalid snapshot cursor");
+  if (revision !== value[2]) throw new SnapshotChanged("Show changed during pull; run pull again");
+  return value[3] as string | null;
+}
+
+/** Stream the selected rows so a page of large descriptions never loads the entire history. */
+export function versionSnapshot(storage: DurableObjectStorage, showId: string, cursor?: string): Snapshot {
+  if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
+  return storage.transactionSync(() => {
+    const sql = storage.sql;
+    const control = sql.exec<{ show_id: string; revision: number; deleted: number }>(
+      "SELECT show_id,revision,deleted FROM show_control").toArray()[0];
+    if (!control || control.show_id !== showId) throw new SnapshotNotFound("Show not found");
+    const revision = control.revision;
+    const after = cursor === undefined ? null : position(cursor, showId, revision);
+    if (after && !sql.exec("SELECT 1 FROM episodes WHERE episode_id=?", after).toArray().length)
+      throw new IdentityConflict("Unknown snapshot position");
+    const page: Snapshot = { protocol_version: 2, show_id: showId, revision, entries: [], next_cursor: null };
+    const encoder = new TextEncoder();
+    const size = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+    const empty = size(page) - size(null);
+    let used = 0;
+    const append = (entry: Entry, more: boolean) => {
+      const next = more ? btoa(JSON.stringify([2, showId, revision, entry.episode_id]))
+        .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") : null;
+      const extra = size(entry) + (page.entries.length ? 1 : 0);
+      if (empty + used + extra + size(next) > MAX_REQUEST_BYTES) {
+        if (!page.entries.length) throw new IdentityConflict(`Snapshot entry too large: ${entry.episode_id ?? showId}`);
+        return false;
+      }
+      used += extra;
+      page.entries.push(entry);
+      page.next_cursor = next;
+      return true;
+    };
+    const rows = sql.exec(episodePageSql, after ?? "")[Symbol.iterator]();
+    let row = rows.next();
+    if (cursor === undefined) {
+      const show = selectedShow(sql, "current")!;
+      append(control.deleted ? { deleted: true, episode_id: null } :
+        { deleted: false, episode_id: null, sha256: show.sha256, toml: canonicalToml(show.metadata) }, !row.done);
+    }
+    while (!row.done && page.entries.length < 100) {
+      const current = row.value;
+      row = rows.next();
+      const id = String(current.episode_id);
+      if (current.deleted) {
+        if (!append({ episode_id: id, deleted: true }, !row.done)) break;
+      } else {
+        const episode = episodeFromRow(current);
+        if (!append({ episode_id: id, deleted: false, sha256: episode.sha256, toml: canonicalToml(episode.metadata) }, !row.done)) break;
+      }
+    }
+    return page;
+  });
 }

@@ -6,7 +6,7 @@ import type { ShowDO } from "../src";
 import { initializeSchema2 } from "../src/storage";
 
 import { canonicalToml, publicationValue } from "@castloop/domain";
-import { prepareVersion, insertEpisodeVersion, insertShowVersion, selectedEpisode, selectedShow } from "../src/versions";
+import { versionSnapshot, episodePageSql, prepareVersion, insertEpisodeVersion, insertShowVersion, selectedEpisode, selectedShow } from "../src/versions";
 
 function inDatabase(run: (storage: DurableObjectStorage) => void | Promise<void>) {
   return runInDurableObject(env.SHOWS.get(env.SHOWS.newUniqueId()), async (_instance: ShowDO, state) => {
@@ -74,4 +74,50 @@ test("typed versions preserve drafts, categories, ordered history and published 
   })).toThrow();
   expect(selectedShow(sql, "current")?.revision).toBe(2);
   expect(sql.exec("SELECT COUNT(*) n FROM show_versions").one().n).toBe(2);
+}));
+
+test("1,000 Episodes with history use indexed selected versions and revision-bound pages", () => inDatabase(async storage => {
+  initializeSchema2(storage);
+  const sql = storage.sql;
+  const show = await prepareVersion({ schema_version: 1, id: "s-01234567" }, null);
+  insertShowVersion(sql, { ...show, revision: 1, acceptedAt: 1 });
+  sql.exec(`INSERT INTO show_control(singleton,show_id,revision,current_revision,delivery_base,accepted_at_ms)
+    VALUES(1,?,4,1,'https://example.test',1)`, show.metadata.id);
+  sql.exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+    INSERT INTO episode_versions(episode_id,revision,sha256,accepted_at_ms,title)
+    SELECT printf('e-%08d',i),r,?,1,CASE WHEN r=4 THEN 'current' ELSE 'history' END
+    FROM ids CROSS JOIN (SELECT 2 r UNION ALL SELECT 3 UNION ALL SELECT 4)`, "a".repeat(64));
+  sql.exec(`INSERT INTO episodes(episode_id,guid,current_revision,published_revision,status)
+    SELECT episode_id,episode_id,4,3,'draft' FROM episode_versions WHERE revision=4`);
+  const plan = sql.exec("EXPLAIN QUERY PLAN " + episodePageSql, "").toArray().map(row => row.detail).join("\n");
+  expect(plan).toMatch(/SEARCH v USING INDEX .*episode_id=\? AND revision=\?/);
+  const page = versionSnapshot(storage, show.metadata.id);
+  expect(page.entries).toHaveLength(100);
+  expect(page.entries[99]).toMatchObject({ episode_id: "e-00000099", toml: expect.stringContaining("current") });
+  expect(versionSnapshot(storage, show.metadata.id, page.next_cursor!).entries[0]?.episode_id).toBe("e-00000100");
+  sql.exec("UPDATE show_control SET revision=5");
+  expect(() => versionSnapshot(storage, show.metadata.id, page.next_cursor!)).toThrow("pull again");
+}));
+
+test("snapshot counts UTF-8 and escaped bytes, preserving every entry across the byte boundary", () => inDatabase(async storage => {
+  initializeSchema2(storage);
+  const sql = storage.sql;
+  const show = await prepareVersion({ schema_version: 1, id: "s-01234567" }, null);
+  insertShowVersion(sql, { ...show, revision: 1, acceptedAt: 1 });
+  sql.exec(`INSERT INTO show_control(singleton,show_id,revision,current_revision,delivery_base,accepted_at_ms)
+    VALUES(1,?,2,1,'https://example.test',1)`, show.metadata.id);
+  for (let i = 0; i < 7; i++) {
+    const id = "e-0000000" + i;
+    const item = await prepareVersion({ schema_version: 1, id, show_id: show.metadata.id, description: '話"'.repeat(42500) }, null);
+    insertEpisodeVersion(sql, { ...item, revision: 2, acceptedAt: 1, instantMs: null });
+    sql.exec("INSERT INTO episodes(episode_id,guid,current_revision,status,deleted) VALUES(?,?,2,'draft',?)", id, id, Number(i === 6));
+  }
+  const first = versionSnapshot(storage, show.metadata.id);
+  expect(first.next_cursor).toBeTruthy();
+  const second = versionSnapshot(storage, show.metadata.id, first.next_cursor!);
+  for (const page of [first, second]) expect(new TextEncoder().encode(JSON.stringify(page)).length).toBeLessThanOrEqual(1024 ** 2);
+  const all = [...first.entries, ...second.entries];
+  expect(all).toHaveLength(8);
+  expect(new Set(all.map(item => item.episode_id)).size).toBe(8);
+  expect(all.at(-1)).toEqual({ episode_id: "e-00000006", deleted: true });
 }));
