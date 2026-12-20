@@ -44,19 +44,19 @@ export const operationSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...base, action: z.literal("restore-resume"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
 ]);
 export type Operation = z.infer<typeof operationSchema>;
-export const recoverRequestSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, expected_revision: safeInteger, episode_id: id.optional() });
+export const recoverRequestSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, expected_revision: safeInteger, episode_id: id.optional() });
 export type RecoverRequest = z.infer<typeof recoverRequestSchema>;
 export const restoreRequestSchema = z.strictObject({ ...base, snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) });
 export type RestoreRequest = z.infer<typeof restoreRequestSchema>;
 export const restoreResumeRequestSchema = z.strictObject({ ...base, confirmed: z.literal(true) });
 export type RestoreResumeRequest = z.infer<typeof restoreResumeRequestSchema>;
 const cleanupKeys = z.array(nonempty).min(1).max(100).refine(keys => new Set(keys).size === keys.length, "Duplicate keys");
-export const cleanupClaimSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, older_than_days: positive,
+export const cleanupClaimSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, older_than_days: positive,
   candidates: z.array(objectRefSchema).min(1).max(100).refine(refs => new Set(refs.map(ref => ref.key)).size === refs.length, "Duplicate keys") });
-export const cleanupCompleteSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, keys: cleanupKeys });
+export const cleanupCompleteSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, keys: cleanupKeys });
 export type CleanupClaim = z.infer<typeof cleanupClaimSchema>;
 export type CleanupComplete = z.infer<typeof cleanupCompleteSchema>;
-export const inventoryRegisterSchema = z.strictObject({ protocol_version: z.literal(1), objects: z.array(objectRefSchema).min(1).max(100)
+export const inventoryRegisterSchema = z.strictObject({ protocol_version: z.literal(2), objects: z.array(objectRefSchema).min(1).max(100)
   .refine(refs => new Set(refs.map(ref => ref.key)).size === refs.length, "Duplicate keys") });
 export type InventoryRegister = z.infer<typeof inventoryRegisterSchema>;
 
@@ -103,7 +103,7 @@ export type EpisodeQuery = z.infer<typeof episodeQuerySchema>;
 export const episodePageRequestSchema = episodeQuerySchema.extend({ cursor: nonempty.optional(), limit: positive.max(100).optional() });
 export const episodeCursorSchema = z.strictObject({
   version: z.literal(1), show_id: showId, query_hash: digest, observed_at_ms: safeInteger,
-  revision: safeInteger, delivery_hash: digest, offset: safeInteger,
+  revision: safeInteger, delivery_hash: digest, offset: safeInteger, last_id: id,
 });
 export const episodeSummarySchema = z.strictObject({
   episode_id: id, title: z.string().nullable(), episode_number: positive.nullable(),
@@ -115,17 +115,17 @@ const showState = {
   withdrawal: z.enum(["pending", "blocked", "failed", "applied"]).nullable(),
 };
 export const episodePageSchema = z.strictObject({
-  ...protocol, ...showState, observed_at_ms: safeInteger, episodes: z.array(episodeSummarySchema).max(100),
+  protocol_version: z.literal(2), ...showState, observed_at_ms: safeInteger, episodes: z.array(episodeSummarySchema).max(100),
   next_cursor: nonempty.nullable(),
 });
 export const showInfoSchema = z.strictObject({
-  ...protocol, ...showState, sha256: digest, toml: nonempty, feed_url: nonempty.nullable(),
+  protocol_version: z.literal(2), ...showState, sha256: digest, toml: nonempty, feed_url: nonempty.nullable(),
   counts: z.record(episodeStatusSchema, safeInteger),
   next_reservation: episodeSummarySchema.extend({ status: z.literal("scheduled"), published_at_ms: safeInteger }).nullable(),
   issues: z.array(issue),
 });
 export const episodeInfoSchema = z.strictObject({
-  ...protocol, ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
+  protocol_version: z.literal(2), ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
   audio: z.strictObject({ mime: z.literal("audio/mpeg"), size: positive, duration_ms: positive }).nullable(),
   audio_url: nonempty.nullable(), feed_url: nonempty.nullable(), issues: z.array(issue),
 });
@@ -165,10 +165,10 @@ export const previewRequestSchema = z.strictObject({
 });
 const effect = z.enum(["none", "write", "remove"]);
 export const previewResponseSchema = z.strictObject({
-  ...protocol, observed_at_ms: safeInteger, changes: z.array(z.strictObject({
+  protocol_version: z.literal(2), observed_at_ms: safeInteger, changes: z.array(z.strictObject({
     episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect,
     consent: z.enum(["none", "yes", "force"]),
-  })),
+  })), validation_issues: z.array(issue).optional(),
 });
 export const guardedResponseSchema = z.discriminatedUnion("acceptance", [
   z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted"]),
@@ -219,6 +219,12 @@ export const snapshotV2Schema = z.strictObject({
   ])),
 }).refine(fitsEnvelope, "Snapshot exceeds 1 MiB");
 export const checkV2Schema = z.strictObject({
+  delivery_base: nonempty.optional(), previous_delivery_base: nonempty.nullable().optional(),
+  pending_delivery_base: nonempty.nullable().optional(), delivery_paths: z.array(nonempty).optional(),
+  outcomes: z.array(z.looseObject({ target: nonempty, state: z.enum(["pending","applied","blocked","failed"]),
+    notification: z.enum(["unconfigured","pending","accepted","failed"]).nullish(),
+    error: z.looseObject({ code: nonempty, message: z.string() }).nullish() })).optional(),
+  cleanup_claims: z.array(z.strictObject({ object_key: nonempty, claim_operation_id: nonempty.nullable() })).optional(),
   ...pageV2, issues: z.array(issue), probes: safeInteger.max(MAX_MEDIA_PROBES), incomplete: z.boolean(),
 }).refine(fitsEnvelope, "Diagnostics exceed 1 MiB");
 

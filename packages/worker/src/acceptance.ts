@@ -45,6 +45,11 @@ function currentEpisode(sql: SqlStorage, id: string) {
   return previous;
 }
 
+function parseInput(text:string, target: Parameters<typeof parseMetadata>[1]) {
+  try { return parseMetadata(text,target); }
+  catch (error) { throw new ValidationFailure(error instanceof Error ? error.message : "Invalid TOML"); }
+}
+
 /** Parse and hash outside the write transaction. Only new media needs R2 inspection. */
 export async function prepareMutation(sql: SqlStorage, showId: string, op: MutationV2) {
   const batch = op.action === "metadata.batch" ? op.payload : null;
@@ -53,7 +58,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
   if (edit?.mode === "create" && before) throw new CreationCollision("Show ID is already in use", "show.id");
   if (edit?.mode !== "create" && !before) throw new IdentityConflict("Show does not exist");
   if (edit?.mode === "update") guard(before, edit.original_sha256, showId);
-  const show = edit ? parseMetadata(edit.toml, { show_id: showId }) as Show : before!.metadata;
+  const show = edit ? parseInput(edit.toml, { show_id: showId }) as Show : before!.metadata;
   const cover = selectedAsset(sql, showId, before?.asset ?? null);
   if (op.action === "cover.set" && op.payload.logical_name !== show.artwork)
     throw new ValidationFailure("Cover name must match the selected show artwork");
@@ -71,7 +76,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
     const id = item.episode_id;
     const previous = item.mode === "update" ? currentEpisode(sql, id) : null;
     if (item.mode === "update") guard(previous, item.original_sha256, id);
-    const data = parseMetadata(item.toml, { show_id: showId, episode_id: id }) as Episode;
+    const data = parseInput(item.toml, { show_id: showId, episode_id: id }) as Episode;
     data.timezone ??= previous?.metadata.timezone ?? show.timezone;
     let instantMs: number | null = null;
     try {
@@ -208,6 +213,8 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
       if (!Number.isSafeInteger(observed + 1)) throw new RevisionConflict("Show revision limit reached");
       const acceptedAt = Date.now();
       const response = apply(sql, op, plan, initialBase, object, observed + 1, acceptedAt);
+      if (new TextEncoder().encode(JSON.stringify(response)).length > 1024*1024)
+        throw new ValidationFailure("Operation response exceeds 1 MiB. Reduce the batch.");
       if (response.acceptance === "accepted") sql.exec(
         "UPDATE show_control SET revision=?,accepted_at_ms=?,last_receipt=?",
         observed + 1, acceptedAt, JSON.stringify({ fingerprint, response }));
