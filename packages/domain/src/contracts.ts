@@ -19,19 +19,26 @@ const episodeEdit = z.discriminatedUnion("mode", [
 ]);
 const base = { protocol_version: z.literal(1), operation_id: uuid, expected_revision: safeInteger };
 
+function assetAndDeleteOperations<T extends 1 | 2>(version: T) {
+  const base = { protocol_version: z.literal(version), operation_id: uuid, expected_revision: safeInteger };
+  return [
+    z.strictObject({ ...base, action: z.literal("audio.set"), payload: z.strictObject({
+      episode_id: id, audio: preparedRef, facts: z.strictObject({ mime: z.literal("audio/mpeg"), duration_ms: positive }),
+    }) }),
+    z.strictObject({ ...base, action: z.literal("cover.set"), payload: z.strictObject({
+      logical_name: nonempty, cover: preparedRef,
+      facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
+    }) }),
+    z.strictObject({ ...base, action: z.literal("episode.delete"), payload: z.strictObject({ episode_id: id, confirmed: z.literal(true) }) }),
+    z.strictObject({ ...base, action: z.literal("show.delete"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
+  ] as const;
+}
+
 export const operationSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...base, action: z.literal("metadata.batch"), payload: z.strictObject({
     show: showEdit.optional(), episodes: z.array(episodeEdit).refine(items => new Set(items.map(x => x.episode_id)).size === items.length, "Episode IDs must be unique"), confirm_show_stop: z.literal(true).optional(),
   }) }),
-  z.strictObject({ ...base, action: z.literal("audio.set"), payload: z.strictObject({
-    episode_id: id, audio: preparedRef, facts: z.strictObject({ mime: z.literal("audio/mpeg"), duration_ms: positive }),
-  }) }),
-  z.strictObject({ ...base, action: z.literal("cover.set"), payload: z.strictObject({
-    logical_name: nonempty, cover: preparedRef,
-    facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
-  }) }),
-  z.strictObject({ ...base, action: z.literal("episode.delete"), payload: z.strictObject({ episode_id: id, confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("show.delete"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
+  ...assetAndDeleteOperations(1),
   z.strictObject({ ...base, action: z.literal("delivery.set"), payload: z.strictObject({ target_base: nonempty, confirmed: z.literal(true) }) }),
   z.strictObject({ ...base, action: z.literal("restore"), payload: z.strictObject({ snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) }) }),
   z.strictObject({ ...base, action: z.literal("restore-resume"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
@@ -72,7 +79,7 @@ export function canonicalJson(value: unknown): string {
   throw new Error("Value is not JSON");
 }
 
-export async function operationFingerprint(showId: string, operation: Operation | MetadataV2): Promise<string> {
+export async function operationFingerprint(showId: string, operation: Operation | MutationV2): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson({ ...operation, show_id: showId }));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -194,6 +201,9 @@ export const metadataV2Schema = z.strictObject({
   ...base, ...v2, action: z.literal("metadata.batch"), payload: inlineBatch,
 }).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
 export type MetadataV2 = z.infer<typeof metadataV2Schema>;
+
+export const mutationV2Schema = z.union([metadataV2Schema, ...assetAndDeleteOperations(2)]);
+export type MutationV2 = z.infer<typeof mutationV2Schema>;
 
 const targetHash = z.strictObject({ episode_id: id.nullable(), sha256: digest });
 export const metadataResultV2Schema = z.strictObject({

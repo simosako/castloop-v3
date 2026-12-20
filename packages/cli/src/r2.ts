@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { Transform } from "node:stream";
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
-import { showIdPattern, type ObjectRef } from "@castloop/domain";
+import { reservedShowKey, showIdPattern, type ObjectRef } from "@castloop/domain";
 
 export interface R2Connection { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string; endpoint?: string }
 
@@ -190,6 +190,7 @@ export async function listR2ShowObjects(client: S3Client, bucket: string, showId
       const key = item.Key;
       if (!key || !key.startsWith(prefix) || seen.has(key)) throw new Error("R2 listing returned invalid or duplicate object keys");
       seen.add(key);
+      if (reservedShowKey(showId, key)) continue;
       try {
         const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
         const sha = head.Metadata?.sha256 ?? null;

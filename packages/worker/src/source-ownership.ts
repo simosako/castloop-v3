@@ -14,7 +14,7 @@ export class SourceIdentityError extends Error {}
 /** Derive ownership from the key itself, never from R2 user metadata. */
 export function assertSourceOwnership(key: string, owner: SourceOwner): void {
   if (!showIdPattern.test(owner.showId) || !uuid.test(owner.operationId)) throw new SourceIdentityError("Invalid source owner");
-  if (owner.episodeId && !episodeIdPattern.test(owner.episodeId)) throw new SourceIdentityError("Invalid episode ID");
+  if ((owner.kind === "audio" || owner.kind === "episode_toml") && !episodeIdPattern.test(owner.episodeId)) throw new SourceIdentityError("Invalid episode ID");
   const prefix = owner.episodeId ? `${owner.showId}/${owner.episodeId}` : owner.showId;
   const root = `${prefix}/${owner.kind === "maintenance" ? "_maintenance" : "_versions"}/${owner.operationId}/`;
   if (!key.startsWith(root)) throw new SourceIdentityError("Source object owner or preparation operation does not match");
@@ -27,3 +27,13 @@ export function assertSourceOwnership(key: string, owner: SourceOwner): void {
   if (!allowed) throw new SourceIdentityError("Invalid source object name");
 }
 
+
+/** The media ledger accepts only immutable uploads in the owning Show's namespace. */
+export function mediaOwner(key: string, showId: string) {
+  const parts = key.split("/");
+  const owner = parts.length === 5
+    ? { kind: "audio" as const, showId, episodeId: parts[1]!, operationId: parts[3]! }
+    : { kind: "cover" as const, showId, operationId: parts[2]! };
+  assertSourceOwnership(key, owner);
+  return owner;
+}

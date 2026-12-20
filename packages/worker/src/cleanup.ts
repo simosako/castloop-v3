@@ -9,7 +9,7 @@ interface Asset {
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function validRequest(showId: string, operationId: string, refs: ObjectRef[]): void {
+export function validRequest(showId: string, operationId: string, refs: ObjectRef[]): void {
   if (!showIdPattern.test(showId) || !uuid.test(operationId) || !Array.isArray(refs) || refs.length > 100 || !refs.length) throw new IdentityConflict("Invalid cleanup request");
   const keys = new Set<string>();
   for (const ref of refs) {

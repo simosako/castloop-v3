@@ -45,3 +45,13 @@ export async function readMetadataSource(bucket: R2Bucket, ref: ObjectRef, owner
   }
   return text;
 }
+
+/** An interrupted create may leave a prefix, but never an accepted, undiscoverable Show. */
+export async function ensureShowPlaceholder(bucket: R2Bucket, showId: string) {
+  const key = `${showId}/`;
+  const existing = await bucket.head(key);
+  if (existing?.size === 0) return;
+  if (existing) throw new SourceIdentityError("Discovery key is not an empty placeholder");
+  const created = await bucket.put(key, new Uint8Array(), { onlyIf: { etagDoesNotMatch: "*" } });
+  if (!created && (await bucket.head(key))?.size !== 0) throw new SourceIdentityError("Cannot create Show placeholder");
+}

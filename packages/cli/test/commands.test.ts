@@ -757,7 +757,7 @@ test("standalone inventory discovers, registers and displays source records and 
     if (url.pathname.endsWith("/inventory") && request.method === "GET") return Response.json({ protocol_version: 1, show_id: showId,
       records: registered ? [{ record_version: 1, ref, state: "delete_claimed", claim_operation_id: operationId, stored_at: 1, kind: "show_toml", episode_id: null }] : [], next_cursor: null });
     if (request.method === "HEAD" && url.pathname.endsWith(`/test-bucket/${key}`)) return new Response(null, { headers: { etag: ref.etag, "content-length": "7", "x-amz-meta-sha256": sha256 } });
-    if (url.pathname === "/test-bucket/" && url.searchParams.get("prefix") === `${showId}/`) return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${key}</Key><Size>7</Size><ETag>&quot;etag&quot;</ETag></Contents></ListBucketResult>`, { headers: { "content-type": "application/xml" } });
+    if (url.pathname === "/test-bucket/" && url.searchParams.get("prefix") === `${showId}/`) return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${showId}/</Key></Contents><Contents><Key>${showId}/_maintenance/restore.json</Key></Contents><Contents><Key>${key}</Key><Size>7</Size><ETag>&quot;etag&quot;</ETag></Contents></ListBucketResult>`, { headers: { "content-type": "application/xml" } });
     return new Response(null, { status: 404 });
   } });
   try {
