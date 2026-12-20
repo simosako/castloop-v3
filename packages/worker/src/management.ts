@@ -116,7 +116,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
     if (showState(sql,showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");
     checkSerialTransition(sql, show, plan.show, plan.items.map(({metadata:m}) => ({
       episode_id:m.id, title:m.title ?? null, publish:!!m.publish, episode_number:m.episode_number ?? null
-    })), 2);
+    })));
     const changes = [];
     const fields = (a: object, b: object) => {
       const old = Object.entries(a), next = Object.entries(b);

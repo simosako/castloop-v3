@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
+import {recoveryCommand} from "./restore";
 import { finishSubmission, localRecovery, printSubmission, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
-import { UnsupportedDataVersion, resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
+import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
 import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
@@ -146,7 +147,11 @@ program.command("cleanup").description("Preview or remove old unreferenced priva
     }
     await cleanupShows(process.cwd(), Number(options.olderThan), options.show, options.apply, options.yes, options.json);
   });
-program.command("recover <show>").description("Rebuild delivery from the latest accepted intent").option("--episode <episode>", "limit recovery to an episode").option("--json", "output a machine-readable result").action(async (show: string, options: { episode?: string; json?: boolean }) => {
+program.command("restore <show>").description("Inspect, start or undo SQLite point-in-time recovery").option("--time <iso>").option("--bookmark <bookmark>").option("--get-bookmark").option("--status").option("--cancel").option("--undo").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore",options));
+program.command("restore-resume <show>").description("Verify and rebuild after a rewind").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore-resume",options));
+program.command("recover <show>").description("Retry delivery from current intent").option("--episode <episode>").option("--rebuild","Clear and rebuild all public media").option("--yes").option("--json").action(async (show:string,options:{episode?:string;rebuild?:boolean;json?:boolean;yes?:boolean})=>{
+  if(options.rebuild && options.episode) throw new UsageError("Choose --rebuild or --episode");
+  if(options.rebuild) return recoveryCommand(show,"recover",options);
   await recoverShow(process.cwd(), show, options.episode, options.json);
 });
 const delivery = program.command("delivery").description("Manage per-show delivery origins");
@@ -405,5 +410,5 @@ catch (error) {
     printFailure(process.argv.slice(2, 4).join("."), error instanceof CommanderError ? new UsageError(error.message) : error, true);
   }
   else if (error instanceof CommanderError) process.exitCode = error.code === "castloop.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
-  else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UnsupportedDataVersion || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
+  else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
 }

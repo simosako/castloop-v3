@@ -135,7 +135,7 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
     checkEpisodeCreations(sql, batch.episodes);
     checkSerialTransition(sql, before?.metadata ?? null, show, items.map(({ metadata: m }) => ({
       episode_id: m.id, title: m.title ?? null, publish: !!m.publish, episode_number: m.episode_number ?? null
-    })), 2);
+    })));
   }
   let changed = false;
   if(op.action==="delivery.set"){

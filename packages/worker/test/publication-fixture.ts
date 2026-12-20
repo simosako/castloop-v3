@@ -33,6 +33,7 @@ async function put(key:string){
 }
 async function setup(instance:ShowDO,storage:DurableObjectStorage){
   const sql=storage.sql;
+  await env.MANAGEMENT_BUCKET.delete(id+"/_maintenance/restore.json");
   const revision=()=>Number(sql.exec("SELECT revision FROM show_control").toArray()[0]?.revision??0);
   const submit=async(op:object)=>{
     const r=await instance.operation(id,{...base(revision()),...op});

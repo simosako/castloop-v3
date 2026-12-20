@@ -146,6 +146,9 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect(Buffer.from(await media.arrayBuffer())).toEqual(await readFile(audioPath));
     expect((await run(first,"episode","upload-audio",showId!,episodeId!,audioPath,"--json")).code).toBe(0);
     const aged = await fetch(`${origin}/__local-fixture/age/${showId}`, { method: "POST" });
+    const rebuild = await run(first,"recover",showId!,"--rebuild","--yes","--json");
+    expect({code:rebuild.code,data:JSON.parse(rebuild.output)}).toMatchObject({code:0,data:{data:{action:"done",expected_count:2}}});
+    expect(await (await fetch(origin+"/public/"+showId+"/feed.xml")).text()).toContain(guid!);
     expect(aged.status).toBe(200);
     expect((await aged.json() as { count: number }).count).toBeGreaterThan(2);
     const initialDeletes = await (await fetch(`${origin}/__local-fixture/delete-count`)).json() as { count: number };

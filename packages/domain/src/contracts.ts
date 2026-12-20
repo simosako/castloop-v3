@@ -40,16 +40,10 @@ export const operationSchema = z.discriminatedUnion("action", [
   }) }),
   ...assetAndDeleteOperations(1),
   z.strictObject({ ...base, action: z.literal("delivery.set"), payload: z.strictObject({ target_base: nonempty, confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("restore"), payload: z.strictObject({ snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("restore-resume"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
 ]);
 export type Operation = z.infer<typeof operationSchema>;
 export const recoverRequestSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, expected_revision: safeInteger, episode_id: id.optional() });
 export type RecoverRequest = z.infer<typeof recoverRequestSchema>;
-export const restoreRequestSchema = z.strictObject({ ...base, snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) });
-export type RestoreRequest = z.infer<typeof restoreRequestSchema>;
-export const restoreResumeRequestSchema = z.strictObject({ ...base, confirmed: z.literal(true) });
-export type RestoreResumeRequest = z.infer<typeof restoreResumeRequestSchema>;
 const cleanupKeys = z.array(nonempty).min(1).max(100).refine(keys => new Set(keys).size === keys.length, "Duplicate keys");
 export const cleanupClaimSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, older_than_days: positive,
   candidates: z.array(objectRefSchema).min(1).max(100).refine(refs => new Set(refs.map(ref => ref.key)).size === refs.length, "Duplicate keys") });

@@ -1,3 +1,5 @@
+import { Recovery,RecoveryError } from "./restore";
+import { restoreV2Schema,rebuildV2Schema } from "@castloop/domain";
 import { publish,preflightMigration,type Delivery } from "./publication";
 import { notifyFailures } from "./notification";
 import { recoverRequestSchema,type RecoverRequest } from "@castloop/domain";
@@ -32,11 +34,21 @@ export class Routing extends WorkerEntrypoint<Env> {
 
 /** Per-show storage host; management routes are added with their acceptance checks. */
 export class ShowDO extends DurableObject<Env> {
+  private recovery?:Recovery;
+  private async session(id:string){
+    this.recovery??=new Recovery(this.ctx.storage,this.env,id);
+    await this.recovery.load();
+    return this.recovery;
+  }
   private supported = true;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      try { initializeSchema2(ctx.storage); }
+      try {
+        initializeSchema2(ctx.storage);
+        const id=ctx.id.name ?? ctx.storage.sql.exec<{show_id:string}>("SELECT show_id FROM show_control").toArray()[0]?.show_id;
+        if(id && showIdPattern.test(id)) await this.session(id).catch(()=>console.error("restore_marker_unavailable"));
+      }
       catch (error) {
         if (!(error instanceof Error && error.message.startsWith("Unsupported storage schema"))) throw error;
         this.supported = false;
@@ -62,7 +74,7 @@ export class ShowDO extends DurableObject<Env> {
   async publicRoute(showId: string): Promise<{ state: "serve" | "missing" | "redirect"; base: string | null }> {
     if (!this.supported) return {state:"missing",base:null};
     const state = showState(this.ctx.storage.sql, showId);
-    if (!state || state.deleted || state.held || !this.ctx.storage.sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length)
+    if (!state || state.deleted || !this.ctx.storage.sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length)
       return {state:"missing",base:null};
     if (state.delivery_base === configuredHttpsOrigin(this.env.DELIVERY_BASE)) return {state:"serve",base:null};
     if (state.delivery_base !== configuredHttpsOrigin(this.env.CUSTOM_DELIVERY_BASE)) throw new Error("Delivery origin is not configured");
@@ -88,7 +100,8 @@ export class ShowDO extends DurableObject<Env> {
     }
   }
 
-  cleanupClaim(showId: string, raw: CleanupClaim) {
+  async cleanupClaim(showId: string, raw: CleanupClaim) {
+    if(this.busy || (await this.session(showId)).held) throw new IdentityConflict("Recovery or publication active");
     const request = cleanupClaimSchema.parse(raw);
     const now = Date.now();
     const result = claimMedia(this.ctx.storage, showId, request.operation_id, request.candidates, request.older_than_days, now);
@@ -97,6 +110,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   async cleanupComplete(showId: string, raw: CleanupComplete) {
+    if(this.busy || (await this.session(showId)).held) throw new IdentityConflict("Recovery or publication active");
     const request = cleanupCompleteSchema.parse(raw);
     const result = await completeMedia(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, request.operation_id, request.keys);
     return { protocol_version: 2 as const, show_id: showId, operation_id: request.operation_id, ...result };
@@ -108,6 +122,7 @@ export class ShowDO extends DurableObject<Env> {
   }
 
   async inventoryRegister(showId: string, raw: InventoryRegister) {
+    if(this.busy || (await this.session(showId)).held) throw new IdentityConflict("Recovery or publication active");
     const input = inventoryRegisterSchema.parse(raw);
     const result = await registerInventory(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, input.objects);
     return { protocol_version: 2 as const, show_id: showId, ...result };
@@ -129,7 +144,7 @@ export class ShowDO extends DurableObject<Env> {
     if(!this.supported) return;
     const storage=this.ctx.storage;
     const id=storage.sql.exec<{show_id:string}>("SELECT show_id FROM show_control WHERE deleted=0 AND NOT EXISTS(SELECT 1 FROM rebuild)").toArray()[0]?.show_id;
-    if(!id) return;
+    if(!id || (await this.session(id)).held) return;
     if(!storage.sql.exec("SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision WHERE e.deleted=0 AND e.status='scheduled' AND v.instant_ms<=?",Date.now()).toArray().length) return;
     if(this.busy){await storage.setAlarm(Date.now()+2000);return;}
     this.busy=true;
@@ -137,12 +152,33 @@ export class ShowDO extends DurableObject<Env> {
     catch {console.error("publication_alarm_failed");}
     finally {this.busy=false;}
   }
+  async maintenance(id:string,resource:string,body:unknown){
+    if(this.busy) return {ok:false as const,code:"busy",message:"Show busy",next:"status"};
+    this.busy=true;
+    try {
+      const session=await this.session(id);
+      if(resource==="restore" && (body as {action:string})?.action==="bookmark"){
+        if(session.held || !showState(this.ctx.storage.sql,id)) throw new RecoveryError("No active Show");
+        return {ok:true as const,data:{protocol_version:2,bookmark:await this.ctx.storage.getCurrentBookmark()}};
+      }
+      if(resource==="restore" || resource==="recover" && (body as {action:string})?.action==="current"){
+        const input=resource==="restore"?restoreV2Schema.parse(body):{action:"current" as const};
+        const data=await session.control(input,()=>this.ctx.abort("PITR requested"));
+        return {ok:true as const,data};
+      }
+      const data=await session.step(rebuildV2Schema.parse(body),resource==="recover"?"current":"pitr");
+      return {ok:true as const,data};
+    } catch(e){
+      if(e instanceof RecoveryError) return {ok:false as const,code:e.code,next:e.next,message:e.message};
+      return {ok:false as const,code:"recovery_failed",next:"status",message:"Recovery interrupted. Inspect restore status and restart preview."};
+    } finally { this.busy=false; }
+  }
   async recover(id:string,request:RecoverRequest){
     const storage=this.ctx.storage;
     const state=showState(storage.sql,id);
     if(!state || request.episode_id && !storage.sql.exec("SELECT 1 FROM episodes WHERE episode_id=?",request.episode_id).toArray().length)
       return {ok:false as const,status:404,code:"not_found",message:"Show or Episode not found"};
-    if(this.busy || state.held || state.revision!==request.expected_revision || state.pending_base && request.episode_id)
+    if((await this.session(id)).held || this.busy || state.held || state.revision!==request.expected_revision || state.pending_base && request.episode_id)
       return {ok:false as const,status:409,code:"revision_conflict",message:"Check Show revision, restore hold and pending migration before retrying"};
     this.busy=true;
     try {
@@ -155,6 +191,7 @@ export class ShowDO extends DurableObject<Env> {
     if(this.busy) return {ok:false as const,status:409,code:"revision_conflict",message:"Show busy. Refresh and retry."};
     this.busy=true;
     try {
+      if((await this.session(showId)).held) throw new IdentityConflict("Restore hold. Inspect restore status.");
       const request = mutationV2Schema.parse(raw);
       const data = await acceptMutation(this.ctx.storage,this.env.MANAGEMENT_BUCKET,this.env.DELIVERY_BASE,showId,request,replay,
         base=>preflightMigration(this.ctx.storage.sql,this.env,showId,base));
@@ -256,8 +293,18 @@ export default {
       const stub = env.SHOWS.getByName(showId);
       try {
         if (!await stub.compatible()) return issue(409, "unsupported_data_version", "Unsupported Show data. Schema 2 requires a fresh deployment.");
-        if(request.method==="POST" && resource==="recover" && !url.search){
-          const parsed=recoverRequestSchema.safeParse(await readBoundedJson(request).catch(()=>null));
+        if(request.method==="POST" && ["recover","restore","restore-resume"].includes(resource) && !url.search){
+          const body=await readBoundedJson(request).catch(()=>null) as Record<string,unknown>|null;
+          if(!body || body.protocol_version!==2) return issue(400,"malformed_input","Expected protocol 2");
+          if(resource!=="recover" || body.action){
+            const simple=Object.keys(body).length===2 && (resource==="restore" && body.action==="bookmark" || resource==="recover" && body.action==="current");
+            if(!simple && !(resource==="restore"?restoreV2Schema:rebuildV2Schema).safeParse(body).success)
+              return issue(400,body.action==="reset"?"consent_required":"malformed_input","Invalid recovery request or missing confirmation");
+            const result=await stub.maintenance(showId,resource,body);
+            if(result.ok) return success(result.data);
+            return Response.json({protocol_version:2,issues:[{code:result.code,message:result.message,path:"",severity:"error"}],next_action:result.next},{status:409});
+          }
+          const parsed=recoverRequestSchema.safeParse(body);
           if(!parsed.success) return issue(400,"malformed_input","Invalid recovery request");
           const result=await stub.recover(showId,parsed.data);
           return result.ok?success(result.data):issue(result.status,result.code,result.message);
