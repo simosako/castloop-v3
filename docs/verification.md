@@ -2,23 +2,13 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
-## SQLite metadata transition, Phase D
+## SQLite metadata verification
 
-The full local integration run passed 126 assertions, including automatic scheduled publication. The six publication-related suites passed 27 tests including the 999 to 1,000 archive, migration and failure recovery. Phase E still needs to retire the old file restore module (including its obsolete withdrawal import) and five tests.
+Use a clean persistence directory with the [schema 2 implementation](designs/metadata-storage.md). The earlier schema 1 measurements and historical export tests below are retained for comparison. For current recovery instructions see [migration and restore](migration-and-restore.md).
 
-### Phase C history
-
-The [metadata storage plan](designs/metadata-storage.md#implementation-phases-and-exit-criteria) requires a fresh database. Keep this intermediate branch local. Use a separate persistence directory for schema 2. The older deployment observations below describe the previous implementation.
-
-On 2026-12-20 the domain suite passed 31 tests, the CLI passed 80, and the delivery Worker passed 4. The management-only integration run passed 41 assertions. It exercised separate workspaces, lost-response replay, Show discovery without assets, stale edits, conflict backups, cover and MP3 upload, an interrupted pull and successful retry. Metadata commands had no CLI R2 credentials. The S3 bridge observed zero TOML requests. This run checks acceptance while delivery is pending.
-
-Build with `bun run build:cli`. Start the [local fixture](../packages/worker/test/local-integration/management.jsonc) using the Wrangler command below with `--persist-to .local-test/phase-c-state`. In another terminal run
-
-```sh
-CASTLOOP_LOCAL_INTEGRATION_ORIGIN=http://127.0.0.1:18787 bun test scripts/local-integration.test.ts
-```
-
-The management Worker suite passed 38 tests and failed 50. Phase D covers 45 failures in archive, updates, episode, publication, migration and notification tests. These depend on schema 1 fixtures, staged TOML or the publication executor and alarm. Phase E replaces the five file export and restore tests with PITR coverage. Package source type checks passed. The repository-wide TypeScript check still reports three alarm calls in publication tests and one legacy restore call in the migration test. Keep these failures visible until those paths are implemented. Do not deploy this checkpoint.
+- The local CLI integration run passed 128 assertions. It uses a local Durable Object, R2 bindings and a test S3 bridge. The earlier management-only run exercised two workspaces without CLI R2 credentials for metadata, saw no TOML on the S3 bridge and recovered from an interrupted pull.
+- Local Worker tests build a 999-item SQL fixture, publish the thousandth Episode and check all GUIDs and the copy history. A subsequent unchanged publication makes zero media HEAD requests. Replacing the fixture descriptions with 4,000 ampersands each exceeds the 64 MiB estimated working budget and leaves the feed unchanged. The budget estimates 4,096 bytes per record plus 24 times the UTF-8 bytes of title, description and website, including drafts. This is an application guard, not a measurement of runtime memory.
+- Local recovery tests simulate restart and failure. On 2026-12-20 a separate disposable Free deployment ran real PITR with a bookmark, undid it, verified delivery after another rewind and downloaded a 110,592-byte SQLite file. RSS included the scheduled Episode 1.681 seconds after its requested time. The CLI verified audio and range delivery. Worker, namespace and bucket removal was verified. The download check inspected the SQLite header only. No SQLite file import was attempted.
 
 ## Automated Cloudflare test
 
@@ -28,6 +18,11 @@ Run from the repository root on a trusted checkout with Bun, Node.js (tested wit
 bun install --frozen-lockfile
 bun run test:live
 ```
+
+For optional exercises, choose one invocation per deployment.
+
+- `bun run test:live --recovery` adds bookmark rewind, undo, resume, media verification and a SQLite download.
+- `bun run test:live --scale` adds a second Show with up to 1,000 synthetic Episodes. It exercises the ordinary copy boundary, unpublished staging, CLI rebuilds, incremental additions, a full check, an edit, withdrawal, PITR and a second-Show isolation check. Allow substantial time and quota for thousands of real R2 operations. Run this separately from routine checks.
 
 Supply these variables through the process environment. Keep values out of logs and version control.
 
@@ -42,6 +37,8 @@ The [scenario](../packages/cli/integration/live.ts) builds the CLI and uses the 
 A zero exit requires successful checks and verified cloud cleanup. On failure, read the stage and prefix in the output. After Ctrl-C, allow cleanup to finish. A hard kill, lost connectivity or revoked permission can leave resources behind. Inspect only the printed prefix with `cf workers list`, `cf durable-objects namespaces list` and `cf r2 buckets list --name-contains <prefix>`. Check ownership before removing anything. Inspect the corresponding ignored local run directory for temporary secrets after a hard kill. A new run always uses a fresh prefix.
 
 ## Adding one Episode to a published archive
+
+The following measurements used schema 1.
 
 On 2026-12-20, a disposable Free-plan test at `06eb4c5` used real R2 buckets, a SQLite Show Durable Object, the private copier and workers.dev delivery. A temporary authenticated fixture populated existing source and delivery objects, published records, delivery references and a complete baseline RSS. This bypassed bulk publication during setup. Each Episode had its own TOML, GUID and copy of the same 1,167-byte synthetic MP3. Before each measurement the public feed contained the expected distinct GUIDs. A stale baseline during setup prompted a fresh deployment for the 999-Episode case.
 
