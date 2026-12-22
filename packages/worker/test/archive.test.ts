@@ -1,8 +1,9 @@
 import { test, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { fixture, feed, copier, id, ep } from "./publication-fixture";
-import { prepareCandidate } from "../src/candidate";
+import { prepareCandidate, checkBudget, renderBudget } from "../src/candidate";
 import { publish } from "../src/publication";
+import { selectedShow } from "../src/versions";
 import { newGuid } from "@castloop/domain";
 
 test(
@@ -61,6 +62,41 @@ test(
       } as unknown as Env;
       expect(await publish(f.storage, fake, id, "acceptance")).toBe("applied");
       expect(head).not.toHaveBeenCalled();
+      // Exercise one due release at archive size without staging the previous 999 sources.
+      const originalInstant = sql
+        .exec<{
+          instant_ms: number;
+        }>("SELECT instant_ms FROM episode_versions WHERE episode_id=? AND revision=(SELECT current_revision FROM episodes WHERE episode_id=?)", last, last)
+        .one().instant_ms;
+      const due = Date.now() + 60000;
+      sql.exec("UPDATE episode_versions SET instant_ms=? WHERE episode_id=?", due, last);
+      sql.exec("UPDATE episodes SET status='scheduled',published_revision=NULL WHERE episode_id=?", last);
+      sql.exec("DELETE FROM delivery_refs WHERE target=?", last);
+      await copier.reset();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(due);
+      try {
+        await f.instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(await copier.history()).toEqual(["/" + id + "/" + last + "/audio.mp3"]);
+      expect((await feed())!.match(/<item>/g)).toHaveLength(1000);
+      sql.exec("UPDATE episode_versions SET instant_ms=? WHERE episode_id=?", originalInstant, last);
+
+      const show = selectedShow(sql, "current")!.metadata;
+      sql.exec("UPDATE episode_versions SET description=?", "Show notes & links. ".repeat(100));
+      expect(checkBudget(sql, show)).toBeLessThan(renderBudget);
+      expect(await publish(f.storage, fake, id, "acceptance")).toBe("applied");
+      expect((await feed())!.match(/<item>/g)).toHaveLength(1000);
+      sql.exec("UPDATE episode_versions SET publish=0 WHERE episode_id=?", last);
+      sql.exec("UPDATE episode_versions SET description=?", "&".repeat(2000));
+      const escaped = prepareCandidate(sql, id, Date.now());
+      if (escaped.state !== "ready") throw Error("Expected escaped feed");
+      expect(escaped.feed.match(/<item>/g)).toHaveLength(999);
+      expect(escaped.feed).not.toContain(last);
+      const estimate = checkBudget(sql, show);
+      sql.exec("UPDATE episode_versions SET description='' WHERE episode_id=?", last);
+      expect(estimate - checkBudget(sql, show)).toBe(24 * 2000);
       const before = await feed();
       sql.exec("UPDATE episode_versions SET description=?", "&".repeat(4000));
       expect(await publish(f.storage, fake, id, "acceptance")).toBe("failed");
