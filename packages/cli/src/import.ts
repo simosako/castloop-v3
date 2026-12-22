@@ -1,0 +1,252 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  audioFilename, audioTypes, checkEpisodeReadiness, checkShowReadiness, episodeIdPattern, episodeSchema,
+  newGuid, newId, parseToml, readImportFeed, resolvePublicationTime, showIdPattern, showSchema, stringifyToml,
+  type Show,
+} from "@castloop/domain";
+import { Downloads, limits } from "./download";
+import { UsageError } from "./errors";
+import { inspectAudio, inspectCover } from "./media";
+import { preflightMetadata } from "./metadata";
+import { installPulledFile } from "./workspace";
+
+type Asset = { path: string; sha256: string; size: number };
+type Item = { position: number; episode_id: string; guid: string; is_permalink: boolean; toml: string; audio?: Asset };
+type Inventory = {
+  version: 1; source: string; timezone: string; snapshot_sha256: string;
+  show_id: string; toml: string; cover?: Asset; items: Item[];
+};
+type Issue = { severity: "warning" | "error"; path: string; message: string; episode_id?: string; position?: number };
+type Options = { timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
+type Feed = ReturnType<typeof readImportFeed>;
+
+function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
+function digest(bytes: Buffer) { return createHash("sha256").update(bytes).digest("hex"); }
+function validateZone(zone?: string): asserts zone is string {
+  try {
+    if (!zone || /^[+-]/.test(zone)) throw Error();
+    new Intl.DateTimeFormat("en", { timeZone: zone }).format(0);
+  } catch { throw new UsageError("Specify --timezone with a valid IANA name"); }
+}
+
+function inventoryFor(source: string, timezone: string, bytes: Buffer, feed: Feed): Inventory {
+  const show_id = newId("show");
+  const ids = new Set<string>();
+  const items = feed.episodes.map((episode, index) => {
+    let episode_id = newId("episode");
+    while (ids.has(episode_id)) episode_id = newId("episode");
+    ids.add(episode_id);
+    return { position: index + 1, episode_id, guid: episode.guid ?? newGuid(), is_permalink: episode.is_permalink,
+      toml: show_id + "/" + episode_id + "/episode.toml" };
+  });
+  return { version: 1, source, timezone, snapshot_sha256: digest(bytes), show_id, toml: show_id + "/show.toml", items };
+}
+
+function verifyInventory(plan: Inventory, feed: Feed) {
+  const invalid = new UsageError("Import inventory conflicts with the saved RSS or workspace paths. Start in a fresh directory.");
+  if (plan.version !== 1 || !showIdPattern.test(plan.show_id) || plan.toml !== plan.show_id + "/show.toml" ||
+      !Array.isArray(plan.items) || plan.items.length !== feed.episodes.length) throw invalid;
+  const ids = new Set<string>();
+  const paths = new Set([plan.show_id + "/cover.jpg", plan.show_id + "/cover.png"]);
+  if (plan.cover && !paths.has(plan.cover.path)) throw invalid;
+  plan.items.forEach((item, i) => {
+    const original = feed.episodes[i];
+    const base = plan.show_id + "/" + item.episode_id + "/";
+    if (item.position !== i + 1 || !episodeIdPattern.test(item.episode_id) || ids.has(item.episode_id) ||
+        item.toml !== base + "episode.toml" || item.is_permalink !== original.is_permalink ||
+        (original.guid ? original.guid !== item.guid : !/^urn:uuid:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item.guid)) ||
+        (item.audio && !audioTypes.some(type => item.audio!.path === base + audioFilename(type)))) throw invalid;
+    ids.add(item.episode_id);
+  });
+}
+
+async function writeDraft(path: string, data: Record<string, unknown>) {
+  try { await writeFile(path, stringifyToml(data), { flag: "wx" }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+}
+
+async function snapshot(dir: string, downloads: Downloads, source?: string, timezone?: string) {
+  const path = join(dir, "inventory.json"), rss = join(dir, "source.xml");
+  const save = (plan: Inventory) => installPulledFile(path, Buffer.from(JSON.stringify(plan, null, 2) + "\n"), false);
+  const parse = (bytes: Buffer, zone: string) => readImportFeed(new TextDecoder("utf8", { fatal: true }).decode(bytes), zone);
+  if (await Bun.file(path).exists()) {
+    const plan: Inventory = JSON.parse(await readFile(path, "utf8"));
+    if (source !== undefined && (plan.source !== source || plan.timezone !== timezone))
+      throw new UsageError("Different source URL or timezone. Start in a fresh directory.");
+    validateZone(plan.timezone);
+    const size = (await stat(rss)).size;
+    if (size > limits.rss) throw new UsageError("Saved RSS exceeds 16 MiB");
+    downloads.retain(size);
+    const bytes = await readFile(rss);
+    if (digest(bytes) !== plan.snapshot_sha256) throw new UsageError("Saved RSS changed. Start in a fresh directory.");
+    const feed = parse(bytes, plan.timezone);
+    verifyInventory(plan, feed);
+    return { plan, feed, save };
+  }
+  if (source === undefined || !timezone) throw new UsageError("No import inventory. Run castloop import first.");
+  await mkdir(dir, { recursive: true });
+  const temp = rss + "." + crypto.randomUUID() + ".tmp";
+  await downloads.receive(source, temp, limits.rss);
+  try {
+    const bytes = await readFile(temp);
+    const feed = parse(bytes, timezone);
+    const plan = inventoryFor(source, timezone, bytes, feed);
+    await rename(temp, rss);
+    await save(plan);
+    return { plan, feed, save };
+  } finally { await unlink(temp).catch(() => {}); }
+}
+
+export async function prepareImport(root: string, source: string | undefined, options: Options, request?: Downloads["request"]) {
+  const preparing = source !== undefined;
+  if (preparing) validateZone(options.timezone);
+  if (options.delivery) throw new UsageError("--local cannot be combined with --delivery");
+  const max = options.maxDownloadBytes ?? String(limits.total);
+  if (!/^\d+$/.test(max) || !Number.isSafeInteger(+max) || +max <= 0) throw new UsageError("Expected positive --max-download-bytes");
+  const downloads = new Downloads(+max, request);
+  const { plan, feed, save } = await snapshot(join(root, ".castloop", "import"), downloads, source, options.timezone);
+  const showId = plan.show_id;
+  if (options.show && options.show !== showId) throw new UsageError("Show ID differs from the import");
+  const issues: Issue[] = [];
+  function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error") {
+    issues.push({ path, message, severity, episode_id: item?.episode_id, position: item?.position });
+  }
+  const showDir = join(root, showId);
+  if (preparing) await mkdir(showDir, { recursive: true });
+  const showEntries = await readdir(showDir);
+  const expected = new Set(plan.items.map(item => item.episode_id));
+  for (const entry of showEntries) {
+    if (episodeIdPattern.test(entry) && !expected.has(entry)) issue(entry, "Unexpected Episode outside the saved import");
+  }
+  // Reserve retained bytes first, even when a missing earlier item is retried.
+  const retained = new Set<string>();
+  for (const asset of [plan.cover, ...plan.items.map(item => item.audio)]) {
+    if (asset && await Bun.file(join(root, asset.path)).exists()) {
+      downloads.retain((await stat(join(root, asset.path))).size);
+      retained.add(asset.path);
+    }
+  }
+
+  for (const path of [showId + "/cover.original", ...plan.items.map(item => showId + "/" + item.episode_id + "/audio.original")]) {
+    const file = Bun.file(join(root, path));
+    if (await file.exists()) downloads.retain(file.size);
+  }
+
+  let failedDownload = false;
+  async function media<T extends Awaited<ReturnType<typeof inspectCover | typeof inspectAudio>>>(
+    item: Item | undefined, url: string | undefined, inspect: (path: string) => Promise<T>, name: (facts: T) => string,
+  ): Promise<T | undefined> {
+    const base = showId + "/" + (item ? item.episode_id + "/" : "");
+    const kind = item ? "audio" : "cover";
+    const existing = item ? item.audio : plan.cover;
+    const original = join(root, base, kind + ".original");
+    try {
+      if (existing && retained.has(existing.path)) {
+        const facts = await inspect(join(root, existing.path));
+        if (facts.sha256 !== existing.sha256 || facts.size !== existing.size || base + name(facts) !== existing.path)
+          throw new UsageError("File differs from the verified download. Move it aside and retry import.");
+        return facts;
+      }
+      if (await Bun.file(original).exists()) throw new UsageError("Inspect and move aside " + original + " before retrying.");
+      if (!preparing) throw new UsageError("Missing verified download. Retry import.");
+      if (!url) throw new UsageError("Missing or ambiguous " + kind + " URL in RSS");
+      const temp = join(root, base, "." + crypto.randomUUID() + ".tmp");
+      const size = await downloads.receive(url, temp, limits[kind]);
+      let facts;
+      try { facts = await inspect(temp); }
+      catch (error) {
+        await rename(temp, original);
+        throw new UsageError(message(error) + ". Original saved at " + original);
+      }
+      const path = base + name(facts);
+      if (await Bun.file(join(root, path)).exists() || (existing && existing.sha256 !== facts.sha256)) {
+        await unlink(temp);
+        downloads.used -= size;
+        throw new UsageError("Conflicting file or changed source at " + path + ". Inspect it before retrying.");
+      }
+      await rename(temp, join(root, path));
+      const asset = { path, sha256: facts.sha256, size };
+      if (item) item.audio = asset;
+      else plan.cover = asset;
+      await save(plan);
+      return facts;
+    } catch (error) {
+      if (!(error instanceof UsageError)) failedDownload = true;
+      issue(base + kind, message(error), item);
+    }
+  }
+
+  for (const warning of feed.warnings) issue(plan.toml, warning, undefined, "warning");
+  const cover = await media(undefined, feed.cover, inspectCover, f => f.mime === "image/png" ? "cover.png" : "cover.jpg");
+  let show: Show = { schema_version: 1, id: showId };
+  const path = join(root, plan.toml);
+  if (preparing) {
+    const draft = { schema_version: 1, id: showId, ...feed.show };
+    // Complete an untouched draft after a failed cover download, never overwrite an edit.
+    const artwork = plan.cover?.path.split("/")[1];
+    if (artwork && await Bun.file(path).exists() && await readFile(path, "utf8") === stringifyToml(draft))
+      await installPulledFile(path, Buffer.from(stringifyToml({ ...draft, artwork })), false);
+    else await writeDraft(path, { ...draft, artwork });
+  }
+  try {
+    const [file] = await preflightMetadata([{ path, showId, kind: "show" }]);
+    show = showSchema.parse(parseToml(new TextDecoder().decode(file.bytes)));
+    if (show.publish !== false) issue(plan.toml, "Set publish = false until upload verification succeeds");
+    if (show.timezone !== plan.timezone) issue(plan.toml, "Restore the import timezone");
+    if (plan.cover && showId + "/" + show.artwork !== plan.cover.path) issue(plan.toml, "Set artwork to " + plan.cover.path.split("/")[1]);
+    for (const problem of checkShowReadiness(show, cover)) issue(plan.toml + ":" + problem.path, problem.message);
+  } catch (error) { issue(plan.toml, message(error)); }
+
+  for (const item of plan.items) {
+    const original = feed.episodes[item.position - 1];
+    for (const warning of original.warnings) issue(item.toml, warning, item, "warning");
+    for (const error of original.errors) issue(item.toml, error, item);
+    const path = join(root, item.toml);
+    if (preparing) {
+      await mkdir(join(showDir, item.episode_id), { recursive: true });
+      await writeDraft(path, { schema_version: 1, id: item.episode_id, show_id: showId, ...original.metadata });
+    }
+    const audio = await media(item, original.audio, inspectAudio, f => audioFilename(f.mime));
+    try {
+      const [file] = await preflightMetadata([{ path, showId, episodeId: item.episode_id, kind: "episode" }]);
+      const episode = episodeSchema.parse(parseToml(new TextDecoder().decode(file.bytes)));
+      if (episode.publish !== true) issue(item.toml, "Imported Episodes must have publish = true", item);
+      if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
+      for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }))
+        issue(item.toml + ":" + problem.path, problem.message, item);
+      if (episode.published_at) {
+        const instant = resolvePublicationTime(episode.published_at, plan.timezone);
+        const saved = original.metadata.published_at;
+        if (instant > Date.now()) issue(item.toml, "Future publication times cannot be imported", item);
+        if (saved && instant !== resolvePublicationTime(saved, plan.timezone)) issue(item.toml, "Restore the original publication instant", item);
+      }
+    } catch (error) { issue(item.toml, message(error), item); }
+  }
+  return { plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
+}
+
+export async function importCommand(source: string | undefined, options: Options) {
+  if (source === "upload") throw new UsageError("Import upload is not available in this build");
+  const stage = source === undefined ? "check.local" : "import";
+  let result;
+  try { result = await prepareImport(process.cwd(), source, options); }
+  catch (error) {
+    if (!options.json) throw error;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
+    console.log(JSON.stringify({ version: 1, stage, total: null, issues: [{ severity: "error", message: message(error) }],
+      next_action: "Review the error and retry in the same workspace unless the source changed.", exit_code: process.exitCode }));
+    return;
+  }
+  const { plan, issues, total_bytes, exit_code } = result;
+  const next_action = exit_code ? "Correct the reported errors. Retry import for missing files and run castloop check --local." : null;
+  process.exitCode = exit_code;
+  if (options.json) console.log(JSON.stringify({ version: 1, stage, show_id: plan.show_id, total: plan.items.length,
+    total_bytes, issues, next_action, exit_code }));
+  else {
+    console.log(stage + " " + plan.show_id + " — " + plan.items.length + " Episodes, " + total_bytes + " bytes");
+    for (const issue of issues) console.log(issue.severity + " " + (issue.position ? "#" + issue.position + " " : "") + issue.path + ": " + issue.message);
+    console.log(next_action ?? "Local validation passed. No data uploaded.");
+  }
+}

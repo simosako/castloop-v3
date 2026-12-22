@@ -1208,3 +1208,17 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
     expect(calls).toEqual(["/v1/capabilities","/v1/capabilities"]);
   } finally {server.stop(true);await rm(root,{recursive:true,force:true});}
 });
+
+test("offline import dispatch and local check reject invalid options without configuration", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-import-cli-"));
+  const run = cliCommand(root, {});
+  try {
+    expect((await run("import", "--help")).output).toContain("--max-download-bytes");
+    for (const args of [["import", "upload"], ["import","https://example.org", "--timezone","Invalid/City"],
+      ["check","--local","--delivery"], ["check","--local"]]) {
+      const result = await run(...args, "--json");
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.output).exit_code).toBe(2);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

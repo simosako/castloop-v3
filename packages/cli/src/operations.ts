@@ -101,6 +101,7 @@ export async function uploadAudio(root: string, showId: string, episodeId: strin
   try {
   if (!showIdPattern.test(showId) || !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
   const inspected = await inspectAudio(path);
+  if (inspected.mime !== "audio/mpeg") throw new UsageError("This upload command currently supports MP3 only");
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");

@@ -1,5 +1,18 @@
 # Migration and restore
 
+## Prepare a podcast from another host (development branch)
+
+In a fresh directory, run the following with your public RSS URL and the IANA timezone you want to use.
+
+```sh
+castloop import https://example.org/podcast/rss --timezone Asia/Tokyo
+castloop check --local
+```
+
+Both commands support `--json`. Preparation needs network access to the source, but no Cloudflare credentials. The local check reads only the workspace. The CLI saves the RSS and inventory under `.castloop/import/` and writes editable TOML and media under the generated Show ID. Keep this directory private. The default combined download limit is 64 GiB. Use `--max-download-bytes` to change it.
+
+Keep the source unchanged during preparation. Repeat the same import command after an interruption to reuse verified files and keep your TOML edits. If the podcast changes, start in a fresh directory. Inspect warnings about omitted fields, converted descriptions and generated GUIDs. Resolve all errors and repeat the local check. Keep the Show unpublished and each imported Episode enabled. A successful local check does not publish or upload anything. Bulk registration is pending in this branch. Do not use ordinary push to register imported episodes because it would assign new GUIDs.
+
 ## Custom-domain migration
 
 For custom-domain migration, first configure the delivery bucket domain and cache, the management zone-purge credential, and matching custom origins in both Workers. Publish at least one Episode so the preflight can check an existing MP3 with HEAD and a one-byte range. `castloop delivery migrate <show> --to <https-origin>` asks for confirmation and submits a revision-bound change. The server checks custom-domain access, cache status and purge access before accepting it. It writes the full new feed, purges affected caches and commits the new origin before workers.dev starts returning per-Show 301 redirects. MP3 object keys and Episode GUIDs stay unchanged.

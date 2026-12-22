@@ -28,3 +28,16 @@ test("day bounds exclude the complete Show-local date across DST transitions", (
   expect(resolveListBound("2026-12-31", "Asia/Tokyo", "after")).toBe(Date.parse("2026-12-31T15:00Z"));
   expect(resolveListBound("2026-03-08T10:00:00.0001+09:00", zone, "before")).toBe(Date.parse("2026-03-08T01:00:00.001Z"));
 });
+
+test("RSS offsets retain both occurrences of the same local hour through TOML", async () => {
+  const { rssPublicationTime, stringifyToml } = await import("../src");
+  for (const offset of ["-0400","-0500"]) {
+    const source = "Sun, 01 Nov 2026 01:30:00 " + offset;
+    const value = rssPublicationTime(source, "America/New_York");
+    const serialized = stringifyToml({ date: value });
+    expect(serialized).toContain("01:30:00" + offset.slice(0,3) + ":00");
+    expect(resolvePublicationTime(date(serialized.split(" = ")[1]), "America/New_York")).toBe(Date.parse(source));
+  }
+  for (const bad of ["", "01 Nov 2026 01:30:00", "31 Feb 2026 01:30:00 GMT"])
+    expect(() => rssPublicationTime(bad, "Asia/Tokyo")).toThrow();
+});

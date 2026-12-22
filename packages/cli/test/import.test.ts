@@ -1,0 +1,110 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+import { Downloads, publicResponse } from "../src/download";
+import { prepareImport } from "../src/import";
+import { initWorkspace } from "../src/workspace";
+
+const source = "https://example.org/rss";
+const zone = { timezone: "Asia/Tokyo" };
+const xml = `<rss><channel><title>Demo</title><description>About</description><link>https://example.org/</link>
+<itunes:category text="Technology"/><itunes:explicit>false</itunes:explicit><language>ja</language>
+<itunes:image href="https://example.org/pic"/>
+<item><title>First</title><description>Text</description><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+<enclosure url="https://example.org/audio1"/></item>
+<item><title>Second</title><guid>0003</guid><description>Text</description><pubDate>Wed, 25 Mar 2020 22:00:00 GMT</pubDate>
+<enclosure url="https://example.org/audio2"/></item></channel></rss>`;
+const cover = PNG.sync.write(new PNG({ width: 1400, height: 1400 }), { colorType: 2 });
+const temp = () => mkdtemp(join(tmpdir(), "castloop-import-"));
+
+test("offline retry reuses the snapshot, verified media and generated identities and keeps local edits", async () => {
+  const root = await temp();
+  const calls: string[] = [];
+  let interrupted = true;
+  const request = async (url: string) => {
+    calls.push(url);
+    if (url === source) return new Response(xml);
+    if (url.endsWith("pic")) return new Response(new Uint8Array(cover));
+    if (url.endsWith("audio2") && interrupted) throw Error("interrupted");
+    return new Response(await readFile(join(import.meta.dir, url.endsWith("audio1") ? "fixture.mp3" : "fixture.m4a")));
+  };
+  try {
+    await expect(prepareImport(root, source, { timezone: "bad" }, request)).rejects.toThrow("IANA");
+    expect(calls).toEqual([]);
+    const first = await prepareImport(root, source, zone, request);
+    expect(first.exit_code).toBe(1);
+    const [one, two] = first.plan.items;
+    expect(one.guid).toStartWith("urn:uuid:");
+    expect(one.is_permalink).toBeFalse();
+    expect(two.guid).toBe("0003");
+    expect(two.is_permalink).toBeTrue();
+    expect(await readdir(join(root, first.plan.show_id, two.episode_id))).toEqual(["episode.toml"]);
+    const path = join(root, one.toml);
+    const edit = (await readFile(path, "utf8")).replace("First","Edited");
+    expect(edit).toContain("2020-03-25T07:00:00+09:00");
+    await writeFile(path, edit);
+    calls.length = 0;
+    interrupted = false;
+    await expect(prepareImport(root, source, { timezone: "UTC" }, request)).rejects.toThrow("Different");
+    await expect(prepareImport(root, source + "2", zone, request)).rejects.toThrow("Different");
+    const retry = await prepareImport(root, source, zone, request);
+    expect(retry.issues.filter(i => i.severity === "error")).toEqual([]);
+    expect(retry.exit_code).toBe(0);
+    expect(calls).toEqual(["https://example.org/audio2"]);
+    expect(retry.plan.items[0]).toEqual(one);
+    expect(retry.plan.items[1].audio!.path).toEndWith("/audio.m4a");
+    expect(await readFile(path,"utf8")).toBe(edit);
+    await initWorkspace(root);
+    const check = () => prepareImport(root, undefined, {}, async () => { throw Error("unexpected network"); });
+    expect((await check()).exit_code).toBe(0);
+    await writeFile(path, edit.replace("2020-", "2099-"));
+    const invalid = await check();
+    expect(invalid.issues.some(i => i.message.includes("Future"))).toBeTrue();
+    expect(invalid.issues.some(i => i.message.includes("original publication"))).toBeTrue();
+    await writeFile(path, edit.replace(one.episode_id, two.episode_id));
+    expect((await check()).issues.some(i => i.message.includes("identity"))).toBeTrue();
+    await writeFile(path, edit);
+    const media = join(root, one.audio!.path);
+    await writeFile(media, Buffer.concat([await readFile(media), Buffer.alloc(10)]));
+    expect((await check()).issues.some(i => i.message.includes("differs"))).toBeTrue();
+    await writeFile(join(root, ".castloop/import/source.xml"), xml + " ");
+    await expect(check()).rejects.toThrow("Saved RSS changed");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("public downloads pin DNS and check every redirect including IP literals", async () => {
+  const resolver = async () => ["8.8.8.8"];
+  for (const address of ["127.1", "169.254.169.254", "[::1]", "[::ffff:127.0.0.1]", "192.168.1.2", "10.0.0.1", "user:password@example.org"]) {
+    let calls = 0;
+    await expect(publicResponse(source, async (_, ip) => {
+      calls++;
+      expect(ip).toBe("8.8.8.8");
+      return Response.redirect("https://" + address + "/");
+    }, resolver)).rejects.toThrow();
+    expect(calls).toBe(1);
+  }
+  let calls = 0;
+  await expect(publicResponse(source, async () => { calls++; return Response.redirect(source); }, resolver)).rejects.toThrow("five");
+  expect(calls).toBe(6);
+  await expect(publicResponse(source, async () => new Response("bad"), async () => ["8.8.8.8", "172.16.1.1"])).rejects.toThrow("nonpublic");
+});
+
+test("decoded stream and retained bytes determine limits, with or without a correct length", async () => {
+  const root = await temp();
+  try {
+    for (const headers of [new Headers(), new Headers({ "content-length": "1" })]) {
+      const downloads = new Downloads(10, async () => new Response(new ReadableStream({
+        start(c) { c.enqueue(Buffer.from("abc")); c.enqueue(Buffer.from("def")); c.close(); },
+      }), { headers }));
+      const path = join(root,"part");
+      await expect(downloads.receive(source, path, 5)).rejects.toThrow("5 bytes");
+      expect(downloads.used).toBe(0);
+      downloads.retain(5);
+      await expect(downloads.receive(source, path, 6)).rejects.toThrow("--max-download-bytes");
+      expect(downloads.used).toBe(5);
+      expect(await readdir(root)).toEqual([]);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

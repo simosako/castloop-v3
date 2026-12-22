@@ -82,3 +82,21 @@ test("cover inspection decodes RGB JPEG/PNG and rejects alpha", async () => {
     await expect(inspectCover(alpha)).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+// One second of synthesized sine, ffmpeg -f lavfi -i sine=duration=1 -c:a aac -b:a 32k fixture.{m4a,aac}
+test("detects original AAC formats despite misleading filenames and rejects truncated files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-aac-"));
+  try {
+    for (const [suffix, mime] of [["m4a", "audio/mp4"], ["aac", "audio/aac"]] as const) {
+      const bytes = await readFile(join(import.meta.dir, "fixture." + suffix));
+      const path = join(root, "wrong.mp3");
+      await writeFile(path, bytes);
+      const result = await inspectAudio(path);
+      expect(result.mime).toBe(mime);
+      expect(result.duration_ms).toBeGreaterThanOrEqual(990);
+      expect(result.duration_ms).toBeLessThan(1100);
+      await writeFile(path, bytes.subarray(0, -1));
+      await expect(inspectAudio(path)).rejects.toThrow();
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

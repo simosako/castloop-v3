@@ -12,7 +12,9 @@ async function assertWorkspace(root: string): Promise<void> {
 }
 
 export async function initWorkspace(root: string): Promise<void> {
-  await mkdir(join(root, ".castloop")); // Refuse to overwrite existing configuration.
+  const dir = join(root, ".castloop");
+  await mkdir(dir, { recursive: true });
+  if ((await readdir(dir)).some(name => name !== "import")) throw new Error("Workspace already exists");
   await writeFile(join(root, ".castloop", "config.toml"), "# Nonsecret installation configuration\n", { flag: "wx" });
   await writeFile(join(root, ".castloop", "state.json"), '{"version":1,"shows":{}}\n', { flag: "wx" });
 }

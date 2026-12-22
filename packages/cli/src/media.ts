@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
-import { parseFile, parseStream } from "music-metadata";
+import { parseStream, parseBlob } from "music-metadata";
 import { imageSize } from "image-size";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
+import type { AudioMime } from "@castloop/domain";
 import { UsageError } from "./errors";
 
 const MAX_AUDIO_BYTES = 1024 * 1024 * 1024;
@@ -52,7 +53,7 @@ async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<vo
     if (declaredSize > audioEnd - start) throw new UsageError("MP3 is truncated: its declared audio data exceeds the file size");
     const declaredFrames = flags & 1 ? first.readUInt32BE(offset + 8) : 0;
     if (declaredFrames >= 4 && declaredSize > frameSize) {
-      // parseFile normally stops after the Xing header and cannot see damaged
+      // The metadata reader normally stops after the Xing header and cannot see damaged
       // later frame headers. Scan only the declared MPEG bytes after that frame,
       // keeping trailing ID3 or other tags out of the frame count.
       const source = createReadStream(path, { start: start + frameSize, end: start + declaredSize - 1 });
@@ -69,36 +70,81 @@ async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<vo
   } finally { await file.close(); }
 }
 
+// A fast-start MP4 can retain duration metadata even after losing media bytes.
+async function checkMp4Size(path: string, size: number) {
+  const file = await open(path, "r");
+  const header = Buffer.alloc(16);
+  let media = false;
+  try {
+    for (let i = 0; i < size;) {
+      const { bytesRead } = await file.read(header, 0, 16, i);
+      const n = header.readUInt32BE();
+      const length = n === 1 ? Number(header.readBigUInt64BE(8)) : n || size - i;
+      const min = n === 1 ? 16 : 8;
+      if (bytesRead < min || length < min || i + length > size) throw new UsageError("Truncated MP4 box");
+      if (header.toString("ascii", 4, 8) === "mdat" && length > min) media = true;
+      i += length;
+    }
+    if (!media) throw new UsageError("Missing MP4 media data");
+  } finally { await file.close(); }
+}
+
 /** Inspect metadata and hash a local file; upload must verify the same digest again. */
-export async function inspectAudio(path: string): Promise<{ mime: "audio/mpeg"; size: number; duration_ms: number; sha256: string }> {
+export async function inspectAudio(path: string): Promise<{ mime: AudioMime; size: number; duration_ms: number; sha256: string }> {
   const before = await stat(path);
-  if (!before.isFile() || before.size <= 0 || before.size > MAX_AUDIO_BYTES) throw new UsageError("MP3 must be a nonempty file no larger than 1 GiB");
-  let format: Awaited<ReturnType<typeof parseFile>>["format"];
-  let warnings: Awaited<ReturnType<typeof parseFile>>["quality"]["warnings"];
-  try { const metadata = await parseFile(path, { duration: true, skipCovers: true }); format = metadata.format; warnings = metadata.quality.warnings; }
+  if (!before.isFile() || before.size <= 0 || before.size > MAX_AUDIO_BYTES) throw new UsageError("Audio must be a nonempty file no larger than 1 GiB");
+  let format: Awaited<ReturnType<typeof parseBlob>>["format"];
+  let warnings: Awaited<ReturnType<typeof parseBlob>>["quality"]["warnings"];
+  // Omit the filename so the reader probes the bytes even for a misleading suffix.
+  try {
+    const metadata = await parseBlob(Bun.file(path).slice(0, before.size, "application/octet-stream"), { duration: true, skipCovers: true });
+    format = metadata.format;
+    warnings = metadata.quality.warnings;
+  }
   catch (error) {
     if (error && typeof error === "object" && "syscall" in error) throw error;
-    throw new UsageError(`Invalid MP3: ${error instanceof Error ? error.message : String(error)}`);
+    throw new UsageError(`Invalid audio: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (format.container !== "MPEG" || !/^MPEG .* Layer 3$/.test(format.codec ?? "") || !format.hasAudio || format.hasVideo) {
-    throw new UsageError("Expected an MP3 audio file");
-  }
+  const tracks = format.trackInfo;
+  let mime: AudioMime;
+  if (!format.hasAudio || format.hasVideo) throw new UsageError("Expected audio without video");
+  if (format.container === "MPEG" && /^MPEG .* Layer 3$/.test(format.codec ?? "")) mime = "audio/mpeg";
+  else if (format.container?.startsWith("ADTS/") && format.codec === "AAC") mime = "audio/aac";
+  else if (tracks.length && tracks.every(t => t.codecId === "mp4a" && t.codecName === "MPEG-4/AAC" && t.audio)) mime = "audio/mp4";
+  else throw new UsageError("Expected MP3 or AAC in MP4 or ADTS");
+
   // music-metadata can recover a partial duration after an invalid MPEG frame.
   // Do not ignore this specific audio-header error; unrelated tag warnings may
   // still describe playable audio and must not be treated as frame corruption.
   if (warnings.some(warning => warning.message === "Parse error: Cannot determine bit-rate" || /^Frame \d+corrupt: negative frameDataLeft$/.test(warning.message))) {
     throw new UsageError("Invalid MP3: an invalid or unsupported MPEG audio frame was detected");
   }
-  await checkDeclaredMpegSize(path, before.size);
+  if (mime === "audio/mpeg") await checkDeclaredMpegSize(path, before.size);
+  if (mime === "audio/mp4") await checkMp4Size(path, before.size);
   const duration_ms = Math.round((format.duration ?? 0) * 1000);
-  if (!Number.isSafeInteger(duration_ms) || duration_ms <= 0) throw new UsageError("MP3 duration is missing or invalid");
+  if (!Number.isSafeInteger(duration_ms) || duration_ms <= 0) throw new UsageError("Audio duration is missing or invalid");
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  let remaining = 0;
+  let header = Buffer.alloc(0);
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+    if (mime !== "audio/aac") continue;
+    const data = header.length ? Buffer.concat([header, chunk]) : chunk;
+    let i = remaining;
+    while (i + 7 <= data.length) {
+      const length = ((data[i+3] & 3) << 11) | (data[i+4] << 3) | (data[i+5] >> 5);
+      if (data[i] !== 255 || (data[i+1] & 0xf6) !== 0xf0 || length < 7) throw new UsageError("Invalid ADTS frame");
+      i += length;
+    }
+    header = data.subarray(i);
+    remaining = Math.max(0, i - data.length);
+  }
+  if (remaining || header.length) throw new UsageError("Truncated ADTS frame");
   const after = await stat(path);
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
     throw new Error("Audio file changed during inspection; try again");
   }
-  return { mime: "audio/mpeg", size: before.size, duration_ms, sha256: hash.digest("hex") };
+  return { mime, size: before.size, duration_ms, sha256: hash.digest("hex") };
 }
 
 function jpegComponents(bytes: Buffer): number {

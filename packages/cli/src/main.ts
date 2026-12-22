@@ -11,6 +11,7 @@ import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, Re
 import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
+import { importCommand } from "./import";
 import { UsageError } from "./errors";
 
 const program = new Command();
@@ -30,6 +31,11 @@ program.hook("preAction", async (_command, action) => {
   else console.error(message);
   throw new CommanderError(1, "castloop.recoveryRequired", message);
 });
+program.command("import <rss-url>").description("Prepare a local podcast import without Cloudflare credentials")
+  .option("--timezone <zone>", "IANA timezone for Show and Episodes")
+  .option("--max-download-bytes <bytes>", "combined download limit (default 64 GiB)")
+  .option("--json", "output a machine-readable report")
+  .action(importCommand);
 program.command("init").description("Initialize a local workspace").action(async () => {
   await initWorkspace(process.cwd());
   console.log("Initialized workspace.");
@@ -126,7 +132,8 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
     console.log(JSON.stringify({ version: 1, shows: reports, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
   }
 });
-program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; delivery?: boolean; json?: boolean }) => {
+program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--local", "validate the saved import offline").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; local?: boolean; delivery?: boolean; json?: boolean }) => {
+  if (options.local) return importCommand(undefined, options);
   try { await checkShows(process.cwd(), options.show, options.delivery, options.json); }
   catch (error) {
     if (!options.json) throw error;

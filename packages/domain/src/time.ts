@@ -62,3 +62,16 @@ export function resolveRelease(input: ReleaseInput, showZone?: string,
     return { timezone, instant_ms: previous.instant_ms };
   return { timezone, instant_ms: resolvePublicationTime(input.published_at, timezone) };
 }
+
+/** Require an explicit RSS offset. Date.parse alone normalizes bad dates or assumes the host zone. */
+export function rssPublicationTime(source: string, timezone: string) {
+  const parts = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*)?(\d{1,2})\s+([a-z]{3})\s+(\d{4})\s+(\d\d:\d\d(?::\d\d)?)\s+(GMT|UT|UTC|[+-]\d\d:?\d\d)$/i.exec(source.trim());
+  if (!parts) throw Error("Missing or ambiguous RSS pubDate");
+  const month = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ").indexOf(parts[2].toLowerCase()) + 1;
+  const offset = /^[+-]/.test(parts[5]) ? parts[5] : "Z";
+  const instant = Temporal.Instant.from(parts[3] + "-" + String(month).padStart(2,"0") + "-" + parts[1].padStart(2,"0") + "T" + parts[4] + offset);
+  const zoned = instant.toZonedDateTimeISO(timezone);
+  const value = publicationValue(publicationText(zoned)!);
+  if (resolvePublicationTime(value, timezone) !== instant.epochMilliseconds) throw Error("Publication instant changed");
+  return value;
+}
