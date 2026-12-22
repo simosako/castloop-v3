@@ -270,7 +270,7 @@ Keep each phase on the feature branch and commit tested changes separately. Test
 | [CLI operations](../../packages/cli/src/operations.ts#L108-L117) | High | Remove the full Show check currently called before audio upload. Validate the Show and affected Episode directly. Keep R2 credentials for media |
 | [Show listing](../../packages/worker/src/index.ts#L587) | Medium | Test delimiter listing with only the trailing-slash object, after restore and after media cleanup. Verify SQLite filters abandoned creations |
 | [Checks](../../packages/worker/src/show.ts#L73-L117) and cleanup | High | Page full media checks across invocations, retain revision consistency and protect selected media. Exclude TOML from the new media ledger |
-| [Export](../../packages/worker/src/export.ts) and [restore](../../packages/worker/src/restore.ts) | High | Remove JSON snapshot handling. Implement same-Show PITR and document optional SQLite download |
+| [Former export implementation](https://github.com/simosako/castloop-v3/blob/06eb4c51da83e2d7da4c66a2eee7fd98b399f0f3/packages/worker/src/export.ts) and [restore](../../packages/worker/src/restore.ts) | High | Remove JSON snapshot handling. Implement same-Show PITR and document optional SQLite download |
 | Scheduling, routing and redirects | Medium | Replace reliance on selected TOML keys for withdrawal and finish. Keep read-only behavior while forwarding |
 | Media transport and delivery | Low | Retain direct uploads, copier, public paths, range support and CDN behavior |
 
@@ -393,9 +393,4 @@ Run the [phase checks](#implementation-phases-and-exit-criteria) and the release
 
 ## Migration review checkpoint
 
-The [approved migration design](migration.md) remains the record of migration goals. Its [Goldfish resolution](reviews/migration/goldfish_review_report.md) paused during A3. The original recommendations in that report predate the following decisions. No resolution batch has been applied.
-
-- **A3.** The administrator selected CLI-controlled batches for large media copies and SQLite confirmation of completed copies. Verify the revision and all copies before publishing the complete feed. Explicit recovery starts over. The earlier chained Alarm proposal is superseded. Batch size remains provisional.
-- **A5.** Import published Episodes only. Preserve original publication instants, report future dates as validation errors and set Episode publication on. Keep the Show unpublished until verification and explicit authorization. The original proposal to schedule future imports is superseded.
-- **Reuse.** Preserve the RSS conversion, GUID and permalink rules, media format decisions, offline workspace, redirect requirements and review evidence.
-- **Resume.** After schema 2 implementation and Free deployment verification, revisit A3 and A5 first. Update the registration, version guard, retry, backup and redirect-finish proposals that depend on R2 TOML references. Resume the remaining [consolidated actions](reviews/migration/consolidated_review_report.md) from their current dispositions. Keep unrelated decisions intact.
+The [migration review](reviews/migration/goldfish_review_report.md) resumed after schema 2 verification and closed on 2026-12-23. The [migration design](migration.md) records the approved protocol 3 changes, published-only import, confirmed CLI rebuild and transfer controls. This document describes the v0.3.0 baseline.

@@ -1,5 +1,27 @@
 # Goldfish Annotated Review Report
 
+Status: resolved
+
+## Resolution · 2026-12-23
+
+The [updated design](../../migration.md) governs implementation. The original findings and proposals below describe the pre-SQLite baseline. Ten fixes were accepted, including revised alternatives, and one contest was upheld. No items remain open. Implementation and verification are separate work.
+
+| ID | Decision |
+| --- | --- |
+| A1 | Require unpublished local and remote state and exact import revisions. Stop on conflicts without an import lock. |
+| A2 | Bound public downloads, redirects and workspace use. Preserve local edits. |
+| A3 | Offer an explicitly confirmed CLI rebuild from Show publication above 101 copies including artwork. No alarm chain. |
+| A4 | Share audio path checks across delivery checks and domain migration. |
+| A5 | Bind retries to the installation and Show. Import published Episodes only. Reject future dates. |
+| A6 | Verify each old URL and the destination separately. Reject loops and pending work before freezing. |
+| A7 | Resolve uncertain receipts first. Re-upload unregistered media and retain normal cleanup. |
+| A8 | Use four states. Atomically disable publication when finish starts. Verify withdrawal before releasing edits. |
+| A9 | Require protocol 3 and preserve v0.3.0 data. Use optional CLI-only zone credentials. |
+| A10 | Clarify terminology, costs, recovery and multi-format test coverage. |
+| A11 | Contest upheld. Keep existing full-check frequency and concurrent-write tests. |
+
+## Original review
+
 **Target:** [docs/designs/migration.md](../../migration.md) (full file, lines 1–215 at `06eb4c5`)
 
 [Consolidated findings](consolidated_review_report.md) · A3 includes the administrator’s additional requirement to support more than 100 Episodes. All changes below are proposals.
