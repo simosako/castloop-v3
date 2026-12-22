@@ -11,3 +11,7 @@ export function newId(kind: "show" | "episode"): string {
 export function newGuid(): string {
   return `urn:uuid:${crypto.randomUUID()}`;
 }
+
+export function reservedShowKey(showId: string, key: string): boolean {
+  return key === `${showId}/` || key === `${showId}/_maintenance/restore.json`;
+}

@@ -4,51 +4,15 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createR2Client, deleteClaimedR2Object, listCandidateShows, putR2Audio, putR2Metadata, readR2Metadata } from "../src/r2";
+import { createR2Client, deleteClaimedR2Object, putR2Audio, putR2Cover } from "../src/r2";
 
-test("reads metadata directly over S3 with the opaque ETag condition", async () => {
-  let conditional = "";
-  let signed = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    conditional = request.headers.get("if-match") ?? "";
-    signed = (request.headers.get("authorization") ?? "").startsWith("AWS4-HMAC-SHA256 ");
-    if (conditional !== '"opaque-etag"') return new Response(null, { status: 412 });
-    return new Response("test", { headers: { etag: '"opaque-etag"', "content-length": "4" } });
-  } });
-  const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
-  const ref = { key: "s-01234567/_versions/x/show.toml", etag: '"opaque-etag"', size: 4, sha256: null };
-  try {
-    expect(new TextDecoder().decode((await readR2Metadata(client, "bucket", ref)).bytes)).toBe("test");
-    expect(conditional).toBe(ref.etag);
-    expect(signed).toBe(true);
-    await expect(readR2Metadata(client, "bucket", { ...ref, size: 5 })).rejects.toThrow("identity or size mismatch");
-    await expect(readR2Metadata(client, "bucket", { ...ref, etag: '"wrong"' })).rejects.toThrow();
-  } finally { client.destroy(); server.stop(true); }
-});
-
-test("discovers and paginates candidate show prefixes", async () => {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    const page = new URL(request.url).searchParams.get("continuation-token");
-    const body = page
-      ? '<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>s-76543210/</Prefix></CommonPrefixes></ListBucketResult>'
-      : '<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><CommonPrefixes><Prefix>s-01234567/</Prefix></CommonPrefixes><CommonPrefixes><Prefix>unrelated/</Prefix></CommonPrefixes></ListBucketResult>';
-    return new Response(body, { headers: { "content-type": "application/xml" } });
-  } });
-  const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
-  try { expect(await listCandidateShows(client, "bucket")).toEqual(["s-01234567", "s-76543210"]); }
-  finally { client.destroy(); server.stop(true); }
-});
-
-test("rejects insecure nonlocal endpoints and oversized TOML", async () => {
+test("rejects insecure nonlocal endpoints", async () => {
   const credentials = { accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test" };
   expect(() => createR2Client({ ...credentials, endpoint: "http://example.com" })).toThrow();
   expect(() => createR2Client({ ...credentials, endpoint: "https://user:pass@example.com" })).toThrow();
-  const client = createR2Client(credentials);
-  try { await expect(readR2Metadata(client, "bucket", { key: "key", etag: '"etag"', size: 256 * 1024 + 1, sha256: null })).rejects.toThrow(); }
-  finally { client.destroy(); }
 });
 
-test("metadata upload uses create-only writes and reuses only identical existing content", async () => {
+test("cover upload uses create-only writes and reuses only identical existing content", async () => {
   let stored: Uint8Array<ArrayBuffer> | undefined;
   let storedDigest = "";
   let conditional = "";
@@ -67,11 +31,11 @@ test("metadata upload uses create-only writes and reuses only identical existing
   const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
   try {
     const bytes = new TextEncoder().encode("schema_version = 1\n");
-    const first = await putR2Metadata(client, "bucket", "show.toml", bytes);
+    const first = await putR2Cover(client,"bucket","cover.png",bytes,"image/png");
     expect(conditional).toBe("*");
     expect(first.size).toBe(bytes.length);
-    expect(await putR2Metadata(client, "bucket", "show.toml", bytes)).toEqual(first);
-    await expect(putR2Metadata(client, "bucket", "show.toml", new TextEncoder().encode("changed"))).rejects.toThrow("different identity or digest");
+    expect(await putR2Cover(client,"bucket","cover.png",bytes,"image/png")).toEqual(first);
+    await expect(putR2Cover(client,"bucket","cover.png",new TextEncoder().encode("changed"),"image/png")).rejects.toThrow("different identity or digest");
     expect(new TextDecoder().decode(stored)).toBe("schema_version = 1\n");
   } finally { client.destroy(); server.stop(true); }
 });

@@ -30,6 +30,8 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Put EGM brainstorming, alternatives, decision history and other working notes in `docs/designs/working-notes/`. Preserve useful history, but label superseded proposals clearly and link to the authoritative design.
 - Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within Castloop. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
 - Use the [approved CLI management design](docs/designs/cli-management.md) for the CLI extension for people and agents. It takes precedence over the MVP design where the extension changes behavior. Keep the [concepts brief](docs/designs/working-notes/cli-management/concepts_brief.md) as decision history.
+- See the [release notes](docs/release-notes.md) for fresh installation and the [recovery guide](docs/migration-and-restore.md) for operating instructions.
+- Use the [approved SQLite metadata design](docs/designs/metadata-storage.md) for schema 2, protocol 2, media verification, Show discovery and PITR. It supersedes conflicting storage and recovery rules in the MVP and CLI designs.
 - When moving or adding documentation, update relative Markdown links and this guide so agents can find the current source of truth.
 
 - Follow the [Castloop agent guide](skills/castloop/SKILL.md) when managing an installation through the CLI.

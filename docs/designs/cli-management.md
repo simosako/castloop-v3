@@ -6,6 +6,8 @@
 * **Predecessor:** [Approved concepts brief](working-notes/cli-management/concepts_brief.md)
 * **Baseline:** [Castloop MVP](castloop-mvp.md)
 
+> The [approved SQLite metadata design](metadata-storage.md) supersedes the storage, discovery, protocol and backup rules below for the next release. This document still describes the deployed baseline.
+
 ## Overview
 
 An administrator wants to find the next scheduled Episode, move it to Friday and confirm the scheduled release time. Castloop already publishes scheduled Episodes while the administrator's computer is offline. This extension lets the administrator or an agent manage that schedule from the CLI, including on a computer that has credentials and connection settings but no local copy of the Show.

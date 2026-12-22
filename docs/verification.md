@@ -2,6 +2,49 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
+## SQLite metadata verification
+
+Use a clean persistence directory with the [schema 2 implementation](designs/metadata-storage.md). The earlier schema 1 measurements and historical export tests below are retained for comparison. For current recovery instructions see [migration and restore](migration-and-restore.md).
+
+- The local CLI integration run passed 128 assertions. It uses a local Durable Object, R2 bindings and a test S3 bridge. The earlier management-only run exercised two workspaces without CLI R2 credentials for metadata, saw no TOML on the S3 bridge and recovered from an interrupted pull.
+- Local Worker tests build a 999-item SQL fixture, publish the thousandth Episode and check all GUIDs and the copy history. A subsequent unchanged publication makes zero media HEAD requests. Replacing the fixture descriptions with 4,000 ampersands each exceeds the 64 MiB estimated working budget and leaves the feed unchanged. The budget estimates 4,096 bytes per record plus 24 times the UTF-8 bytes of title, description and website, including drafts. This is an application guard, not a measurement of runtime memory.
+- Local recovery tests simulate restart and failure. On 2026-12-20 a separate disposable Free deployment ran real PITR with a bookmark, undid it, verified delivery after another rewind and downloaded a 110,592-byte SQLite file. RSS included the scheduled Episode 1.681 seconds after its requested time. The CLI verified audio and range delivery. Worker, namespace and bucket removal was verified. The download check inspected the SQLite header only. No SQLite file import was attempted.
+
+### Free deployment with SQLite metadata, 2026-12-22
+
+The disposable test used workers.dev, new R2 buckets, the real copier and two Show Durable Objects. Data came through authenticated protocol 2 operations and real uploads. The archive used short descriptions, one cover and distinct immutable keys for copies of the same 1,167-byte MP3. These are individual client observations. They exclude the separate MP3 upload from the timed addition. Each metadata-only addition was saved with missing audio and became eligible on `audio.set`. Each resulting RSS had exactly the expected distinct GUIDs. The last enclosure URL and every byte of the retrieved file matched.
+
+| Episodes | Baseline publication | Add metadata | Select audio | Final RSS bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 100 → 101 | 28.647 s | 0.616 s | 0.875 s | 49,600 |
+| 499 → 500 | 152.188 s | 0.927 s | 1.227 s | 243,115 |
+| 999 → 1,000 | 271.413 s | 1.289 s | 1.402 s | 485,617 |
+
+The first baseline used 101 ordinary copies including the cover. The other baselines exceeded that limit with the feed still unavailable. Timings include the limit response, a preview abandoned before confirmation and a new confirmed CLI rebuild. Spot checks during those rebuilds saw no feed after 42 and 817 media objects respectively. The earlier schema 1 failures at 500 and 1,000 did not recur.
+
+For the last pair of operations, Cloudflare telemetry showed management Worker CPU of 6 and 2 ms and associated Show DO calls of 288 and 277 ms. These samples include work beyond XML rendering. No per-operation SQLite row or R2 request totals were available. The zero-HEAD assertion for unchanged media comes from local tests. Locally the archive test also simulated a due alarm, checked a 2,000-character description on all 1,000 items and exercised ampersand-heavy descriptions with one excluded item. The Free run does not establish memory headroom for long descriptions or performance with full-sized production MP3s.
+
+At 1,000 items, the full CLI check and a title edit succeeded. Withdrawal reduced the feed to 999 items. Rewinding to the prior bookmark and completing the confirmed rebuild restored 1,000 GUIDs and the original final MP3. A separate read-only inspection of the 1,687,552-byte SQLite download returned `ok` from `PRAGMA quick_check`, schema 2 and 1,000 distinct GUIDs in 1,000 rows. The other Show passed delivery checks after recovery. Its scheduled release had appeared 1.452 seconds after the requested instant.
+
+Earlier attempts failed at initial cover delivery or compatibility checks shortly after deployment. The successful trial included a 60-second wait for new routes. This does not establish the cause of the previous failures. The live run used the working tree during phase F. Later logging and notification changes were covered by local checks only.
+
+### Rendering probe on a separate Free Show
+
+An authenticated, disposable test entrypoint populated 1,000 schema 2 SQLite records with synthetic media references. It ran the production candidate builder with a SQL cursor wrapper that materialized each result and summed `rowsRead`. CPU observations from Cloudflare telemetry include fixture updates, a separate budget calculation, cursor instrumentation and UTF-8 encoding. SQL counts cover only candidate preparation. No R2 objects were copied or RSS uploaded by this probe.
+
+| Description per Episode | Items rendered | RSS bytes | Candidate queries | SQL rows read | Show DO CPU (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 500 ASCII characters including ampersands | 1,000 | 1,059,814 | 1,008 | 6,007 | 1,020 |
+| 2,000 characters of the same text | 1,000 | 2,859,814 | 1,008 | 6,007 | 1,408 |
+| 2,000 ampersands | 1,000 | 10,459,814 | 1,008 | 6,007 | 1,939 |
+| 2,000 ampersands, 500 excluded drafts | 500 | 5,230,314 | 508 | 5,507 | 1,021 |
+
+For the 2,000-character cases, the estimated working size was 52,269,104 bytes, leaving 14,839,760 bytes of the application's 64 MiB budget. This is estimated budget headroom. Actual peak heap usage was unavailable. With 4,000 ampersands per Episode, preflight rejected the estimated 100,269,104 bytes before rendering. The production selection still makes a local SQLite media lookup for each included Episode.
+
+### Scope of verification
+
+Both disposable deployments passed removal checks for Workers, namespaces and buckets. All 184 local tests, TypeScript checks and dry-run bundles passed. The 1,000-item deployment exercised normal changes, full recovery and PITR. Scheduled release at archive size was simulated locally. The invalid-Show withdrawal and missing-source cases were tested locally on smaller fixtures. They have not yet been combined with a 1,000-item Free deployment. Live undo used the small recovery scenario. Neither download proves backup freshness or the ability to restore from a file.
+
 ## Automated Cloudflare test
 
 Run from the repository root on a trusted checkout with Bun, Node.js (tested with 24.24.0) and a Cloudflare test account with R2 and workers.dev enabled. The lockfile supplies `cf` and its Wrangler build dependency. This command creates real resources, briefly publishes synthetic media on workers.dev and consumes account quotas. Keep it out of untrusted pull requests.
@@ -10,6 +53,11 @@ Run from the repository root on a trusted checkout with Bun, Node.js (tested wit
 bun install --frozen-lockfile
 bun run test:live
 ```
+
+For optional exercises, choose one invocation per deployment.
+
+- `bun run test:live --recovery` adds bookmark rewind, undo, resume, media verification and a SQLite download.
+- `bun run test:live --scale` adds a second Show with up to 1,000 synthetic Episodes. It exercises the ordinary copy boundary, unpublished staging, CLI rebuilds, incremental additions, a full check, an edit, withdrawal, PITR and a second-Show isolation check. Allow substantial time and quota for thousands of real R2 operations. Run this separately from routine checks.
 
 Supply these variables through the process environment. Keep values out of logs and version control.
 
@@ -22,6 +70,22 @@ The keys must cover newly created test buckets. Use a dedicated test account to 
 The [scenario](../packages/cli/integration/live.ts) builds the CLI and uses the [provisioning helper](../scripts/live/cloud.ts) to create two buckets and three Workers under a random `cl-live-` prefix. It checks authentication, draft validation, cover bytes, scheduling, search, preview, stale edits, automatic release, RSS, MP3 bytes, ranges, withdrawal and GUID continuity after republication. Allow several minutes. The small fixture keeps this separate from the large-file and archive measurements below.
 
 A zero exit requires successful checks and verified cloud cleanup. On failure, read the stage and prefix in the output. After Ctrl-C, allow cleanup to finish. A hard kill, lost connectivity or revoked permission can leave resources behind. Inspect only the printed prefix with `cf workers list`, `cf durable-objects namespaces list` and `cf r2 buckets list --name-contains <prefix>`. Check ownership before removing anything. Inspect the corresponding ignored local run directory for temporary secrets after a hard kill. A new run always uses a fresh prefix.
+
+## Adding one Episode to a published archive
+
+The following measurements used schema 1.
+
+On 2026-12-20, a disposable Free-plan test at `06eb4c5` used real R2 buckets, a SQLite Show Durable Object, the private copier and workers.dev delivery. A temporary authenticated fixture populated existing source and delivery objects, published records, delivery references and a complete baseline RSS. This bypassed bulk publication during setup. Each Episode had its own TOML, GUID and copy of the same 1,167-byte synthetic MP3. Before each measurement the public feed contained the expected distinct GUIDs. A stale baseline during setup prompted a fresh deployment for the 999-Episode case.
+
+The last Episode used the unchanged management operations in order, with the TOML and audio already staged. Times are client-observed wall time for one request each, excluding setup and uploads. Both writes were accepted in each case. The first operation expected a missing-audio validation issue. The second had no validation issues.
+
+| Published → intended | `metadata.batch` | `audio.set` | Observed public RSS | New MP3 |
+| --- | --- | --- | --- | --- |
+| 100 → 101 | 2.650 s, blocked | 2.073 s, applied | 101 unique GUIDs | 200, identical bytes |
+| 499 → 500 | 7.759 s, failed | 3.941 s, failed | 499 original GUIDs | 404 |
+| 999 → 1,000 | 25.861 s, failed | 30.318 s, failed | 999 original GUIDs | 404 |
+
+Both failures recorded `delivery_failed` on the feed during the metadata operation. The audio operation still reported failed delivery. These observations do not establish the exact first failing archive size. A separate diagnostic in the same Show Durable Object issued R2 GET and HEAD calls in groups of eight Episodes. Cloudflare returned “Too many API requests by single Worker invocation” with 993 reads completed when the first error surfaced. Other requests were in flight. The [Free internal service limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests) is 1,000 per invocation. The existing [candidate preparation](../packages/worker/src/candidate.ts#L131-L155) alone needs 1,002 reads for 500 complete Episodes and 2,002 for 1,000, including Show and cover. This establishes a read constraint independent of bulk copying. The normal API exposed only a generic delivery error. XML rendering CPU was not isolated.
 
 ## Installation guide walkthrough
 

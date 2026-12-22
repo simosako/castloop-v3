@@ -4,7 +4,9 @@
 
 **Serverless podcast hosting on Cloudflare.** Castloop lets independent podcasters host a public podcast in their own Cloudflare account and publish it to podcast apps with RSS and MP3 delivery.
 
-You manage Shows and Episodes from a standalone command-line tool. Metadata is written in TOML; Castloop stores source files in private R2 buckets and publishes a feed, cover art, and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
+You manage Shows and Episodes from a standalone command-line tool. Edit metadata in TOML or with CLI commands. Each Show stores its metadata in SQLite on a Cloudflare Durable Object. Private R2 storage holds the original media. Castloop publishes the feed, cover art and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
+
+**Fresh installation required.** Use a matching protocol 2 CLI and Workers on new resources. Keep schema 1 deployments separate. See the [upgrade notes](docs/release-notes.md).
 
 ## What Castloop provides
 

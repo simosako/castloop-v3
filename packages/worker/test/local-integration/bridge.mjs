@@ -16,6 +16,8 @@ export class LocalCopier extends WorkerEntrypoint {
 let loseCompletionResponse = false;
 let loseClaimResponse = false;
 let loseOperationResponse = false;
+let interruptPull = false;
+let tomlRequests = 0;
 let fixtureDeleteCount = 0;
 
 // R2 CopyObject has no local S3 endpoint. Replace only this outbound request,
@@ -41,21 +43,22 @@ export class ShowDO extends RealShowDO {
   // identities, references, and all cleanup eligibility checks remain intact.
   ageFixtureAssets() {
     const sql = this.ctx.storage.sql;
-    const records = sql.exec("SELECT object_key, record_json FROM source_assets").toArray();
-    this.ctx.storage.transactionSync(() => {
-      for (const row of records) {
-        const asset = JSON.parse(row.record_json);
-        asset.stored_at = Date.now() - 3 * 86400000;
-        sql.exec("UPDATE source_assets SET record_json = ? WHERE object_key = ?", JSON.stringify(asset), row.object_key);
-      }
-    });
-    return records.length;
+    return sql.exec("UPDATE source_assets SET stored_at_ms=?",Date.now()-3*86400000).rowsWritten;
   }
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/__local-fixture/interrupt-pull" && request.method==="POST") {
+      interruptPull=true;
+      return Response.json({ok:true});
+    }
+    if (url.pathname==="/__local-fixture/toml-requests") return Response.json({count:tomlRequests});
+    if (url.pathname.endsWith(".toml")) {
+      tomlRequests++;
+      return new Response("Unexpected TOML transfer",{status:400});
+    }
     if (url.pathname === "/__local-fixture/lose-completion" && request.method === "POST") {
       loseCompletionResponse = true;
       return Response.json({ ok: true });
@@ -77,6 +80,11 @@ export default {
     }
     if (!url.pathname.startsWith("/test-bucket/")) {
       const response = await management.fetch(request, env, ctx);
+      if (interruptPull && url.pathname.endsWith("/snapshot") && response.ok) {
+        interruptPull=false;
+        const page=await response.json();
+        return Response.json({...page,entries:page.entries.slice(0,1),next_cursor:"interrupted"});
+      }
       if (loseOperationResponse && request.method === "POST" && /^\/v1\/shows\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/operations$/.test(url.pathname) && response.ok) {
         loseOperationResponse = false;
         return new Response("simulated lost accepted operation response", { status: 503 });

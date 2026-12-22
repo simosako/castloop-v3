@@ -1,36 +1,10 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
-import { assertSourceOwnership, copyMediaObject, readMetadataSource, verifySourceRef } from "../src/objects";
+import { assertSourceOwnership, copyMediaObject, verifySourceRef } from "../src/objects";
 
 const showId = "s-01234567";
 const operationId = "12345678-1234-4234-8234-123456789abc";
-const owner = { kind: "show_toml" as const, showId, operationId };
-
-test("checks exact owner, operation, object identity and TOML digest", async () => {
-  const key = `${showId}/_versions/${operationId}/show.toml`;
-  const text = `schema_version = 1\nid = "${showId}"\npublish = false\n`;
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), b => b.toString(16).padStart(2, "0")).join("");
-  const object = await env.MANAGEMENT_BUCKET.put(key, text);
-  const ref = { key, etag: object!.httpEtag, size: new TextEncoder().encode(text).length, sha256: hash };
-  expect((await verifySourceRef(env.MANAGEMENT_BUCKET, ref, owner)).key).toBe(key);
-  expect(await readMetadataSource(env.MANAGEMENT_BUCKET, ref, owner)).toBe(text);
-  await expect(readMetadataSource(env.MANAGEMENT_BUCKET, { ...ref, sha256: "0".repeat(64) }, owner)).rejects.toThrow("digest");
-  await expect(readMetadataSource(env.MANAGEMENT_BUCKET, { ...ref, size: ref.size + 1 }, owner)).rejects.toThrow("identity");
-  await expect(verifySourceRef(env.MANAGEMENT_BUCKET, { ...ref, etag: '"wrong"' }, owner)).rejects.toThrow("identity");
-  expect(() => assertSourceOwnership(key, { ...owner, showId: "s-76543210" })).toThrow();
-  expect(() => assertSourceOwnership(key.replace("show.toml", "../show.toml"), owner)).toThrow();
-});
-
-test("rejects metadata whose contents name another show", async () => {
-  const key = `${showId}/_versions/${operationId}/show.toml`;
-  const text = 'schema_version = 1\nid = "s-76543210"\n';
-  const bytes = new TextEncoder().encode(text);
-  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
-  const object = await env.MANAGEMENT_BUCKET.put(key, bytes);
-  await expect(readMetadataSource(env.MANAGEMENT_BUCKET, { key, etag: object!.httpEtag, size: bytes.length, sha256 }, owner)).rejects.toThrow("Show ID");
-});
-
 test("rejects a media reference whose stored digest differs or is missing", async () => {
   const episodeId = "e-01234567", key = `${showId}/${episodeId}/_versions/${operationId}/audio.mp3`;
   const audioOwner = { kind: "audio" as const, showId, episodeId, operationId };

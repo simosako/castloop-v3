@@ -1,13 +1,13 @@
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type Operation } from "@castloop/domain";
-import { collectSnapshot, fetchCheck, fetchInventory, fetchSnapshotPage, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
+import { canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV2 as Operation } from "@castloop/domain";
+import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
 import { RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, savePendingOperation } from "./workspace";
 import { inspectAudio, inspectCover } from "./media";
-import { createR2Client, listCandidateShows, listR2ShowObjects, putR2Audio, putR2Cover, readR2Metadata } from "./r2";
+import { createR2Client, listR2ShowObjects, putR2Audio, putR2Cover } from "./r2";
 import { UsageError } from "./errors";
 
 export function deliveryCheck(showId: string) {
@@ -54,11 +54,12 @@ export async function inventoryShows(root: string, onlyShow?: string, json = fal
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
   const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
+  if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   let failures = 0;
   const reports: Record<string, unknown>[] = [];
   try {
-    const shows = onlyShow ? [onlyShow] : await listCandidateShows(client, config.management_bucket);
+    const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
     for (const showId of shows) {
       const issues: { key: string; message: string }[] = [];
       const issue = (key: string, message: string) => { issues.push({ key, message }); failures++; if (!json) console.error(`${key}: ${message}`); };
@@ -89,7 +90,7 @@ export async function inventoryShows(root: string, onlyShow?: string, json = fal
         }
       } catch (error) { const message = error instanceof Error ? error.message : String(error); issue(showId, message); reports.push({ show_id: showId, issues, error: { message } }); }
     }
-    if (!shows.length && !json) console.log("No show prefixes found.");
+    if (!shows.length && !json) console.log("No Shows found.");
     if (failures) { if (!json) console.error("Inventory is incomplete; resolve skipped objects before cleanup."); process.exitCode = 1; }
     if (json) console.log(JSON.stringify({ version: 1, shows: reports, exit_code: process.exitCode ?? 0 }));
   } finally { client.destroy(); }
@@ -103,17 +104,17 @@ export async function uploadAudio(root: string, showId: string, episodeId: strin
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
+  await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   try {
-    const snapshot = await collectSnapshot(showId, cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor));
-    if (snapshot.show.deleted || !snapshot.episodes.some(episode => episode.episode_id === episodeId && !episode.deleted)) throw new Error("Show or episode does not exist or is deleted");
-    const check = await fetchCheck(config.management_url, secrets.admin_token, showId);
-    if (check.revision !== snapshot.revision) throw new Error("Show changed during upload preparation; retry");
-    const showIssues = check.issues.filter(issue => issue.severity === "error" && (issue.path === "show" || issue.path.startsWith("show.")));
+    const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
+    const check = await detail(config.management_url,secrets.admin_token,showId);
+    if (check.revision!==snapshot.revision) throw new Error("Show changed during upload preparation; retry");
+    const showIssues = check.issues.filter(issue=>issue.severity==="error");
     if (showIssues.length) throw new UsageError(`Show is invalid: ${showIssues.map(issue => `${issue.path}: ${issue.message}`).join("; ")}`);
     operationId = crypto.randomUUID();
     const ref = await putR2Audio(client, config.management_bucket, `${showId}/${episodeId}/_versions/${operationId}/audio.mp3`, path, inspected);
-    const operation: Operation = { protocol_version: 1, operation_id: operationId, expected_revision: snapshot.revision, action: "audio.set",
+    const operation: Operation = { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, action: "audio.set",
       payload: { episode_id: episodeId, audio: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, duration_ms: inspected.duration_ms } } };
     await savePendingOperation(root, showId, operation);
     receiptSaved = true;
@@ -148,11 +149,11 @@ export async function deleteEntity(root: string, showId: string, episodeId: stri
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
-  const snapshot = await collectSnapshot(showId, cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor));
-  if (episodeId && !snapshot.episodes.some(entry => entry.episode_id === episodeId)) throw new Error("Episode not found");
+  await requireGuards(config.management_url,secrets.admin_token,showId);
+  const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
   if (json && !yes) throw new CancelledOperation("Confirmation required; pass --yes in JSON mode");
   await confirmAction(episodeId ? `Delete episode ${episodeId} from ${showId}?` : `Delete show ${showId} and all its episodes?`, yes);
-  const common = { protocol_version: 1 as const, operation_id: crypto.randomUUID(), expected_revision: snapshot.revision };
+  const common = { protocol_version: 2 as const, operation_id: crypto.randomUUID(), expected_revision: snapshot.revision };
   const operation: Operation = episodeId ? { ...common, action: "episode.delete", payload: { episode_id: episodeId, confirmed: true } }
     : { ...common, action: "show.delete", payload: { confirmed: true } };
   operationId = operation.operation_id;
@@ -184,17 +185,16 @@ export async function uploadCover(root: string, showId: string, path: string, js
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
+  await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   try {
-    const snapshot = await collectSnapshot(showId, cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor));
-    if (snapshot.show.deleted) throw new Error("Show is deleted");
-    const source = await readR2Metadata(client, config.management_bucket, snapshot.show.metadata);
-    const show = showSchema.parse(parseToml(new TextDecoder("utf-8", { fatal: true }).decode(source.bytes)));
+    const snapshot = await detail(config.management_url,secrets.admin_token,showId);
+    const show = showSchema.parse(parseToml(snapshot.toml));
     const name = show.artwork;
     if (!name || !/^[^/\\]+\.(?:jpe?g|png)$/i.test(name) || (inspected.mime === "image/png") !== /\.png$/i.test(name)) throw new UsageError("Show artwork must specify a matching JPEG or PNG filename; push show.toml first");
     operationId = crypto.randomUUID();
     const ref = await putR2Cover(client, config.management_bucket, `${showId}/_versions/${operationId}/${name}`, bytes, inspected.mime);
-    const operation: Operation = { protocol_version: 1, operation_id: operationId, expected_revision: snapshot.revision, action: "cover.set",
+    const operation: Operation = { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, action: "cover.set",
       payload: { logical_name: name, cover: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, width: inspected.width, height: inspected.height, color: "rgb", alpha: false } } };
     await savePendingOperation(root, showId, operation);
     receiptSaved = true;
@@ -245,13 +245,8 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
-  let shows: string[];
-  if (onlyShow) shows = [onlyShow];
-  else {
-    if (!config.account_id || !config.management_bucket || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("R2 account, bucket and credentials are required to discover shows");
-    const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
-    try { shows = await listCandidateShows(client, config.management_bucket); } finally { client.destroy(); }
-  }
+  if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
+  const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
   let status = 0;
   const checks: { show_id: string; result?: CheckResult; delivery_probes?: Awaited<ReturnType<typeof probeDelivery>>; error?: string }[] = [];
   const log = (message: string) => { if (!json) console.log(message); };
@@ -276,7 +271,7 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
       if (delivery) entry.delivery_probes = await probeDelivery(result, log);
     } catch (error) { entry.error = error instanceof Error ? error.message : String(error); report(`${showId}: ${entry.error}`); status = Math.max(status, 1); }
   }
-  if (!shows.length) log("No show prefixes found.");
+  if (!shows.length) log("No Shows found.");
   if (json) console.log(JSON.stringify({ version: 1, checks, exit_code: status }));
   if (status) process.exitCode = status;
 }
@@ -288,6 +283,7 @@ export async function changeDelivery(root: string, showId: string, target: strin
   if (!showIdPattern.test(showId)) throw new UsageError("Invalid show ID");
   const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
+  await requireGuards(config.management_url,secrets.admin_token,showId);
   const check = await fetchCheck(config.management_url, secrets.admin_token, showId);
   const destination = target ?? (check.pending_delivery_base ? check.delivery_base : check.previous_delivery_base);
   if (!destination) throw new Error("No previous delivery origin is available");
@@ -296,7 +292,7 @@ export async function changeDelivery(root: string, showId: string, target: strin
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash || url.origin !== destination) throw new UsageError("Destination must be an HTTPS origin");
   if (json && !yes) throw new CancelledOperation("Confirmation required; pass --yes in JSON mode");
   await confirmAction(`Change ${showId} delivery from ${check.delivery_base} to ${destination}?`, yes);
-  const operation: Operation = { protocol_version: 1, operation_id: crypto.randomUUID(), expected_revision: check.revision,
+  const operation: Operation = { protocol_version: 2, operation_id: crypto.randomUUID(), expected_revision: check.revision,
     action: "delivery.set", payload: { target_base: destination, confirmed: true } };
   operationId = operation.operation_id;
   await savePendingOperation(root, showId, operation);
@@ -321,10 +317,13 @@ export async function recoverShow(root: string, showId: string, episodeId?: stri
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
-  const snapshot = await collectSnapshot(showId, cursor => fetchSnapshotPage(config.management_url!, secrets.admin_token!, showId, cursor));
-  if (episodeId && !snapshot.episodes.some(entry => entry.episode_id === episodeId)) throw new Error("Episode not found");
+  await requireGuards(config.management_url,secrets.admin_token,showId);
+  const snapshot = await detail(config.management_url,secrets.admin_token,showId).catch(error=>{
+    if(error instanceof RejectedOperationError && error.status===404) return fetchCheck(config.management_url!,secrets.admin_token!,showId);
+    throw error;
+  });
   operationId = crypto.randomUUID();
-  const result = await submitRecovery(config.management_url, secrets.admin_token, showId, { protocol_version: 1, operation_id: operationId, expected_revision: snapshot.revision, ...(episodeId ? { episode_id: episodeId } : {}) });
+  const result = await submitRecovery(config.management_url, secrets.admin_token, showId, { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, ...(episodeId ? { episode_id: episodeId } : {}) });
   if (result.issues.some(item => item.severity === "error") || result.delivery === "blocked") process.exitCode = 2;
   else if (result.delivery === "failed" || result.delivery === "pending") process.exitCode = 1;
   if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, result, exit_code: process.exitCode ?? 0 }));

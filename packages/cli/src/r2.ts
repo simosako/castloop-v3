@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { Transform } from "node:stream";
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
-import { showIdPattern, type ObjectRef } from "@castloop/domain";
+import { reservedShowKey, showIdPattern, type ObjectRef } from "@castloop/domain";
 
 export interface R2Connection { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string; endpoint?: string }
 
@@ -48,30 +48,7 @@ async function readR2Bounded(client: S3Client, bucket: string, ref: ObjectRef, l
   return { bytes, etag: result.ETag };
 }
 
-export async function readR2Metadata(client: S3Client, bucket: string, ref: ObjectRef): Promise<{ bytes: Uint8Array; etag: string }> {
-  return readR2Bounded(client, bucket, ref, 256 * 1024);
-}
-
-/** Discover candidates; DO state still decides whether each show exists. */
-export async function listCandidateShows(client: S3Client, bucket: string): Promise<string[]> {
-  const result = new Set<string>();
-  const seen = new Set<string>();
-  let token: string | undefined;
-  do {
-    const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, Delimiter: "/", ContinuationToken: token }));
-    for (const entry of page.CommonPrefixes ?? []) {
-      const prefix = entry.Prefix;
-      if (prefix?.endsWith("/") && showIdPattern.test(prefix.slice(0, -1))) result.add(prefix.slice(0, -1));
-    }
-    const next = page.IsTruncated ? page.NextContinuationToken : undefined;
-    if (page.IsTruncated && (!next || seen.has(next))) throw new Error("R2 listing pagination did not advance");
-    if (next) seen.add(next);
-    token = next;
-  } while (token);
-  return [...result].sort();
-}
-
-/** Prepare one immutable TOML object; a retry can reuse only an identical body. */
+/** Reuse an existing cover only when its contents match. */
 async function putR2Bytes(client: S3Client, bucket: string, key: string, bytes: Uint8Array, contentType: string, limit: number): Promise<ObjectRef> {
   if (!bucket || !key || bytes.length > limit) throw new Error("Invalid object size, key or bucket");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -93,21 +70,11 @@ async function putR2Bytes(client: S3Client, bucket: string, key: string, bytes: 
   return ref;
 }
 
-export async function putR2Metadata(client: S3Client, bucket: string, key: string, bytes: Uint8Array): Promise<ObjectRef> {
-  return putR2Bytes(client, bucket, key, bytes, "application/toml", 256 * 1024);
-}
-
 export async function putR2Cover(client: S3Client, bucket: string, key: string, bytes: Uint8Array, mime: "image/jpeg" | "image/png"): Promise<ObjectRef> {
   if (!bytes.length) throw new Error("Cover is empty");
   return putR2Bytes(client, bucket, key, bytes, mime, 20 * 1024 * 1024);
 }
 
-export async function putR2RestoreEnvelope(client: S3Client, bucket: string, key: string, bytes: Uint8Array): Promise<ObjectRef> {
-  if (!bytes.length) throw new Error("Restore envelope is empty");
-  return putR2Bytes(client, bucket, key, bytes, "application/json", 16 * 1024 * 1024);
-}
-
-/** Stream a create-only audio object, binding the request body to the inspected digest. */
 export async function putR2Audio(client: S3Client, bucket: string, key: string, path: string, inspected: { size: number; sha256: string }): Promise<ObjectRef> {
   if (!bucket || !key || !Number.isSafeInteger(inspected.size) || inspected.size <= 0 || inspected.size > 1024 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(inspected.sha256)) throw new Error("Invalid audio object identity");
   if (inspected.size > 16 * 1024 * 1024) return putMultipartAudio(client, bucket, key, path, inspected);
@@ -190,6 +157,7 @@ export async function listR2ShowObjects(client: S3Client, bucket: string, showId
       const key = item.Key;
       if (!key || !key.startsWith(prefix) || seen.has(key)) throw new Error("R2 listing returned invalid or duplicate object keys");
       seen.add(key);
+      if (reservedShowKey(showId, key)) continue;
       try {
         const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
         const sha = head.Metadata?.sha256 ?? null;

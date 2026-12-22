@@ -1,13 +1,13 @@
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { episodeIdPattern, showIdPattern, episodeInfoSchema, episodePageSchema, episodeQuerySchema, showInfoSchema,
-  MAX_REQUEST_BYTES, oversizedToml, previewRequestSchema, previewResponseSchema, guardedOperationSchema, parseToml, stringifyToml, episodeSchema,
+import { episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
+  MAX_REQUEST_BYTES, oversizedToml, previewV2Schema, previewResponseSchema, metadataV2Schema, parseToml, stringifyToml, episodeSchema,
   showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
-import { managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
+import { detail, managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
-import { createR2Client, putR2Metadata } from "./r2";
+
 import { assertNoPendingOperations, savePendingOperation, removePendingOperation, removeRejectedReceipt, type PendingOperation } from "./workspace";
 import { deliveryCheck, CancelledOperation, confirmAction } from "./operations";
 import { UsageError } from "./errors";
@@ -19,23 +19,16 @@ interface Options {
   search?: string; before?: string; after?: string;
 }
 
-async function detail(origin: string, token: string, show: string, episode?: string) {
-  const result = episode ? episodeInfoSchema.parse(await managementRequest(origin, token, show, "episodes/" + episode))
-    : showInfoSchema.parse(await managementRequest(origin, token, show, "info"));
-  if (result.show_id !== show || ("episode_id" in result && result.episode_id !== episode)) throw new Error("Resource mismatch");
-  return result;
-}
-
-async function refreshDirect(root: string, origin: string, token: string, receipt: PendingOperation, revision: number) {
+async function refreshDirect(root: string, origin: string, token: string, receipt: PendingOperation, result: SubmissionResult) {
   const { operation, show_id, local_hash } = receipt;
   if (local_hash === null) return "absent";
   if (operation.action !== "metadata.batch" || !local_hash) return "skipped";
   const episode = operation.payload.episodes[0];
-  const ref = (episode ?? operation.payload.show)!.metadata;
+  const revision = result.accepted_revision, ref = result.targets[0]!;
   const current = await detail(origin, token, show_id, episode?.episode_id);
   const path = join(root, show_id, episode ? episode.episode_id + "/episode.toml" : "show.toml");
   if (current.revision < revision || current.sha256 !== ref.sha256 || !await refreshTarget(path, local_hash, current.toml, ref.sha256)) return "skipped";
-  return await recordAcceptedOperation(root, show_id, operation, revision) ? "updated" : "skipped";
+  return await recordAcceptedOperation(root, show_id, operation, revision,result.targets,true) ? "updated" : "skipped";
 }
 
 /** A confirmed response stays authoritative even if local reconciliation fails. */
@@ -45,11 +38,11 @@ export async function finishSubmission(root: string, origin: string, token: stri
   let baseline_updated = false;
   let stage = "local_refresh_failed";
   try {
-    if (result.acceptance !== "unchanged") {
+    if (result.acceptance !== "unchanged" || local_hash === undefined) {
       if (local_hash === undefined) {
-        baseline_updated = await recordAcceptedOperation(root, show_id, operation, result.accepted_revision);
+        baseline_updated = await recordAcceptedOperation(root, show_id, operation, result.accepted_revision,result.targets);
       } else {
-        local_refresh = await refreshDirect(root, origin, token, receipt, result.accepted_revision);
+        local_refresh = await refreshDirect(root, origin, token, receipt, result);
         baseline_updated = local_refresh === "updated";
       }
     }
@@ -166,6 +159,7 @@ async function manage(action: string, show: string, episode: string | undefined,
     const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
     const origin = config.management_url, token = secrets.admin_token;
     if (!origin || !token) throw new Error("Configure the management URL and admin token");
+    await requireGuards(origin,token,show);
     if (action === "list") {
       const page = await list(origin, token, show, opts);
       if (!opts.json) {
@@ -174,7 +168,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       }
       return output({ ...page, episodes: page.episodes.map(withDate) });
     }
-    if (action !== "info") await requireGuards(origin, token, show);
+
     const relative = episode ? episode + "/episode.toml" : "show.toml";
     const observed = action === "info" ? null : await localObservation(root, show, relative);
     const current = await detail(origin, token, show, episode);
@@ -238,14 +232,15 @@ async function manage(action: string, show: string, episode: string | undefined,
     const edit = episode ? { ...guard, episode_id: episode, intent, proposed_at_ms, ...(opts.force ? { confirm_withdrawal: true } : {}) } : guard;
     const payload = <T>(source: T) => episode ? { episodes: [{ ...edit, ...source }] } : { show: { ...edit, ...source }, episodes: [] };
     if (oversizedToml(toml)) throw new RejectedOperationError("Preview TOML exceeds 256 KiB (UTF-8)", 413, "preview_too_large");
-    const body = previewRequestSchema.parse({ protocol_version: 1, payload: payload({ toml }) });
+    const body = previewV2Schema.parse({ protocol_version: 2, payload: payload({ toml }) });
     if (Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BYTES) throw new RejectedOperationError("Preview exceeds 1 MiB", 413, "preview_too_large");
     const preview = previewResponseSchema.parse(await managementRequest(origin, token, show, "preview", body));
     const proposed_at = proposed_at_ms === null ? null : formatTime(proposed_at_ms);
     if (opts.dryRun) {
       if (!opts.json && proposed_at) console.log("Publication time:", proposed_at);
       if (!opts.json) for (const c of preview.changes) console.log(c.fields.join(", "), "feed:", c.feed, "audio:", c.audio, "consent:", c.consent);
-      return output({ ...preview, proposed_at_ms, proposed_at, toml });
+      if (!opts.json) for (const issue of preview.validation_issues ?? []) console.error(issue.path,issue.message);
+      return output({ ...preview, proposed_at_ms, proposed_at, toml },0,null,preview.validation_issues ?? []);
     }
     for (const change of preview.changes) {
       if (change.consent === "force" && !opts.force) throw new CancelledOperation("Rescheduling a published Episode requires --force");
@@ -254,14 +249,9 @@ async function manage(action: string, show: string, episode: string | undefined,
         await confirmAction("Stop this Show and withdraw all public content", opts.yes);
       }
     }
-    if (!config.account_id || !config.management_bucket || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Configure R2 credentials");
-    const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint,
-      accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
     const operation_id = crypto.randomUUID();
-    const key = [show, ...(episode ? [episode] : []), "_versions", operation_id, episode ? "episode.toml" : "show.toml"].join("/");
-    const ref = await putR2Metadata(client, config.management_bucket, key, new TextEncoder().encode(toml)).finally(() => client.destroy());
-    const op = guardedOperationSchema.parse({ protocol_version: 1, operation_id, expected_revision: current.revision, action: "metadata.batch",
-      payload: { ...payload({ metadata: ref }), ...(!episode && action === "unpublish" ? { confirm_show_stop: true } : {}) } });
+    const op = metadataV2Schema.parse({ protocol_version: 2, operation_id, expected_revision: current.revision, action: "metadata.batch",
+      payload: { ...payload({toml}), ...(!episode && action === "unpublish" ? { confirm_show_stop: true } : {}) } });
     const receipt = await savePendingOperation(root, show, op, observed.local);
     pending = operation_id;
     const result = await submitOperation(origin, token, show, op).catch(async error => {
@@ -281,7 +271,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       if (next && !issue) console.error(next);
     }
     const data = result.acceptance === "unchanged" ? { acceptance: result.acceptance, operation_id, revision: result.revision } :
-      { ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: ref.sha256, local_refresh };
+      { ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: result.targets[0]!.sha256, local_refresh };
     output({ ...data, receipt_retained }, exit, next, issue ? [...validation, issue] : validation);
   } catch (error) { printFailure(command, error, !!opts.json, pending); }
 }

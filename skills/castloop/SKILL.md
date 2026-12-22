@@ -24,3 +24,9 @@ Use the installed CLI from the intended workspace. Keep credentials and private 
 | error | Inspect validation or delivery failure |
 
 The scheduled instant is the earliest start. Processing and podcast app refresh can add delay. Never resubmit solely because the time has passed. A successful reservation exits 0. It does not prove delivery.
+
+## Storage and recovery
+
+Use a protocol 2 CLI with a matching installation. SQLite is authoritative. Pull regenerates TOML. Preserve local edits and compare conflict backups before pushing. For failed delivery inspect `castloop check --show <show> --delivery --json` and retry with `recover` after fixing the cause.
+
+Inspect `castloop restore <show> --status --json` after a disconnect. Follow `data.allowed_actions`. Never replay a rewind automatically. Only use `restore --undo` when available and authorized. Obtain explicit approval for downtime and potential republication before `recover <show> --rebuild` or `restore-resume <show>`. A new attempt verifies media and starts over. Check the feed and pull fresh metadata afterward. Database recovery cannot replace missing private R2 objects. See the [recovery guide](../../docs/migration-and-restore.md).

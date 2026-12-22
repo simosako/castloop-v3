@@ -38,7 +38,9 @@ Push the Show TOML:
 castloop push --show <show-id>
 ```
 
-The draft is saved to the private management bucket. Since the cover image is not uploaded yet, Castloop may report a publication validation issue; that is expected for this draft. Upload a square RGB JPEG or PNG cover image, 1400–3000 pixels per side, without transparency:
+The Show saves the draft in SQLite. Before editing again, run `castloop pull --show <show-id>`. Pull generates TOML from the stored values. Comments and key order can change. If a hash conflict occurs, pull again and compare any local `.bak` with the downloaded file before reapplying your edits. Media stays in R2.
+
+Since the cover image is not uploaded yet, Castloop may report a publication validation issue; that is expected for this draft. Upload a square RGB JPEG or PNG cover image, 1400–3000 pixels per side, without transparency:
 
 ```sh
 castloop show upload-cover <show-id> /path/to/cover.jpg

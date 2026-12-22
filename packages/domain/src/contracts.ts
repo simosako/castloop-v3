@@ -19,37 +19,38 @@ const episodeEdit = z.discriminatedUnion("mode", [
 ]);
 const base = { protocol_version: z.literal(1), operation_id: uuid, expected_revision: safeInteger };
 
+function assetAndDeleteOperations<T extends 1 | 2>(version: T) {
+  const base = { protocol_version: z.literal(version), operation_id: uuid, expected_revision: safeInteger };
+  return [
+    z.strictObject({ ...base, action: z.literal("audio.set"), payload: z.strictObject({
+      episode_id: id, audio: preparedRef, facts: z.strictObject({ mime: z.literal("audio/mpeg"), duration_ms: positive }),
+    }) }),
+    z.strictObject({ ...base, action: z.literal("cover.set"), payload: z.strictObject({
+      logical_name: nonempty, cover: preparedRef,
+      facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
+    }) }),
+    z.strictObject({ ...base, action: z.literal("episode.delete"), payload: z.strictObject({ episode_id: id, confirmed: z.literal(true) }) }),
+    z.strictObject({ ...base, action: z.literal("show.delete"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
+  ] as const;
+}
+
 export const operationSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...base, action: z.literal("metadata.batch"), payload: z.strictObject({
     show: showEdit.optional(), episodes: z.array(episodeEdit).refine(items => new Set(items.map(x => x.episode_id)).size === items.length, "Episode IDs must be unique"), confirm_show_stop: z.literal(true).optional(),
   }) }),
-  z.strictObject({ ...base, action: z.literal("audio.set"), payload: z.strictObject({
-    episode_id: id, audio: preparedRef, facts: z.strictObject({ mime: z.literal("audio/mpeg"), duration_ms: positive }),
-  }) }),
-  z.strictObject({ ...base, action: z.literal("cover.set"), payload: z.strictObject({
-    logical_name: nonempty, cover: preparedRef,
-    facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
-  }) }),
-  z.strictObject({ ...base, action: z.literal("episode.delete"), payload: z.strictObject({ episode_id: id, confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("show.delete"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
+  ...assetAndDeleteOperations(1),
   z.strictObject({ ...base, action: z.literal("delivery.set"), payload: z.strictObject({ target_base: nonempty, confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("restore"), payload: z.strictObject({ snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) }) }),
-  z.strictObject({ ...base, action: z.literal("restore-resume"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
 ]);
 export type Operation = z.infer<typeof operationSchema>;
-export const recoverRequestSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, expected_revision: safeInteger, episode_id: id.optional() });
+export const recoverRequestSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, expected_revision: safeInteger, episode_id: id.optional() });
 export type RecoverRequest = z.infer<typeof recoverRequestSchema>;
-export const restoreRequestSchema = z.strictObject({ ...base, snapshot: preparedRef, replace: z.boolean(), confirmed: z.literal(true) });
-export type RestoreRequest = z.infer<typeof restoreRequestSchema>;
-export const restoreResumeRequestSchema = z.strictObject({ ...base, confirmed: z.literal(true) });
-export type RestoreResumeRequest = z.infer<typeof restoreResumeRequestSchema>;
 const cleanupKeys = z.array(nonempty).min(1).max(100).refine(keys => new Set(keys).size === keys.length, "Duplicate keys");
-export const cleanupClaimSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, older_than_days: positive,
+export const cleanupClaimSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, older_than_days: positive,
   candidates: z.array(objectRefSchema).min(1).max(100).refine(refs => new Set(refs.map(ref => ref.key)).size === refs.length, "Duplicate keys") });
-export const cleanupCompleteSchema = z.strictObject({ protocol_version: z.literal(1), operation_id: uuid, keys: cleanupKeys });
+export const cleanupCompleteSchema = z.strictObject({ protocol_version: z.literal(2), operation_id: uuid, keys: cleanupKeys });
 export type CleanupClaim = z.infer<typeof cleanupClaimSchema>;
 export type CleanupComplete = z.infer<typeof cleanupCompleteSchema>;
-export const inventoryRegisterSchema = z.strictObject({ protocol_version: z.literal(1), objects: z.array(objectRefSchema).min(1).max(100)
+export const inventoryRegisterSchema = z.strictObject({ protocol_version: z.literal(2), objects: z.array(objectRefSchema).min(1).max(100)
   .refine(refs => new Set(refs.map(ref => ref.key)).size === refs.length, "Duplicate keys") });
 export type InventoryRegister = z.infer<typeof inventoryRegisterSchema>;
 
@@ -72,7 +73,7 @@ export function canonicalJson(value: unknown): string {
   throw new Error("Value is not JSON");
 }
 
-export async function operationFingerprint(showId: string, operation: Operation): Promise<string> {
+export async function operationFingerprint(showId: string, operation: Operation | MutationV2): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson({ ...operation, show_id: showId }));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -96,7 +97,7 @@ export type EpisodeQuery = z.infer<typeof episodeQuerySchema>;
 export const episodePageRequestSchema = episodeQuerySchema.extend({ cursor: nonempty.optional(), limit: positive.max(100).optional() });
 export const episodeCursorSchema = z.strictObject({
   version: z.literal(1), show_id: showId, query_hash: digest, observed_at_ms: safeInteger,
-  revision: safeInteger, delivery_hash: digest, offset: safeInteger,
+  revision: safeInteger, delivery_hash: digest, offset: safeInteger, last_id: id,
 });
 export const episodeSummarySchema = z.strictObject({
   episode_id: id, title: z.string().nullable(), episode_number: positive.nullable(),
@@ -108,17 +109,17 @@ const showState = {
   withdrawal: z.enum(["pending", "blocked", "failed", "applied"]).nullable(),
 };
 export const episodePageSchema = z.strictObject({
-  ...protocol, ...showState, observed_at_ms: safeInteger, episodes: z.array(episodeSummarySchema).max(100),
+  protocol_version: z.literal(2), ...showState, observed_at_ms: safeInteger, episodes: z.array(episodeSummarySchema).max(100),
   next_cursor: nonempty.nullable(),
 });
 export const showInfoSchema = z.strictObject({
-  ...protocol, ...showState, sha256: digest, toml: nonempty, feed_url: nonempty.nullable(),
+  protocol_version: z.literal(2), ...showState, sha256: digest, toml: nonempty, feed_url: nonempty.nullable(),
   counts: z.record(episodeStatusSchema, safeInteger),
   next_reservation: episodeSummarySchema.extend({ status: z.literal("scheduled"), published_at_ms: safeInteger }).nullable(),
   issues: z.array(issue),
 });
 export const episodeInfoSchema = z.strictObject({
-  ...protocol, ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
+  protocol_version: z.literal(2), ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
   audio: z.strictObject({ mime: z.literal("audio/mpeg"), size: positive, duration_ms: positive }).nullable(),
   audio_url: nonempty.nullable(), feed_url: nonempty.nullable(), issues: z.array(issue),
 });
@@ -158,10 +159,10 @@ export const previewRequestSchema = z.strictObject({
 });
 const effect = z.enum(["none", "write", "remove"]);
 export const previewResponseSchema = z.strictObject({
-  ...protocol, observed_at_ms: safeInteger, changes: z.array(z.strictObject({
+  protocol_version: z.literal(2), observed_at_ms: safeInteger, changes: z.array(z.strictObject({
     episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect,
     consent: z.enum(["none", "yes", "force"]),
-  })),
+  })), validation_issues: z.array(issue).optional(),
 });
 export const guardedResponseSchema = z.discriminatedUnion("acceptance", [
   z.strictObject({ ...protocol, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted"]),
@@ -180,3 +181,70 @@ export function hasMetadataGuards(operation: Operation): boolean {
     (operation.payload.show?.mode === "update" || operation.payload.episodes.some(item => item.mode === "update")) &&
     guardedOperationSchema.safeParse(operation).success;
 }
+
+// Protocol 2 exchanges inline TOML. Only media operations carry private R2 refs.
+export const MANAGEMENT_PROTOCOL = 2;
+export const MAX_MEDIA_PROBES = 50;
+const v2 = { protocol_version: z.literal(MANAGEMENT_PROTOCOL) };
+export const capabilitiesV2Schema = z.strictObject(v2);
+const inlineToml = nonempty.refine(text => !oversizedToml(text), "TOML exceeds 256 KiB");
+const inlineBatch = guardedBatch({ toml: inlineToml }).refine(validTargets, "Invalid or duplicate targets");
+const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
+export const previewV2Schema = z.strictObject({ ...v2, payload: inlineBatch }).refine(fitsEnvelope, "Preview exceeds 1 MiB");
+export const metadataV2Schema = z.strictObject({
+  ...base, ...v2, action: z.literal("metadata.batch"), payload: inlineBatch,
+}).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
+export type MetadataV2 = z.infer<typeof metadataV2Schema>;
+
+export const mutationV2Schema = z.union([metadataV2Schema, ...assetAndDeleteOperations(2),
+  z.strictObject({...base,...v2,action:z.literal("delivery.set"),payload:z.strictObject({target_base:nonempty,confirmed:z.literal(true)})})]);
+export type MutationV2 = z.infer<typeof mutationV2Schema>;
+
+const targetHash = z.strictObject({ episode_id: id.nullable(), sha256: digest });
+export const metadataResultV2Schema = z.strictObject({
+  ...v2, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted", "unchanged"]),
+  accepted_revision: positive, targets: z.array(targetHash), validation_issues: z.array(issue),
+  delivery: z.enum(["applied", "scheduled", "pending", "blocked", "failed"]),
+});
+const pageV2 = { ...v2, show_id: showId, revision: positive, next_cursor: nonempty.nullable() };
+export const snapshotV2Schema = z.strictObject({
+  ...pageV2, entries: z.array(z.discriminatedUnion("deleted", [
+    targetHash.extend({ deleted: z.literal(false), toml: inlineToml }),
+    z.strictObject({ episode_id: id.nullable(), deleted: z.literal(true) }),
+  ])),
+}).refine(fitsEnvelope, "Snapshot exceeds 1 MiB");
+export const checkV2Schema = z.strictObject({
+  delivery_base: nonempty.optional(), previous_delivery_base: nonempty.nullable().optional(),
+  pending_delivery_base: nonempty.nullable().optional(), delivery_paths: z.array(nonempty).optional(),
+  outcomes: z.array(z.looseObject({ target: nonempty, state: z.enum(["pending","applied","blocked","failed"]),
+    notification: z.enum(["unconfigured","pending","accepted","failed"]).nullish(),
+    error: z.looseObject({ code: nonempty, message: z.string() }).nullish() })).optional(),
+  cleanup_claims: z.array(z.strictObject({ object_key: nonempty, claim_operation_id: nonempty.nullable() })).optional(),
+  ...pageV2, issues: z.array(issue), probes: safeInteger.max(MAX_MEDIA_PROBES), incomplete: z.boolean(),
+}).refine(fitsEnvelope, "Diagnostics exceed 1 MiB");
+
+const hold = { ...v2, hold_id: uuid };
+const start = { ...v2, action: z.literal("start"), confirmed: z.literal(true) };
+export const restoreV2Schema = z.union([
+  z.strictObject({ ...start, bookmark: nonempty }),
+  z.strictObject({ ...start, time: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ ...v2, action: z.literal("status") }),
+  z.strictObject({ ...hold, action: z.enum(["undo", "cancel"]), confirmed: z.literal(true) }),
+]);
+const attempt = { ...hold, attempt_id: uuid, revision: positive, evaluation_time_ms: safeInteger };
+export const rebuildV2Schema = z.discriminatedUnion("action", [
+  z.strictObject({ ...hold, action: z.literal("preview") }),
+  z.strictObject({ ...attempt, action: z.enum(["verify", "copy"]), offset: safeInteger }),
+  z.strictObject({ ...attempt, action: z.literal("reset"), confirm_publication: z.literal(true), confirm_downtime: z.literal(true) }),
+  z.strictObject({ ...attempt, action: z.literal("finalize") }),
+]);
+const recoveryAction = z.enum(["start", "status", "undo", "cancel", "preview", "verify", "reset", "copy", "finalize"]);
+export const holdV2Schema = z.strictObject({
+  ...hold, mode: z.enum(["pitr", "current"]), undo_available: z.boolean(),
+  outcome: z.enum(["restart_pending", "unapplied", "applied", "unknown", "current"]),
+  allowed_actions: z.array(recoveryAction),
+});
+export const recoveryErrorV2Schema = z.strictObject({
+  ...v2, code: z.enum(["restart_pending", "unknown_outcome", "undo_unavailable", "stale_attempt", "verification_incomplete", "consent_required"]),
+  message: nonempty, next_action: recoveryAction,
+});
