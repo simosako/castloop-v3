@@ -1,11 +1,12 @@
-import { scheduleConflict,type Show,type EpisodeStatus } from "@castloop/domain";
-import { CreationCollision,IdentityConflict,RevisionConflict } from "./storage";
+import { scheduleConflict, type Show, type EpisodeStatus } from "@castloop/domain";
+import { CreationCollision, IdentityConflict, RevisionConflict } from "./storage";
 export class ValidationFailure extends Error {}
-
 
 export function selectTarget(sql: SqlStorage, target: string, desiredIdentity: string): boolean {
   const row = sql.exec<{ record_json: string }>("SELECT record_json FROM publication_outcomes WHERE target = ?", target).toArray()[0];
-  const previous = row ? JSON.parse(row.record_json) as { state: string; desired_identity: string; applied_identity: string | null } : null;
+  const previous = row
+    ? (JSON.parse(row.record_json) as { state: string; desired_identity: string; applied_identity: string | null })
+    : null;
   if (previous?.state === "failed" && target !== "show-withdrawal") {
     // Select the new source without discarding the failed attempt or its notification.
     previous.desired_identity = desiredIdentity;
@@ -13,15 +14,32 @@ export function selectTarget(sql: SqlStorage, target: string, desiredIdentity: s
     return true;
   }
   if (previous?.desired_identity === desiredIdentity) return false;
-  const record = { record_version: 1, target, desired_identity: desiredIdentity, applied_identity: previous?.applied_identity ?? null,
-    attempt_revision: null, state: "pending", trigger: "acceptance", error: null, notification: null };
-  sql.exec(`INSERT INTO publication_outcomes (target, state, record_json) VALUES (?, 'pending', ?)
-    ON CONFLICT(target) DO UPDATE SET state = excluded.state, record_json = excluded.record_json`, target, JSON.stringify(record));
+  const record = {
+    record_version: 1,
+    target,
+    desired_identity: desiredIdentity,
+    applied_identity: previous?.applied_identity ?? null,
+    attempt_revision: null,
+    state: "pending",
+    trigger: "acceptance",
+    error: null,
+    notification: null,
+  };
+  sql.exec(
+    `INSERT INTO publication_outcomes (target, state, record_json) VALUES (?, 'pending', ?)
+    ON CONFLICT(target) DO UPDATE SET state = excluded.state, record_json = excluded.record_json`,
+    target,
+    JSON.stringify(record),
+  );
   return false;
 }
 
-export function checkSerialTransition(sql: SqlStorage, previous: Show | null, next: Show,
-  changes: {episode_id:string;title:string|null;publish:boolean;episode_number:number|null}[]) {
+export function checkSerialTransition(
+  sql: SqlStorage,
+  previous: Show | null,
+  next: Show,
+  changes: { episode_id: string; title: string | null; publish: boolean; episode_number: number | null }[],
+) {
   if (!previous || previous.type === "serial" || next.type !== "serial") return;
   const missing = new Map<string, string | null>();
   for (const row of sql.exec<{ episode_id: string; title: string | null }>(`
@@ -36,13 +54,16 @@ export function checkSerialTransition(sql: SqlStorage, previous: Show | null, ne
   }
   if (!missing.size) return;
   const lines = Array.from(missing, ([id, title]) => `${id}  ${title?.slice(0, 100).replace(/\s+/g, " ") ?? ""}`.trimEnd());
-  throw new ValidationFailure(`Cannot change show type to serial. Set episode_number for these Episodes and push again:\n${lines.join("\n")}`);
+  throw new ValidationFailure(
+    `Cannot change show type to serial. Set episode_number for these Episodes and push again:\n${lines.join("\n")}`,
+  );
 }
 
 /** Deleted Episodes retain both identities. Check the whole batch before any inserts. */
-export function checkEpisodeCreations(sql: SqlStorage, edits: readonly (
-  { mode: "create"; episode_id: string; guid: string } | { mode: "update" }
-)[]) {
+export function checkEpisodeCreations(
+  sql: SqlStorage,
+  edits: readonly ({ mode: "create"; episode_id: string; guid: string } | { mode: "update" })[],
+) {
   const guids = new Set<string>();
   for (const edit of edits) {
     if (edit.mode !== "create") continue;
@@ -58,9 +79,18 @@ export function checkEpisodeCreations(sql: SqlStorage, edits: readonly (
 
 export class MissingConsent extends Error {}
 export class UncertainReplay extends Error {}
-export function releaseDecision(previous: { status: EpisodeStatus; publish: boolean; time: { instant_ms: number } | null }, proposed: number | null, publish: boolean,
-  guard: { intent: string; proposed_at_ms: number | null; confirm_withdrawal?: boolean }, failed: boolean, now: number) {
-  if ((guard.intent === "schedule" || guard.intent === "publish") && (!publish || proposed === null || guard.proposed_at_ms !== proposed))
+export function releaseDecision(
+  previous: { status: EpisodeStatus; publish: boolean; time: { instant_ms: number } | null },
+  proposed: number | null,
+  publish: boolean,
+  guard: { intent: string; proposed_at_ms: number | null; confirm_withdrawal?: boolean },
+  failed: boolean,
+  now: number,
+) {
+  if (
+    (guard.intent === "schedule" || guard.intent === "publish") &&
+    (!publish || proposed === null || guard.proposed_at_ms !== proposed)
+  )
     throw new ValidationFailure("Publication instant does not match intent");
   if (guard.intent === "unpublish" && publish) throw new ValidationFailure("Unpublish requires publish = false");
   if (guard.intent === "publish" && proposed !== null && proposed > now) throw new ValidationFailure("Publish requires a due instant");
@@ -69,6 +99,7 @@ export function releaseDecision(previous: { status: EpisodeStatus; publish: bool
   if (!scheduling) return false;
   const conflict = scheduleConflict(previous.status, proposed!, now, !!guard.confirm_withdrawal, failed);
   if (conflict === "invalid_time") throw new ValidationFailure("Proposed reservation must be in the future");
-  if (conflict === "delivery_unresolved") throw new RevisionConflict("Delivery unresolved. Check and recover before moving this Episode.");
+  if (conflict === "delivery_unresolved")
+    throw new RevisionConflict("Delivery unresolved. Check and recover before moving this Episode.");
   return conflict === "force_required";
 }
