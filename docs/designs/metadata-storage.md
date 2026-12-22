@@ -2,7 +2,7 @@
 
 **Author:** Akira Shimosako
 
-**Status:** Approved on 2026-12-20, including the technical plan, alternatives and detailed implementation plan. Independent review is complete. See the [review decisions](reviews/metadata-storage/goldfish_review_report.md). Phases A–E are implemented on the feature branch. Phase F verification is in progress. See the [test evidence](../verification.md#sqlite-metadata-verification).
+**Status:** Approved on 2026-12-20, including the technical plan, alternatives and detailed implementation plan. Independent review is complete. See the [review decisions](reviews/metadata-storage/goldfish_review_report.md). Phases A–F are implemented on the feature branch. The main Free deployment checks passed through 1,000 Episodes. The release checklist below still includes additional fault scenarios. See the [test evidence](../verification.md#sqlite-metadata-verification).
 
 **Scope:** Normal publication, scheduled releases and management of existing Shows, including archives with 1,000 Episodes. This design affects [podcast migration](migration.md). The [MVP](castloop-mvp.md) and [CLI management](cli-management.md) designs still govern deployed behavior.
 
@@ -28,7 +28,7 @@ The [2026-12-20 live test](../verification.md#adding-one-episode-to-a-published-
 
 Both writes were accepted in each run. The two larger runs reported delivery failure starting with metadata registration. A separate GET/HEAD loop in the Show Durable Object hit an explicit per-invocation API request limit. The normal publication error was generic. These observations establish a read budget problem. The exact first failing size, XML CPU cost and performance with long descriptions remain unmeasured.
 
-[Candidate preparation](../../packages/worker/src/candidate.ts#L131-L180) reads and validates every active Episode TOML and checks the source audio for each complete Episode. For N complete Episodes with a cover, this takes 2N + 2 R2 reads. Eight-way grouping limits concurrency. The total still reaches 1,002 at 500 Episodes and 2,002 at 1,000. The [Free internal service limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests) is 1,000 per invocation. Removing TOML reads alone still leaves 1,000 audio checks plus other work.
+At that schema 1 checkpoint, candidate preparation read and validates every active Episode TOML and checked the source audio for each complete Episode. For N complete Episodes with a cover, this takes 2N + 2 R2 reads. Eight-way grouping limits concurrency. The total still reaches 1,002 at 500 Episodes and 2,002 at 1,000. The [Free internal service limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests) is 1,000 per invocation. Removing TOML reads alone still leaves 1,000 audio checks plus other work.
 
 ## Design goals
 
