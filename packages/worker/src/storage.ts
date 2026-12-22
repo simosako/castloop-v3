@@ -7,8 +7,24 @@ export class CreationCollision extends IdentityConflict {
 }
 export class SnapshotChanged extends Error {}
 export class SnapshotNotFound extends Error {}
-/** Initialize only a fresh application database. Never upgrade an existing Show implicitly. */
-export function initializeSchema2(storage: DurableObjectStorage): void {
+// Independent of the management protocol. Fresh databases use the same upgrade path.
+const STORAGE_SCHEMA = 3;
+
+function upgradeSchema2(sql: SqlStorage) {
+  // GUIDs belong to the immutable Episode identity shared by every version.
+  sql.exec("ALTER TABLE episodes ADD COLUMN guid_permalink INTEGER NOT NULL DEFAULT 0 CHECK(guid_permalink IN (0,1))");
+  sql.exec("UPDATE source_assets SET mime='audio/mpeg' WHERE kind='audio' AND registered_at_ms IS NOT NULL AND mime IS NULL");
+  sql.exec(`CREATE TABLE show_transfer (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    state TEXT NOT NULL CHECK(state IN ('normal','forwarding','finishing','stopped')),
+    destination TEXT, rule_ref TEXT, pending TEXT CHECK(pending IN ('start','cancel','finish')),
+    operation_id TEXT NOT NULL, expected_revision INTEGER NOT NULL,
+    withdrawal TEXT CHECK(withdrawal IN ('pending','applied','failed')), last_receipt TEXT
+  )`);
+  sql.exec("UPDATE schema_meta SET schema_version=? WHERE singleton=1", STORAGE_SCHEMA);
+}
+
+export function initializeSchema(storage: DurableObjectStorage): void {
   storage.transactionSync(() => {
     const sql = storage.sql;
     const tables = new Set(sql.exec<{ name: string }>(
@@ -18,8 +34,9 @@ export function initializeSchema2(storage: DurableObjectStorage): void {
       const version = tables.has("schema_meta") ? sql.exec<{ schema_version: number }>(
         "SELECT schema_version FROM schema_meta WHERE singleton=1"
       ).toArray()[0]?.schema_version : undefined;
-      if (version !== 2) throw new Error(`Unsupported storage schema ${version ?? "missing"}. Schema 2 requires a fresh deployment.`);
-      return;
+      if (version === STORAGE_SCHEMA) return;
+      if (version !== 2) throw new Error(`Unsupported storage schema ${version ?? "missing"}. Schema 1 requires a fresh deployment.`);
+      return upgradeSchema2(sql);
     }
 
     sql.exec("CREATE TABLE schema_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL)");
@@ -80,5 +97,6 @@ export function initializeSchema2(storage: DurableObjectStorage): void {
       CHECK(verified_count BETWEEN 0 AND expected_count), CHECK(confirmed_count BETWEEN 0 AND verified_count)
     )`);
     sql.exec("INSERT INTO schema_meta VALUES (1,2)");
+    upgradeSchema2(sql);
   });
 }

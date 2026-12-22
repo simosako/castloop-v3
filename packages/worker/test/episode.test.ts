@@ -25,3 +25,20 @@ test("draft, invalid Show, withdrawal via published versions and stable GUID", (
     expect(await feed()).toContain("e-00000000");
     expect(selectedEpisode(f.sql, ep, "published")).toBeNull();
   }));
+
+test("imported GUIDs retain exact text and permalink meaning across edits and republication", () =>
+  fixture(async f => {
+    const item = { mode: "create", episode_id: ep, toml: text(), guid: "00042&archive" };
+    await expect(f.batch([item])).rejects.toThrow("UUIDv4");
+    const imported = { ...item, imported: { is_permalink: true } };
+    const duplicate = { ...imported, episode_id: "e-00000000", toml: text("e-00000000") };
+    await expect(f.batch([imported, duplicate])).rejects.toThrow("GUID");
+    await f.batch([imported]);
+    await expect(f.batch([duplicate])).rejects.toThrow("GUID");
+    await f.audio();
+    await f.edit(text().replace("Episode", "Edited"));
+    await f.recover();
+    for (const version of ["current", "published"] as const)
+      expect(selectedEpisode(f.sql, ep, version)).toMatchObject({ guid: item.guid, isPermaLink: true });
+    expect(await feed()).toContain('<guid isPermaLink="true">00042&amp;archive</guid>');
+  }));

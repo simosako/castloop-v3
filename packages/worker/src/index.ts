@@ -1,5 +1,5 @@
 import { Recovery, RecoveryError } from "./restore";
-import { restoreV2Schema, rebuildV2Schema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, restoreV3Schema, rebuildV3Schema } from "@castloop/domain";
 import { publish, preflightMigration, type Delivery } from "./publication";
 import { notifyFailures } from "./notification";
 import { recoverRequestSchema, type RecoverRequest } from "@castloop/domain";
@@ -15,7 +15,7 @@ import {
   cleanupClaimSchema,
   cleanupCompleteSchema,
   inventoryRegisterSchema,
-  mutationV2Schema,
+  mutationV3Schema,
   showIdPattern,
   type CleanupClaim,
   type CleanupComplete,
@@ -24,7 +24,7 @@ import {
 import {
   CreationCollision,
   IdentityConflict,
-  initializeSchema2,
+  initializeSchema,
   RevisionConflict,
   SnapshotChanged,
   SnapshotNotFound,
@@ -63,7 +63,7 @@ export class ShowDO extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       try {
-        initializeSchema2(ctx.storage);
+        initializeSchema(ctx.storage);
         const id = ctx.id.name ?? ctx.storage.sql.exec<{ show_id: string }>("SELECT show_id FROM show_control").toArray()[0]?.show_id;
         if (id && showIdPattern.test(id)) await this.session(id).catch(() => console.error("restore_marker_unavailable"));
       } catch (error) {
@@ -108,7 +108,7 @@ export class ShowDO extends DurableObject<Env> {
       return {
         ok: false as const,
         code: "unsupported_data_version",
-        message: "Unsupported Show data. Schema 2 requires a fresh deployment.",
+        message: "Unsupported Show data. Expected storage schema 2 or 3.",
       };
     const control = showState(this.ctx.storage.sql, showId);
     if (!control) return null;
@@ -130,7 +130,7 @@ export class ShowDO extends DurableObject<Env> {
         ok: false as const,
         status: 409,
         code: "unsupported_data_version",
-        message: "Unsupported Show data. Schema 2 requires a fresh deployment.",
+        message: "Unsupported Show data. Expected storage schema 2 or 3.",
       };
     try {
       return { ok: true as const, data: versionSnapshot(this.ctx.storage, showId, cursor) };
@@ -150,7 +150,7 @@ export class ShowDO extends DurableObject<Env> {
       const now = Date.now();
       const result = claimMedia(this.ctx.storage, showId, request.operation_id, request.candidates, request.older_than_days, now);
       return {
-        protocol_version: 2 as const,
+        protocol_version: MANAGEMENT_PROTOCOL,
         show_id: showId,
         operation_id: request.operation_id,
         cutoff_at: now - request.older_than_days * 86400000,
@@ -164,7 +164,7 @@ export class ShowDO extends DurableObject<Env> {
     return this.withMediaGuard(showId, async () => {
       const request = cleanupCompleteSchema.parse(raw);
       const result = await completeMedia(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, request.operation_id, request.keys);
-      return { protocol_version: 2 as const, show_id: showId, operation_id: request.operation_id, ...result };
+      return { protocol_version: MANAGEMENT_PROTOCOL, show_id: showId, operation_id: request.operation_id, ...result };
     });
   }
 
@@ -181,7 +181,7 @@ export class ShowDO extends DurableObject<Env> {
     return this.withMediaGuard(showId, async () => {
       const input = inventoryRegisterSchema.parse(raw);
       const result = await registerInventory(this.ctx.storage, this.env.MANAGEMENT_BUCKET, showId, input.objects);
-      return { protocol_version: 2 as const, show_id: showId, ...result };
+      return { protocol_version: MANAGEMENT_PROTOCOL, show_id: showId, ...result };
     });
   }
 
@@ -251,14 +251,14 @@ export class ShowDO extends DurableObject<Env> {
       const session = await this.session(id);
       if (resource === "restore" && (body as { action: string })?.action === "bookmark") {
         if (session.held || !showState(this.ctx.storage.sql, id)) throw new RecoveryError("No active Show");
-        return { ok: true as const, data: { protocol_version: 2, bookmark: await this.ctx.storage.getCurrentBookmark() } };
+        return { ok: true as const, data: { protocol_version: MANAGEMENT_PROTOCOL, bookmark: await this.ctx.storage.getCurrentBookmark() } };
       }
       if (resource === "restore" || (resource === "recover" && (body as { action: string })?.action === "current")) {
-        const input = resource === "restore" ? restoreV2Schema.parse(body) : { action: "current" as const };
+        const input = resource === "restore" ? restoreV3Schema.parse(body) : { action: "current" as const };
         const data = await session.control(input, () => this.ctx.abort("PITR requested"));
         return { ok: true as const, data };
       }
-      const data = await session.step(rebuildV2Schema.parse(body), resource === "recover" ? "current" : "pitr");
+      const data = await session.step(rebuildV3Schema.parse(body), resource === "recover" ? "current" : "pitr");
       return { ok: true as const, data };
     } catch (e) {
       if (e instanceof RecoveryError) return { ok: false as const, code: e.code, next: e.next, message: e.message };
@@ -298,7 +298,7 @@ export class ShowDO extends DurableObject<Env> {
       const delivery = await this.runPublication(id, "recover", request.episode_id);
       return {
         ok: true as const,
-        data: { protocol_version: 2, observed_revision: state.revision, operation_id: request.operation_id, delivery, issues: [] },
+        data: { protocol_version: MANAGEMENT_PROTOCOL, observed_revision: state.revision, operation_id: request.operation_id, delivery, issues: [] },
       };
     } finally {
       this.busy = false;
@@ -310,7 +310,7 @@ export class ShowDO extends DurableObject<Env> {
     this.busy = true;
     try {
       if ((await this.session(showId)).held) throw new IdentityConflict("Restore hold. Inspect restore status.");
-      const request = mutationV2Schema.parse(raw);
+      const request = mutationV3Schema.parse(raw);
       const data = await acceptMutation(
         this.ctx.storage,
         this.env.MANAGEMENT_BUCKET,
@@ -397,14 +397,14 @@ function success(data: unknown) {
 
 function issue(status: number, code: string, message: string): Response {
   return Response.json(
-    { protocol_version: 2, issues: [{ code, path: "", message, severity: "error" }] },
+    { protocol_version: MANAGEMENT_PROTOCOL, issues: [{ code, path: "", message, severity: "error" }] },
     { status, headers: { "Cache-Control": "no-store" } },
   );
 }
 
 function rejected(status: number, code: string, message: string, operationId: string | null, path = ""): Response {
   return Response.json(
-    { protocol_version: 2, operation_id: operationId, acceptance: "rejected", issues: [{ code, path, message, severity: "error" }] },
+    { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, acceptance: "rejected", issues: [{ code, path, message, severity: "error" }] },
     { status, headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -446,25 +446,25 @@ export default {
     if (!(await isAuthorized(request, env.ADMIN_TOKEN))) return issue(401, "unauthorized", "Authentication required");
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/v1/capabilities") {
-      return Response.json({ protocol_version: 2 }, { headers: { "Cache-Control": "no-store" } });
+      return Response.json({ protocol_version: MANAGEMENT_PROTOCOL }, { headers: { "Cache-Control": "no-store" } });
     }
-    if (request.headers.get("Castloop-Protocol") !== "2")
-      return issue(409, "unsupported_client", "Use a matching Castloop CLI and Worker (protocol 2).");
+    if (request.headers.get("Castloop-Protocol") !== String(MANAGEMENT_PROTOCOL))
+      return issue(409, "unsupported_client", "Use a matching Castloop CLI and Worker (protocol 3).");
     const scoped = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/(.+)$/.exec(url.pathname);
     if (scoped) {
       const [, showId, resource] = scoped;
       const stub = env.SHOWS.getByName(showId);
       try {
         if (!(await stub.compatible()))
-          return issue(409, "unsupported_data_version", "Unsupported Show data. Schema 2 requires a fresh deployment.");
+          return issue(409, "unsupported_data_version", "Unsupported Show data. Expected storage schema 2 or 3.");
         if (request.method === "POST" && ["recover", "restore", "restore-resume"].includes(resource) && !url.search) {
           const body = (await readBoundedJson(request).catch(() => null)) as Record<string, unknown> | null;
-          if (!body || body.protocol_version !== 2) return issue(400, "malformed_input", "Expected protocol 2");
+          if (!body || body.protocol_version !== MANAGEMENT_PROTOCOL) return issue(400, "malformed_input", "Expected protocol 3");
           if (resource !== "recover" || body.action) {
             const simple =
               Object.keys(body).length === 2 &&
               ((resource === "restore" && body.action === "bookmark") || (resource === "recover" && body.action === "current"));
-            if (!simple && !(resource === "restore" ? restoreV2Schema : rebuildV2Schema).safeParse(body).success)
+            if (!simple && !(resource === "restore" ? restoreV3Schema : rebuildV3Schema).safeParse(body).success)
               return issue(
                 400,
                 body.action === "reset" ? "consent_required" : "malformed_input",
@@ -474,7 +474,7 @@ export default {
             if (result.ok) return success(result.data);
             return Response.json(
               {
-                protocol_version: 2,
+                protocol_version: MANAGEMENT_PROTOCOL,
                 issues: [{ code: result.code, message: result.message, path: "", severity: "error" }],
                 next_action: result.next,
               },
@@ -539,7 +539,7 @@ export default {
           }
         }
         return Response.json(
-          { protocol_version: 2, shows, incomplete: issues.length > 0, issues, next_cursor: page.truncated ? page.cursor : null },
+          { protocol_version: MANAGEMENT_PROTOCOL, shows, incomplete: issues.length > 0, issues, next_cursor: page.truncated ? page.cursor : null },
           { headers: { "Cache-Control": "no-store" } },
         );
       } catch (error) {
@@ -638,14 +638,14 @@ export default {
           null,
         );
       }
-      const parsed = mutationV2Schema.safeParse(body);
+      const parsed = mutationV3Schema.safeParse(body);
       if (!parsed.success) return rejected(400, "malformed_input", "Invalid operation", null);
       try {
         const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data, url.search === "?retry=1");
         if (!result.ok && result.code === "outcome_uncertain")
           return Response.json(
             {
-              protocol_version: 2,
+              protocol_version: MANAGEMENT_PROTOCOL,
               operation_id: parsed.data.operation_id,
               acceptance: "uncertain",
               issues: [{ code: result.code, message: result.message, path: "", severity: "error" }],

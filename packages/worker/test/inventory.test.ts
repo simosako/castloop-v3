@@ -13,8 +13,8 @@ test("inventory verifies ownership and identity, never revives retired keys, and
   const alien = await env.MANAGEMENT_BUCKET.put(alienKey, "alien");
   const alienRef = { key: alienKey, etag: alien!.httpEtag, size: alien!.size, sha256: null };
   const endpoint = `https://example.test/v1/shows/${showId}/inventory`;
-  const headers = { "Castloop-Protocol":"2", authorization: "Bearer local-test-token", "content-type": "application/json" };
-  const send = (objects: unknown[]) => SELF.fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ protocol_version: 2, objects }) });
+  const headers = { "Castloop-Protocol":"3", authorization: "Bearer local-test-token", "content-type": "application/json" };
+  const send = (objects: unknown[]) => SELF.fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ protocol_version: 3, objects }) });
   expect((await SELF.fetch(endpoint)).status).toBe(401);
   expect(await (await send([{ ...ref, sha256: "b".repeat(64) }])).json()).toMatchObject({ registered: [], skipped: [{ key, issues: ["Object digest metadata differs from the inventory request"] }] });
   expect(await (await send([{ ...ref, sha256: null }])).json()).toMatchObject({ registered: [], skipped: [{ key, issues: ["Object digest metadata differs from the inventory request"] }] });

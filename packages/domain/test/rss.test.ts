@@ -67,3 +67,13 @@ test("orders items newest first and keeps each GUID with its enclosure", () => {
     { guid: { "#text": first.guid }, enclosure: { "@_url": expect.stringContaining("/e-01234567/audio.mp3") } },
   ]);
 });
+
+test("native enclosures preserve imported GUID text and permalink attributes", () => {
+  for (const [audioMime, ext] of [["audio/mpeg", "mp3"], ["audio/mp4", "m4a"], ["audio/aac", "aac"]] as const) {
+    const output = renderFeed({ ...input, episodes: [{ ...input.episodes[0]!, guid: "00042", isPermaLink: true, audioMime }] });
+    expect(output).toContain('<guid isPermaLink="true">00042</guid>');
+    expect(output).toContain(`/audio.${ext}" length="500" type="${audioMime}"`);
+    expect(inspectFeedEpisode(output, "00042")).toBe(true);
+  }
+  expect(renderFeed(input)).toContain('<guid isPermaLink="false">urn:uuid:stable</guid>');
+});

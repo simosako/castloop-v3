@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { mutationV2Schema, episodeIdPattern, newId, operationFingerprint, showIdPattern, showSchema, parseToml, type MutationV2 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, mutationV3Schema, episodeIdPattern, newId, operationFingerprint, showIdPattern, showSchema, parseToml, type MutationV3 as Operation } from "@castloop/domain";
 import { episodeTemplate, showTemplate } from "./templates";
 import { MAX_OPERATION_BYTES, operationBody, type RejectedOperationError } from "./api";
 import { UsageError } from "./errors";
@@ -127,7 +127,7 @@ const MAX_RECEIPT_BYTES = MAX_OPERATION_BYTES + 1024;
 export async function savePendingOperation(root: string, showId: string, raw: Operation, local_hash?: string | null) {
   if (!showIdPattern.test(showId)) throw new Error("Invalid show ID");
   await assertWorkspace(root);
-  const operation = mutationV2Schema.parse(raw);
+  const operation = mutationV3Schema.parse(raw);
   operationBody(operation);
   const common = { ...(local_hash !== undefined ? { local_hash } : {}), show_id: showId, fingerprint: await operationFingerprint(showId, operation) };
   const receipt: PendingOperation = {...common,version:2,operation};
@@ -162,8 +162,8 @@ async function readReceipt(root: string, operationId: string): Promise<PendingOp
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pending operation");
   const record = value as Record<string, unknown>;
   if ((record.version !== 1 && record.version !== 2) || typeof record.show_id !== "string" || !showIdPattern.test(record.show_id) || typeof record.fingerprint !== "string") throw new Error("Invalid pending operation");
-  if (record.version!==2) throw new Error("Incompatible pending operation. Use the matching CLI before retrying.");
-  const operation = mutationV2Schema.parse(record.operation);
+  if (record.version !== 2 || (record.operation as { protocol_version?: unknown } | null)?.protocol_version !== MANAGEMENT_PROTOCOL) throw new Error("Incompatible pending operation. Use the matching CLI before retrying.");
+  const operation = mutationV3Schema.parse(record.operation);
   if (operation.operation_id !== operationId || await operationFingerprint(record.show_id, operation) !== record.fingerprint) throw new Error("Pending operation identity or fingerprint mismatch");
   const local = record.local_hash;
   if (local !== undefined && local !== null && (typeof local !== "string" || !/^[0-9a-f]{64}$/.test(local))) throw new Error("Invalid local observation");

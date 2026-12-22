@@ -3,18 +3,18 @@ import { expect, test, vi } from "vitest";
 import { Recovery } from "../src/restore";
 import { fixture, id, ep, feed, showText, copier } from "./publication-fixture";
 import { selectedEpisode } from "../src/versions";
-import { rebuildV2Schema } from "@castloop/domain";
+import { rebuildV3Schema } from "@castloop/domain";
 
 const key = id + "/_maintenance/restore.json";
-const start = { action: "start" as const, protocol_version: 2 as const, bookmark: "past", confirmed: true as const };
+const start = { action: "start" as const, protocol_version: 3 as const, bookmark: "past", confirmed: true as const };
 const begin = async (recovery: Recovery) => {
   const { hold_id } = await recovery.control({ action: "current" }, () => {});
-  const preview = await recovery.step({ protocol_version: 2, action: "preview", hold_id: hold_id! }, "current");
+  const preview = await recovery.step({ protocol_version: 3, action: "preview", hold_id: hold_id! }, "current");
   const { attempt_id, revision, evaluation_time_ms } = preview;
-  const bound = { protocol_version: 2, hold_id, attempt_id, revision, evaluation_time_ms };
+  const bound = { protocol_version: 3, hold_id, attempt_id, revision, evaluation_time_ms };
   return (action: string, offset?: number) =>
     recovery.step(
-      rebuildV2Schema.parse({
+      rebuildV3Schema.parse({
         ...bound,
         action,
         ...(offset === undefined ? {} : { offset }),
@@ -107,14 +107,14 @@ for (const rewind of [true, false])
         expect(next.status().outcome).toEqual(rewind ? "applied" : "unapplied");
         expect(f.sql.exec("SELECT attempt_id FROM rebuild").one().attempt_id).toBeNull();
         if (rewind) {
-          await next.control({ protocol_version: 2, action: "undo", confirmed: true, hold_id: pending.hold_id! }, restart);
+          await next.control({ protocol_version: 3, action: "undo", confirmed: true, hold_id: pending.hold_id! }, restart);
           expect(schedule).toHaveBeenLastCalledWith("undo");
           const again = new Recovery(storage, env, id);
           await again.load();
-          await again.control({ protocol_version: 2, action: "cancel", confirmed: true, hold_id: again.status().hold_id! }, restart);
+          await again.control({ protocol_version: 3, action: "cancel", confirmed: true, hold_id: again.status().hold_id! }, restart);
           expect(again.status().hold_id).toEqual(pending.hold_id);
         } else {
-          await next.control({ protocol_version: 2, action: "cancel", confirmed: true, hold_id: pending.hold_id! }, restart);
+          await next.control({ protocol_version: 3, action: "cancel", confirmed: true, hold_id: pending.hold_id! }, restart);
           expect(next.held).toBe(false);
         }
       } finally {
@@ -129,7 +129,7 @@ test("external marker blocks writes and alarms after rewind even when undo was l
     const next = new Recovery(f.storage, env, id);
     await next.load();
     expect(next.status()).toMatchObject({ outcome: "applied", undo_available: false });
-    await expect(next.control({ protocol_version: 2, action: "undo", hold_id, confirmed: true }, () => {})).rejects.toThrow("undo");
+    await expect(next.control({ protocol_version: 3, action: "undo", hold_id, confirmed: true }, () => {})).rejects.toThrow("undo");
     await expect(f.create()).rejects.toThrow("Rebuild");
     await f.instance.alarm();
     expect(next.held).toBe(true);

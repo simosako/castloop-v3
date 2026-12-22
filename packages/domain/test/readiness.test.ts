@@ -28,3 +28,15 @@ test("publication readiness identifies XML-invalid characters before feed genera
   const episode = episodeSchema.parse(parseToml('schema_version = 1\nid = "e-01234567"\nshow_id = "s-01234567"\ntitle = "Bad\\u0002"\ndescription = "Hi"\npublished_at = 2026-01-01T12:00:00'));
   expect(checkEpisodeReadiness(episode, show, { mime: "audio/mpeg", size: 100, durationMs: 1000 })).toContainEqual({ path: "title", message: "Contains characters that are not allowed in XML" });
 });
+
+test("missing audio and invalid facts have distinct diagnostics", () => {
+  const episode = { schema_version: 1 as const, id: "e-01234567", show_id: show.id };
+  const issue = (facts?: Parameters<typeof checkEpisodeReadiness>[2]) =>
+    checkEpisodeReadiness(episode, show, facts).find(error => error.path === "audio");
+  expect(issue()?.message).toContain("Missing");
+  for (const mime of ["audio/mpeg", "audio/mp4", "audio/aac"] as const) {
+    expect(issue({ mime, size: 1, durationMs: 1 })).toBeUndefined();
+    expect(issue({ mime, size: 0, durationMs: 1 })?.message).toContain("Invalid");
+    expect(issue({ mime, size: 1, durationMs: 0 })?.message).toContain("Invalid");
+  }
+});

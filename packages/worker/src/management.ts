@@ -1,6 +1,6 @@
 import { checkBudget, RenderLimit } from "./candidate";
-import { canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
-  previewV2Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
+import { MANAGEMENT_PROTOCOL, canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
+  previewV3Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
   type EpisodeQuery, type EpisodeSummary } from "@castloop/domain";
 import { prepareMutation } from "./acceptance";
 import { selectedAsset } from "./assets";
@@ -63,7 +63,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
   const show = ref.metadata;
   const cover = selectedAsset(sql,showId,ref.asset);
   const availableCover = cover?.kind === "cover" && cover.logical_name === show.artwork ? cover.facts : undefined;
-  const base = { protocol_version: 2, show_id: showId, revision: control.revision, publish: !!show.publish,
+  const base = { protocol_version: MANAGEMENT_PROTOCOL, show_id: showId, revision: control.revision, publish: !!show.publish,
     restore_hold: !!control.held, withdrawal: show.publish ? null : outcome(sql, "show-withdrawal") };
   const root = control.delivery_base + "/" + showId;
   const feed_url = root + "/feed.xml";
@@ -110,8 +110,8 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
     return { ...base, observed_at_ms: observed, episodes: selected.slice(0, limit), next_cursor };
   }
   if (resource === "preview") {
-    const { payload } = previewV2Schema.parse(preview);
-    const plan = await prepareMutation(sql, showId, { protocol_version: 2, operation_id: crypto.randomUUID(),
+    const { payload } = previewV3Schema.parse(preview);
+    const plan = await prepareMutation(sql, showId, { protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(),
       expected_revision: control.revision, action: "metadata.batch", payload });
     if (showState(sql,showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");
     checkSerialTransition(sql, show, plan.show, plan.items.map(({metadata:m}) => ({
@@ -149,7 +149,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
       changes.push({episode_id:m.id,fields:fields(previous?.metadata ?? {},m),consent:force ? "force":"none",
         feed:remove || eligible ? "write":"none",audio:remove ? "remove":eligible && delivered?.object_key!==item.asset ? "write":"none"});
     }
-    return { protocol_version:2, observed_at_ms, changes, validation_issues:plan.issues };
+    return { protocol_version:MANAGEMENT_PROTOCOL, observed_at_ms, changes, validation_issues:plan.issues };
   }
   const id = resource.slice("episodes/".length);
   const row = selectEpisodes(sql,{episode_id:id},"UTC",1)[0];

@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import {acceptMutation} from "../src/acceptance";
 import {versionSnapshot} from "../src/versions";
-import type {MetadataV2} from "@castloop/domain";
+import type {MetadataV3} from "@castloop/domain";
 
 test("SQL and alarm roll back together after an interrupted transaction", async () => {
   const stub = env.SHOWS.get(env.SHOWS.newUniqueId());
@@ -33,7 +33,7 @@ test("show storage initializes the versioned tables independently for each show"
   const first = env.SHOWS.get(env.SHOWS.newUniqueId());
   const second = env.SHOWS.get(env.SHOWS.newUniqueId());
   await runInDurableObject(first, (_instance: ShowDO, state) => {
-    expect(state.storage.sql.exec<{ schema_version: number }>("SELECT schema_version FROM schema_meta").one().schema_version).toBe(2);
+    expect(state.storage.sql.exec<{ schema_version: number }>("SELECT schema_version FROM schema_meta").one().schema_version).toBe(3);
     state.storage.sql.exec("INSERT INTO source_assets(object_key,size,etag,stored_at_ms,state) VALUES ('key',1,'etag',0,'present')");
     expect(()=>state.storage.sql.exec("UPDATE source_assets SET state='delete_claimed'")).toThrow();
   });
@@ -45,8 +45,8 @@ test("show storage initializes the versioned tables independently for each show"
 test("the selected version and receipt survive duplicate, stale and reused operations",async()=>{
   await runInDurableObject(env.SHOWS.get(env.SHOWS.newUniqueId()), async (_:ShowDO,{storage})=>{
     const id="s-01234567",toml='schema_version=1\nid="s-01234567"';
-    const submit=(op:MetadataV2)=>acceptMutation(storage,env.MANAGEMENT_BUCKET,"https://example.test",id,op);
-    const op:MetadataV2={protocol_version:2,operation_id:crypto.randomUUID(),action:"metadata.batch",expected_revision:0,
+    const submit=(op:MetadataV3)=>acceptMutation(storage,env.MANAGEMENT_BUCKET,"https://example.test",id,op);
+    const op:MetadataV3={protocol_version:3,operation_id:crypto.randomUUID(),action:"metadata.batch",expected_revision:0,
       payload:{show:{mode:"create",toml},episodes:[]}};
     const first=await submit(op);
     expect(await submit(op)).toEqual({...first,acceptance:"already_accepted"});

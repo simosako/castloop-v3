@@ -7,24 +7,24 @@ import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import { acceptMutation } from "../src/acceptance";
 import { UncertainReplay } from "../src/show";
-import { mutationV2Schema, showInfoSchema, episodePageSchema } from "@castloop/domain";
+import { mutationV3Schema, showInfoSchema, episodePageSchema } from "@castloop/domain";
 
-const headers = { "Castloop-Protocol":"2", authorization: "Bearer local-test-token", "content-type": "application/json" };
+const headers = { "Castloop-Protocol":"3", authorization: "Bearer local-test-token", "content-type": "application/json" };
 const show = "s-abcd0123", base = "https://example.test/v1/shows/" + show + "/";
 const post = (path: string, data: unknown) => SELF.fetch(base + path, { headers, method: "POST", body: JSON.stringify(data) });
 const get = (path: string) => SELF.fetch(base + path, { headers });
 const toml = (title: string, id = show) => `schema_version=1\nid="${id}"\ntitle="${title}"\npublish=false\n`;
 async function batch(title: string, revision: number, guard?: string, id = show, extra = "") {
   const operation_id = crypto.randomUUID();
-  return { protocol_version: 2, action: "metadata.batch", operation_id, expected_revision: revision,
+  return { protocol_version: 3, action: "metadata.batch", operation_id, expected_revision: revision,
     payload: { show: { ...(guard ? { mode: "update", original_sha256: guard } : { mode: "create" }),
       toml:toml(title,id)+extra }, episodes: [] } };
 }
 
 test("a create-only retry detects another acceptance during R2 preparation", async () => {
   const id = "s-23456789";
-  const create = mutationV2Schema.parse(await batch("original", 0, undefined, id));
-  const other = mutationV2Schema.parse(await batch("competing", 0, undefined, id));
+  const create = mutationV3Schema.parse(await batch("original", 0, undefined, id));
+  const other = mutationV3Schema.parse(await batch("competing", 0, undefined, id));
   await runInDurableObject(env.SHOWS.getByName(id), async (_instance: ShowDO, state) => {
     const bucket = env.MANAGEMENT_BUCKET;
     const interleaved = {
@@ -43,12 +43,12 @@ test("previews distinguish oversized UTF-8 files and whole requests from malform
   const request = (path: string, data: unknown) => SELF.fetch(base.replace(show, id) + path, { headers, method: "POST", body: JSON.stringify(data) });
   const large = "音".repeat(90000);
   for (const payload of [{show: {toml: large}, episodes: []}, {episodes: [{toml: large}]}, {episodes: [{toml: "a".repeat(1024 * 1024)}]}]) {
-    const response = await request("preview", { protocol_version: 2, payload });
+    const response = await request("preview", { protocol_version: 3, payload });
     expect(response.status).toBe(413);
     expect(await response.json()).toMatchObject({ issues: [{code: "preview_too_large"}] });
   }
   expect((await request("operations", await batch("original", 0, undefined, id))).status).toBe(200);
-  const invalid = await request("preview", { protocol_version: 2, payload: { show: {toml: "a".repeat(256 * 1024)}, episodes: [] } });
+  const invalid = await request("preview", { protocol_version: 3, payload: { show: {toml: "a".repeat(256 * 1024)}, episodes: [] } });
   expect(invalid.status).toBe(400);
   expect(await invalid.json()).toMatchObject({ issues: [{code: "malformed_input"}] });
 });
@@ -102,7 +102,7 @@ test("preview and acceptance agree on incomplete drafts without staging TOML", a
   const create = await batch("First",0);
   const accepted = await (await post("operations",create)).json() as {targets:{sha256:string}[]};
   const change = await batch("Second",1,accepted.targets[0]!.sha256);
-  const preview = await post("preview",{protocol_version:2,payload:change.payload});
+  const preview = await post("preview",{protocol_version:3,payload:change.payload});
   expect(await preview.json()).toMatchObject({changes:[{fields:["title"]}], validation_issues:expect.any(Array)});
   expect(await (await get("info")).json()).toMatchObject({revision:1});
   expect(await (await post("operations",change)).json()).toMatchObject({accepted_revision:2});
@@ -136,8 +136,8 @@ description = "Details"
     const bucket = env.MANAGEMENT_BUCKET;
     const accept = (operation_id: string, expected_revision: number, payload: object, action = "metadata.batch") =>
       acceptMutation(storage, bucket, "https://delivery.example.test", showId,
-        mutationV2Schema.parse({
-          protocol_version: 2, operation_id, expected_revision, action, payload,
+        mutationV3Schema.parse({
+          protocol_version: 3, operation_id, expected_revision, action, payload,
         }));
     const create = crypto.randomUUID(), artwork = crypto.randomUUID(), add = crypto.randomUUID();
     const show = showToml(showId);
@@ -155,7 +155,7 @@ description = "Details"
     const serial = showToml(showId) + 'type = "serial"\n';
     const guard = { mode: "update", original_sha256: created.targets[0]!.sha256 };
     const preview = (edits: object[]) => managementRead(storage, showId, "preview", "", {
-      protocol_version: 2, payload: { show: { ...guard, toml: serial }, episodes: edits },
+      protocol_version: 3, payload: { show: { ...guard, toml: serial }, episodes: edits },
     });
     const submit = (edits: object[]) => accept(change, 3, { show: { ...guard, toml:serial }, episodes: edits });
     const snapshot = () => ["show_control", "episodes", "publication_outcomes", "source_assets"].map(table =>
@@ -173,7 +173,7 @@ description = "Details"
     }
     await expect(preview(inline.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
     await expect(submit(inline.slice(0, 1))).rejects.toThrow(/again:\ne-12345678  Part 1$/);
-    await expect(preview(inline)).resolves.toMatchObject({ protocol_version: 2 });
+    await expect(preview(inline)).resolves.toMatchObject({ protocol_version: 3 });
     expect(snapshot()).toEqual(saved);
     await expect(submit(inline)).resolves.toMatchObject({ acceptance: "accepted", accepted_revision: 4 });
   });
@@ -182,8 +182,8 @@ description = "Details"
 test("preview and acceptance enforce the same new Episode identities", async () => {
   const showId = "s-56789abc";
   const send = (route: string, body: object) => SELF.fetch(`https://example.test/v1/shows/${showId}/${route}`, {
-    method: "POST", headers: { "Castloop-Protocol":"2", authorization: "Bearer local-test-token", "content-type": "application/json" },
-    body: JSON.stringify({ protocol_version: 2, ...body }),
+    method: "POST", headers: { "Castloop-Protocol":"3", authorization: "Bearer local-test-token", "content-type": "application/json" },
+    body: JSON.stringify({ protocol_version: 3, ...body }),
   });
   const create = crypto.randomUUID(), artwork = crypto.randomUUID();
   const show = showToml(showId);

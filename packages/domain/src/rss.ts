@@ -1,3 +1,4 @@
+import { publicAudioKey, type AudioMime } from "./audio";
 import { XMLValidator } from "fast-xml-parser";
 import { renderDescription } from "./html";
 import type { Episode, Show } from "./validation";
@@ -6,6 +7,8 @@ import { hasInvalidXmlCharacters } from "./xml-characters";
 export interface FeedEpisode {
   metadata: Episode;
   guid: string;
+  isPermaLink?: boolean;
+  audioMime?: AudioMime;
   publishedAt: number;
   audioBytes: number;
   durationMs: number;
@@ -72,11 +75,12 @@ export function renderFeed(input: FeedInput): string {
   }
   for (const item of [...input.episodes].sort((a, b) => b.publishedAt - a.publishedAt || (a.metadata.id < b.metadata.id ? -1 : a.metadata.id > b.metadata.id ? 1 : 0))) {
     const ep = item.metadata;
+    const mime = item.audioMime ?? "audio/mpeg";
     if (ep.show_id !== show.id) throw new Error("Episode belongs to a different show");
     if (!Number.isSafeInteger(item.audioBytes) || item.audioBytes <= 0 || !Number.isSafeInteger(item.durationMs) || item.durationMs <= 0) throw new Error("Invalid audio facts");
     const entry = [tag("title", required(ep.title, "episode.title")), `<description>${cdata(renderDescription(required(ep.description, "episode.description")))}</description>`,
-      `<guid isPermaLink="false">${xml(required(item.guid, "episode.guid"))}</guid>`, tag("pubDate", date(item.publishedAt)),
-      `<enclosure url="${xml(`${base}/${show.id}/${ep.id}/audio.mp3`)}" length="${item.audioBytes}" type="audio/mpeg"/>`,
+      `<guid isPermaLink="${item.isPermaLink ?? false}">${xml(required(item.guid, "episode.guid"))}</guid>`, tag("pubDate", date(item.publishedAt)),
+      `<enclosure url="${xml(`${base}/${publicAudioKey(show.id, ep.id, mime)}`)}" length="${item.audioBytes}" type="${mime}"/>`,
       tag("itunes:duration", Math.max(1, Math.round(item.durationMs / 1000))), tag("itunes:explicit", (ep.explicit ?? show.explicit) ? "true" : "false"),
       tag("itunes:episodeType", ep.episode_type ?? "full")];
     if (ep.website) entry.push(tag("link", https(ep.website, "episode.website")));

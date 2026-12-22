@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV2 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
@@ -114,7 +114,7 @@ export async function uploadAudio(root: string, showId: string, episodeId: strin
     if (showIssues.length) throw new UsageError(`Show is invalid: ${showIssues.map(issue => `${issue.path}: ${issue.message}`).join("; ")}`);
     operationId = crypto.randomUUID();
     const ref = await putR2Audio(client, config.management_bucket, `${showId}/${episodeId}/_versions/${operationId}/audio.mp3`, path, inspected);
-    const operation: Operation = { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, action: "audio.set",
+    const operation: Operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: snapshot.revision, action: "audio.set",
       payload: { episode_id: episodeId, audio: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, duration_ms: inspected.duration_ms } } };
     await savePendingOperation(root, showId, operation);
     receiptSaved = true;
@@ -153,7 +153,7 @@ export async function deleteEntity(root: string, showId: string, episodeId: stri
   const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
   if (json && !yes) throw new CancelledOperation("Confirmation required; pass --yes in JSON mode");
   await confirmAction(episodeId ? `Delete episode ${episodeId} from ${showId}?` : `Delete show ${showId} and all its episodes?`, yes);
-  const common = { protocol_version: 2 as const, operation_id: crypto.randomUUID(), expected_revision: snapshot.revision };
+  const common = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(), expected_revision: snapshot.revision } as const;
   const operation: Operation = episodeId ? { ...common, action: "episode.delete", payload: { episode_id: episodeId, confirmed: true } }
     : { ...common, action: "show.delete", payload: { confirmed: true } };
   operationId = operation.operation_id;
@@ -194,7 +194,7 @@ export async function uploadCover(root: string, showId: string, path: string, js
     if (!name || !/^[^/\\]+\.(?:jpe?g|png)$/i.test(name) || (inspected.mime === "image/png") !== /\.png$/i.test(name)) throw new UsageError("Show artwork must specify a matching JPEG or PNG filename; push show.toml first");
     operationId = crypto.randomUUID();
     const ref = await putR2Cover(client, config.management_bucket, `${showId}/_versions/${operationId}/${name}`, bytes, inspected.mime);
-    const operation: Operation = { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, action: "cover.set",
+    const operation: Operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: snapshot.revision, action: "cover.set",
       payload: { logical_name: name, cover: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, width: inspected.width, height: inspected.height, color: "rgb", alpha: false } } };
     await savePendingOperation(root, showId, operation);
     receiptSaved = true;
@@ -292,7 +292,7 @@ export async function changeDelivery(root: string, showId: string, target: strin
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash || url.origin !== destination) throw new UsageError("Destination must be an HTTPS origin");
   if (json && !yes) throw new CancelledOperation("Confirmation required; pass --yes in JSON mode");
   await confirmAction(`Change ${showId} delivery from ${check.delivery_base} to ${destination}?`, yes);
-  const operation: Operation = { protocol_version: 2, operation_id: crypto.randomUUID(), expected_revision: check.revision,
+  const operation: Operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(), expected_revision: check.revision,
     action: "delivery.set", payload: { target_base: destination, confirmed: true } };
   operationId = operation.operation_id;
   await savePendingOperation(root, showId, operation);
@@ -323,7 +323,7 @@ export async function recoverShow(root: string, showId: string, episodeId?: stri
     throw error;
   });
   operationId = crypto.randomUUID();
-  const result = await submitRecovery(config.management_url, secrets.admin_token, showId, { protocol_version: 2, operation_id: operationId, expected_revision: snapshot.revision, ...(episodeId ? { episode_id: episodeId } : {}) });
+  const result = await submitRecovery(config.management_url, secrets.admin_token, showId, { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: snapshot.revision, ...(episodeId ? { episode_id: episodeId } : {}) });
   if (result.issues.some(item => item.severity === "error") || result.delivery === "blocked") process.exitCode = 2;
   else if (result.delivery === "failed" || result.delivery === "pending") process.exitCode = 1;
   if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, result, exit_code: process.exitCode ?? 0 }));

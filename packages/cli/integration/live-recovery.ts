@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { newGuid, newId, type MutationV2 } from "@castloop/domain";
+import { newGuid, newId, type MutationV3 } from "@castloop/domain";
 import type { Installation } from "../../../scripts/live/cloud";
 import { UncertainOperationError, detail, managementRequest, submitOperation } from "../src/api";
 import { createR2Client, putR2Audio, putR2Cover } from "../src/r2";
@@ -15,7 +15,7 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer) {
   const bucket = run.management;
   const origin = run.managementUrl;
   const endpoint = (resource: string, body: object) =>
-    managementRequest(origin, run.admin, show, resource, { protocol_version: 2, ...body }) as Promise<Record<string, any>>;
+    managementRequest(origin, run.admin, show, resource, { protocol_version: 3, ...body }) as Promise<Record<string, any>>;
   const source = createR2Client({
     bucket,
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
@@ -41,8 +41,8 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer) {
     console.log("Verified", count, "GUIDs and final MP3", Buffer.byteLength(xml), "RSS bytes");
   };
   let revision = 0;
-  const op = () => ({ operation_id: crypto.randomUUID(), expected_revision: revision, protocol_version: 2 as const });
-  const submit = async (input: MutationV2) => {
+  const op = () => ({ operation_id: crypto.randomUUID(), expected_revision: revision, protocol_version: 3 as const });
+  const submit = async (input: MutationV3) => {
     run.check();
     const r = await submitOperation(origin, run.admin, show, input).catch(async (err) => {
       if (!(err instanceof UncertainOperationError)) throw err;

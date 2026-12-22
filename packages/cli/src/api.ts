@@ -1,20 +1,20 @@
 import { UsageError } from "./errors";
-import { episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV2Schema, metadataResultV2Schema, snapshotV2Schema, checkV2Schema, capabilitiesV2Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV2 as Operation, type RecoverRequest } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV3Schema, metadataResultV3Schema, snapshotV3Schema, checkV3Schema, capabilitiesV3Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV3 as Operation, type RecoverRequest } from "@castloop/domain";
 
-type SnapshotPage = ReturnType<typeof snapshotV2Schema.parse>;
-type Result = ReturnType<typeof metadataResultV2Schema.parse>;
+type SnapshotPage = ReturnType<typeof snapshotV3Schema.parse>;
+type Result = ReturnType<typeof metadataResultV3Schema.parse>;
 export type OperationResponse = Result & { acceptance: "accepted" | "already_accepted" };
 export class UncertainOperationError extends Error {}
 export class ManagementNotFoundError extends Error {}
 export class RejectedOperationError extends Error { constructor(message: string, readonly status: number, readonly code: string, readonly path = "", readonly operationMatched = false) { super(message); } }
 export interface CheckResult {
-  protocol_version: 2; show_id: string; revision: number;
+  protocol_version: typeof MANAGEMENT_PROTOCOL; show_id: string; revision: number;
   issues: { code: string; path: string; message: string; severity: "error" | "warning" }[];
   outcomes: { target: string; state: "pending" | "applied" | "blocked" | "failed"; notification?: "unconfigured" | "pending" | "accepted" | "failed" | null; error?: { code: string; message: string } | null }[];
   cleanup_claims: { object_key: string; claim_operation_id: string | null }[];
   delivery_base: string; previous_delivery_base?: string | null; pending_delivery_base?: string | null; delivery_paths: string[];
 }
-export interface RecoveryResponse { protocol_version: 2; operation_id: string; observed_revision: number; issues: { code: string; path: string; message: string; severity: "error" | "warning" }[]; delivery: "applied" | "scheduled" | "pending" | "blocked" | "failed" }
+export interface RecoveryResponse { protocol_version: typeof MANAGEMENT_PROTOCOL; operation_id: string; observed_revision: number; issues: { code: string; path: string; message: string; severity: "error" | "warning" }[]; delivery: "applied" | "scheduled" | "pending" | "blocked" | "failed" }
 export interface InventoryRecord { ref: ObjectRef; state: "present" | "delete_claimed" | "deleted" | "missing"; claim_operation_id: string | null; stored_at: number; kind: string; episode_id: string | null }
 
 async function boundedJson(response: Response, limit = 1024 * 1024): Promise<unknown> {
@@ -45,7 +45,7 @@ export async function collectSnapshot(showId: string, getPage: (cursor?: string)
   let cursor: string | undefined, revision: number | undefined;
   let last = "";
   do {
-    const page = snapshotV2Schema.parse(await getPage(cursor));
+    const page = snapshotV3Schema.parse(await getPage(cursor));
     if (page.show_id !== showId || !page.entries.length) throw new Error("Invalid snapshot page");
     if (revision !== undefined && revision !== page.revision) throw new Error("Show changed during pull; run pull again");
     revision = page.revision;
@@ -70,7 +70,7 @@ export async function fetchSnapshotPage(origin: string, token: string, showId: s
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const url = new URL(`/v1/shows/${showId}/snapshot`, base);
   if (cursor !== undefined) url.searchParams.set("cursor", cursor);
-  const response = await transport(url, { headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}` }, redirect: "error" });
+  const response = await transport(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
   const body = await boundedJson(response);
   if (!response.ok) {
     const issues = (body as { issues?: { code?: string; message?: string }[] }).issues;
@@ -89,13 +89,13 @@ export async function fetchCheck(origin: string, token: string, showId: string, 
   const seen = new Set<string>();
   let result: CheckResult | undefined;
   for (;;) {
-    const response = await transport(url, {headers:{Authorization:`Bearer ${token}`, "Castloop-Protocol":"2"}, redirect:"error"});
+    const response = await transport(url, {headers:{Authorization:`Bearer ${token}`, "Castloop-Protocol": String(MANAGEMENT_PROTOCOL)}, redirect:"error"});
     const raw = await boundedJson(response);
     if (!response.ok) throw new Error(response.status===409 ? "Show changed. Run check again." : "Check request failed (HTTP "+response.status+")");
-    const page = checkV2Schema.parse(raw);
+    const page = checkV3Schema.parse(raw);
     if (page.show_id!==showId || !page.delivery_base || !page.delivery_paths || !page.outcomes || !page.cleanup_claims ||
         !page.delivery_paths.every(p=>p.startsWith("/"+showId+"/"))) throw new Error("Invalid check page");
-    result ??= {protocol_version:2,show_id:showId,revision:page.revision,delivery_base:page.delivery_base,
+    result ??= {protocol_version:MANAGEMENT_PROTOCOL,show_id:showId,revision:page.revision,delivery_base:page.delivery_base,
       previous_delivery_base:page.previous_delivery_base,pending_delivery_base:page.pending_delivery_base,
       delivery_paths:[],outcomes:[],cleanup_claims:[],issues:[]};
     if (page.revision!==result.revision || page.delivery_base!==result.delivery_base) throw new Error("Show changed. Run check again.");
@@ -128,9 +128,9 @@ export async function fetchShows(origin: string, token: string): Promise<{ shows
   let cursor: string | undefined;
   do {
     if (cursor) url.searchParams.set("cursor", cursor); else url.searchParams.delete("cursor");
-    const response = await fetch(url, { headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}` }, redirect: "error" });
+    const response = await fetch(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
     const raw = await boundedJson(response) as Record<string, unknown>;
-    if (!response.ok || !raw || raw.protocol_version !== 2 || !Array.isArray(raw.shows) || !Array.isArray(raw.issues) || typeof raw.incomplete !== "boolean" || !(raw.next_cursor === null || typeof raw.next_cursor === "string") || raw.incomplete !== (raw.issues.length > 0)) throw new Error(`Invalid show listing response (HTTP ${response.status})`);
+    if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || !Array.isArray(raw.shows) || !Array.isArray(raw.issues) || typeof raw.incomplete !== "boolean" || !(raw.next_cursor === null || typeof raw.next_cursor === "string") || raw.incomplete !== (raw.issues.length > 0)) throw new Error(`Invalid show listing response (HTTP ${response.status})`);
     for (const item of raw.shows) {
       if (!item || typeof item !== "object" || typeof item.show_id !== "string" || !showIdPattern.test(item.show_id) || seen.has(item.show_id) || !Number.isSafeInteger(item.revision) || item.revision < 1 || typeof item.deleted !== "boolean") throw new Error("Invalid show listing entry");
       if ((item.restore_hold !== undefined && typeof item.restore_hold !== "boolean") ||
@@ -158,9 +158,9 @@ export async function discoverShows(origin:string,token:string) {
 export async function registerInventory(origin: string, token: string, showId: string, objects: ObjectRef[]): Promise<{ registered: ObjectRef[]; skipped: { key: string; issues: string[] }[] }> {
   if (!objects.length || objects.length > 100) throw new Error("Invalid inventory batch size");
   const url = inventoryUrl(origin, token, showId);
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: 2, objects }), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: MANAGEMENT_PROTOCOL, objects }), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
-  if (!response.ok || !raw || raw.protocol_version !== 2 || raw.show_id !== showId || !Array.isArray(raw.registered) || !Array.isArray(raw.skipped)) throw new Error(`Inventory registration failed (HTTP ${response.status})`);
+  if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || !Array.isArray(raw.registered) || !Array.isArray(raw.skipped)) throw new Error(`Inventory registration failed (HTTP ${response.status})`);
   const expected = new Map(objects.map(ref => [ref.key, canonicalJson(ref)]));
   const seen = new Set<string>();
   for (const ref of raw.registered) {
@@ -182,9 +182,9 @@ export async function fetchInventory(origin: string, token: string, showId: stri
   do {
     const url = inventoryUrl(origin, token, showId);
     if (cursor) url.searchParams.set("cursor", cursor);
-    const response = await fetch(url, { headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}` }, redirect: "error" });
+    const response = await fetch(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
     const raw = await boundedJson(response) as Record<string, unknown>;
-    if (!response.ok || !raw || raw.protocol_version !== 2 || raw.show_id !== showId || !Array.isArray(raw.records) || raw.records.length > 100 || !(raw.next_cursor === null || typeof raw.next_cursor === "string")) throw new Error(`Invalid inventory page (HTTP ${response.status})`);
+    if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || !Array.isArray(raw.records) || raw.records.length > 100 || !(raw.next_cursor === null || typeof raw.next_cursor === "string")) throw new Error(`Invalid inventory page (HTTP ${response.status})`);
     for (const item of raw.records) {
       if (!item || typeof item !== "object" || !objectRefSchema.safeParse(item.ref).success || !item.ref.key.startsWith(`${showId}/`) || keys.has(item.ref.key) ||
         !["present", "delete_claimed", "deleted", "missing"].includes(item.state) || !(item.claim_operation_id === null || typeof item.claim_operation_id === "string") ||
@@ -202,9 +202,9 @@ export async function fetchInventory(origin: string, token: string, showId: stri
 export async function submitCleanupClaim(origin: string, token: string, showId: string, input: CleanupClaim): Promise<{ claimed: ObjectRef[]; skipped: { key: string; issues: string[] }[] }> {
   const request = cleanupClaimSchema.parse(input);
   const url = inventoryUrl(origin, token, showId); url.pathname = `/v1/shows/${showId}/cleanup/claim`;
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
-  if (!response.ok || !raw || raw.protocol_version !== 2 || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Number.isSafeInteger(raw.cutoff_at) || !Array.isArray(raw.claimed) || !Array.isArray(raw.skipped)) throw new Error("Cleanup claim outcome is uncertain; inspect inventory before retrying");
+  if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Number.isSafeInteger(raw.cutoff_at) || !Array.isArray(raw.claimed) || !Array.isArray(raw.skipped)) throw new Error("Cleanup claim outcome is uncertain; inspect inventory before retrying");
   const expected = new Map(request.candidates.map(ref => [ref.key, canonicalJson(ref)])), seen = new Set<string>();
   for (const ref of raw.claimed) {
     const parsed = objectRefSchema.safeParse(ref);
@@ -222,9 +222,9 @@ export async function submitCleanupClaim(origin: string, token: string, showId: 
 export async function submitCleanupComplete(origin: string, token: string, showId: string, input: CleanupComplete): Promise<{ deleted: string[]; unresolved: { key: string; issues: string[] }[] }> {
   const request = cleanupCompleteSchema.parse(input);
   const url = inventoryUrl(origin, token, showId); url.pathname = `/v1/shows/${showId}/cleanup/complete`;
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
-  if (!response.ok || !raw || raw.protocol_version !== 2 || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Array.isArray(raw.deleted) || !Array.isArray(raw.unresolved)) throw new Error("Cleanup completion outcome is uncertain; inspect inventory before retrying");
+  if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Array.isArray(raw.deleted) || !Array.isArray(raw.unresolved)) throw new Error("Cleanup completion outcome is uncertain; inspect inventory before retrying");
   const expected = new Set(request.keys), seen = new Set<string>();
   for (const key of raw.deleted) { if (typeof key !== "string" || !expected.has(key) || seen.has(key)) throw new Error("Invalid cleanup completion response"); seen.add(key); }
   for (const item of raw.unresolved) {
@@ -240,7 +240,7 @@ export async function submitRecovery(origin: string, token: string, showId: stri
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
     (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname))) || !showIdPattern.test(showId) || !token) throw new Error("Invalid management origin, show ID or token");
-  const response = await transport(new URL(`/v1/shows/${showId}/recover`, base), { method: "POST", redirect: "error", headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request) });
+  const response = await transport(new URL(`/v1/shows/${showId}/recover`, base), { method: "POST", redirect: "error", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request) });
   const raw = await boundedJson(response);
   if (!response.ok) {
     const issue = (raw as { issues?: { code?: string; message?: string }[] })?.issues?.[0];
@@ -248,7 +248,7 @@ export async function submitRecovery(origin: string, token: string, showId: stri
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Malformed recovery response");
   const value = raw as Record<string, unknown>;
-  if (value.protocol_version !== 2 || value.operation_id !== request.operation_id || value.observed_revision !== request.expected_revision ||
+  if (value.protocol_version !== MANAGEMENT_PROTOCOL || value.operation_id !== request.operation_id || value.observed_revision !== request.expected_revision ||
     !["applied", "scheduled", "pending", "blocked", "failed"].includes(String(value.delivery)) || !Array.isArray(value.issues) ||
     !value.issues.every((item: unknown) => item && typeof item === "object" && typeof (item as Record<string, unknown>).code === "string" && typeof (item as Record<string, unknown>).path === "string" && typeof (item as Record<string, unknown>).message === "string" && ["error", "warning"].includes(String((item as Record<string, unknown>).severity)))) throw new Error("Malformed recovery response");
   return value as unknown as RecoveryResponse;
@@ -273,7 +273,7 @@ export function submitOperation(origin: string, token: string, showId: string, i
 export function submitOperation(origin: string, token: string, showId: string, input: Operation, transport?: Transport, retry?: boolean): Promise<SubmissionResult>;
 /** Do not treat a connection failure or an invalid response as a rejected mutation. */
 export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: Transport = (url, options) => fetch(url, options), retry = false): Promise<SubmissionResult> {
-  const operation = mutationV2Schema.parse(input);
+  const operation = mutationV3Schema.parse(input);
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
@@ -282,17 +282,17 @@ export async function submitOperation(origin: string, token: string, showId: str
   let response: Response;
   let payload: unknown;
   try {
-    response = await transport(new URL(`/v1/shows/${showId}/operations${retry ? "?retry=1" : ""}`, base), { method:"POST", redirect:"error", headers: { "Castloop-Protocol":"2", Authorization: `Bearer ${token}`, "Content-Type":"application/json" }, body });
+    response = await transport(new URL(`/v1/shows/${showId}/operations${retry ? "?retry=1" : ""}`, base), { method:"POST", redirect:"error", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type":"application/json" }, body });
     payload = await boundedJson(response);
   } catch { throw new UncertainOperationError("Operation outcome is uncertain; retry the saved operation"); }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new UncertainOperationError("Operation outcome is uncertain; retry the saved operation");
   const result = payload as Record<string, unknown>;
-  if (result.protocol_version === 2 && result.acceptance === "rejected" && (result.operation_id === operation.operation_id || result.operation_id === null) && Array.isArray(result.issues) && result.issues.length) {
+  if (result.protocol_version === MANAGEMENT_PROTOCOL && result.acceptance === "rejected" && (result.operation_id === operation.operation_id || result.operation_id === null) && Array.isArray(result.issues) && result.issues.length) {
     const issue = result.issues[0] as { code?: unknown; message?: unknown; path?: unknown };
     if (typeof issue?.code === "string" && typeof issue.message === "string") throw new RejectedOperationError(issue.message, response.status, issue.code, typeof issue.path === "string" ? issue.path : "", result.operation_id === operation.operation_id);
   }
   if (response.status === 409 && result.acceptance === "uncertain") throw new UncertainOperationError("Receipt displaced. Inspect the remote state and pull before editing.");
-  const parsed = metadataResultV2Schema.safeParse(result);
+  const parsed = metadataResultV3Schema.safeParse(result);
   const uncertain = () => new UncertainOperationError("Operation outcome is uncertain; retry the saved operation");
   if (!response.ok || !parsed.success || parsed.data.operation_id!==operation.operation_id) throw uncertain();
   const data = parsed.data;
@@ -314,7 +314,7 @@ export async function managementRequest(origin: string, token: string, show: str
   url.pathname = path === "capabilities" ? "/v1/capabilities" : `/v1/shows/${show}/${path}`;
   url.search = query ?? "";
   const response = await fetch(url, { method: body === undefined ? "GET" : "POST", redirect: "error",
-    headers: { "Castloop-Protocol":"2", Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (path === "capabilities" && response.status === 404) throw unsupportedWorker();
   const result = await boundedJson(response).catch(error=>{
     if(path==="capabilities" && response.ok) throw unsupportedWorker();
@@ -328,12 +328,12 @@ export async function managementRequest(origin: string, token: string, show: str
 }
 
 function unsupportedWorker() {
-  return new RejectedOperationError("Use matching Castloop CLI and management Worker versions (protocol 2).", 501, "unsupported_worker");
+  return new RejectedOperationError("Use matching Castloop CLI and management Worker versions (protocol 3).", 501, "unsupported_worker");
 }
 
 export async function requireGuards(origin: string, token: string, show = "s-00000000") {
   const result = await managementRequest(origin, token, show, "capabilities");
-  if (!capabilitiesV2Schema.safeParse(result).success) throw unsupportedWorker();
+  if (!capabilitiesV3Schema.safeParse(result).success) throw unsupportedWorker();
 }
 
 export async function detail(origin: string, token: string, show: string, episode?: string) {

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { initWorkspace, newEpisode, newShow, savePendingOperation } from "../src/workspace";
 import { setConfigValue } from "../src/config";
 import { recordAcceptedOperation } from "../src/metadata";
-import type { MutationV2 as Operation } from "@castloop/domain";
+import type { MutationV3 as Operation } from "@castloop/domain";
 import { PNG } from "pngjs";
 
 function hashes(input:unknown) {
@@ -17,7 +17,7 @@ function hashes(input:unknown) {
 }
 
 function info(show_id:string,revision:number,episode_id?:string,toml="source",invalid=false) {
-  const base={protocol_version:2,show_id,revision,publish:false,restore_hold:false,withdrawal:null,toml,
+  const base={protocol_version:3,show_id,revision,publish:false,restore_hold:false,withdrawal:null,toml,
     sha256:createHash("sha256").update(toml).digest("hex"),feed_url:null,issues:invalid?[{code:"publication_invalid",path:"show.title",message:"Required",severity:"error"}]:[]};
   return Response.json(episode_id?{...base,episode_id,title:null,episode_number:null,published_at_ms:null,status:"draft",guid:"opaque",audio:null,audio_url:null}:
     {...base,next_reservation:null,counts:{draft:0,unpublished:0,scheduled:0,publishing:0,published:0,error:0}});
@@ -109,15 +109,15 @@ test("standalone push retains and replays the exact intent after an uncertain re
   let sha = "";
   const requests: unknown[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
       requests.push(operation);
       if (requests.length === 1) return Response.json({ error: "uncertain" }, { status: 503 });
-      if (requests.length === 2) return Response.json({ protocol_version: 2, operation_id: operation.operation_id,
+      if (requests.length === 2) return Response.json({ protocol_version: 3, operation_id: operation.operation_id,
         acceptance: "uncertain", issues: [{ code: "outcome_uncertain", message: "Receipt displaced", path: "", severity: "error" }] }, { status: 409 });
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "already_accepted", validation_issues: [], delivery: "failed" });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "already_accepted", validation_issues: [], delivery: "failed" });
     }
     if (request.method === "PUT") {
       if (stored || request.headers.get("if-none-match") !== "*") return new Response(null, { status: 412 });
@@ -171,7 +171,7 @@ test("abandoning an uncertain operation requires confirmation and retains its lo
   try {
     await initWorkspace(root);
     const showId = await newShow(root), operationId = "12345678-1234-4234-8234-123456789abc";
-    await savePendingOperation(root, showId, { protocol_version: 2, operation_id: operationId, expected_revision: 0, action: "show.delete", payload: { confirmed: true } });
+    await savePendingOperation(root, showId, { protocol_version: 3, operation_id: operationId, expected_revision: 0, action: "show.delete", payload: { confirmed: true } });
     async function run(...args: string[]) {
       const { code, output } = await runCli(root, {}, "operation", "abandon", operationId, ...args);
       return { code, body: JSON.parse(output) };
@@ -188,14 +188,14 @@ test("retry reports accepted but pending withdrawal as incomplete", async () => 
   const root = await mkdtemp(join(tmpdir(), "castloop-retry-pending-"));
   const showId = "s-01234567", operationId = "12345678-1234-4234-8234-123456789abc";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const operation = await request.json() as { operation_id: string };
-    return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "already_accepted", validation_issues: [], delivery: "pending" });
+    return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "already_accepted", validation_issues: [], delivery: "pending" });
   } });
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", server.url.origin);
-    await savePendingOperation(root, showId, { protocol_version: 2, operation_id: operationId, expected_revision: 1, action: "show.delete", payload: { confirmed: true } });
+    await savePendingOperation(root, showId, { protocol_version: 3, operation_id: operationId, expected_revision: 1, action: "show.delete", payload: { confirmed: true } });
     const { code, output, error } = await runCli(root, adminEnv, "operation", "retry", operationId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ show_id: showId, next_action: `castloop check --show ${showId} --delivery`, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
@@ -209,13 +209,13 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
   let blockRemoval = true;
   let targetId = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(targetId,1);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string };
       if (blockRemoval) await chmod(pending, 0o500);
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "revision_conflict", path: "revision", message: "Stale revision", severity: "error" }] }, { status: 409 });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "revision_conflict", path: "revision", message: "Stale revision", severity: "error" }] }, { status: 409 });
     }
     if (request.method === "PUT") { const bytes = await request.arrayBuffer(); objects.set(url.pathname, { size: bytes.byteLength, digest: request.headers.get("x-amz-meta-sha256") ?? "" }); return new Response(null, { headers: { etag: '"etag"' } }); }
     const object = objects.get(url.pathname);
@@ -249,12 +249,12 @@ test("reports accepted metadata when a subsequent local baseline update fails", 
   const statePath = join(root, ".castloop", "state.json");
   let stored: Uint8Array<ArrayBuffer> | undefined, digest = "", requests = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     if (new URL(request.url).pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
       requests++;
       if (requests === 1) await writeFile(statePath, "invalid local state");
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: requests === 1 ? "accepted" : "already_accepted", validation_issues: [{ code: "publication_invalid", path: "show.title", message: "Required for publication", severity: "error" }], delivery: "applied" });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: requests === 1 ? "accepted" : "already_accepted", validation_issues: [{ code: "publication_invalid", path: "show.title", message: "Required for publication", severity: "error" }], delivery: "applied" });
     }
     if (request.method === "PUT") { stored = new Uint8Array(await request.arrayBuffer()); digest = request.headers.get("x-amz-meta-sha256") ?? ""; return new Response(null, { headers: { etag: '"etag"' } }); }
     if (request.method === "HEAD" && stored) return new Response(null, { headers: { etag: '"etag"', "content-length": String(stored.length), "x-amz-meta-sha256": digest } });
@@ -294,12 +294,12 @@ test("standalone pull reads inline TOML without accessing S3", async () => {
   let s3Requests = 0;
   let snapshotFailure = false;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname === `/v1/shows/${showId}/snapshot`) {
       if (request.headers.get("authorization") !== "Bearer admin-test") return new Response(null, { status: 401 });
       if (snapshotFailure) return Response.json({ message: "Show changed during pull" }, { status: 409 });
-      return Response.json({ protocol_version: 2, show_id: showId, revision: 1,
+      return Response.json({ protocol_version: 3, show_id: showId, revision: 1,
         entries:[{episode_id:null,toml:source,sha256,deleted:false}], next_cursor:null });
     }
     if (url.pathname === `/test-bucket/${key}`) {
@@ -337,12 +337,12 @@ test("standalone push normalizes a new episode and sends a single metadata batch
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   let accepted: { payload: { episodes: { episode_id: string; guid: string; toml:string }[] } } | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string; toml:string }[] } };
       accepted = operation;
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "accepted", validation_issues: [], delivery: "pending" });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "accepted", validation_issues: [], delivery: "pending" });
     }
     if (request.method === "PUT") {
       if (objects.has(url.pathname)) return new Response(null, { status: 412 });
@@ -358,7 +358,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
     const showId = await newShow(root);
     const showBody = await readFile(join(root, showId, "show.toml"));
     const ref = { key: `${showId}/_versions/example/show.toml`, etag: '"etag"', size: showBody.length, sha256: createHash("sha256").update(showBody).digest("hex") };
-    const showOp: Operation = { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:showBody.toString() }, episodes: [] } };
+    const showOp: Operation = { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:showBody.toString() }, episodes: [] } };
     await recordAcceptedOperation(root, showId, showOp, 1,hashes(showOp));
     const episodeId = await newEpisode(root, showId);
     const episodePath = join(root, showId, episodeId, "episode.toml");
@@ -383,12 +383,12 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   const sent: { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string }[] } }[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as typeof sent[number]; sent.push(operation);
-      if (sent.length === 1) return Response.json({ protocol_version: 2, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "identity_conflict", path: `episodes.${operation.payload.episodes[0]!.episode_id}.id`, message: "in use", severity: "error" }] }, { status: 409 });
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "accepted", validation_issues: [], delivery: "applied" });
+      if (sent.length === 1) return Response.json({ protocol_version: 3, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "identity_conflict", path: `episodes.${operation.payload.episodes[0]!.episode_id}.id`, message: "in use", severity: "error" }] }, { status: 409 });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: operation.expected_revision + 1, acceptance: "accepted", validation_issues: [], delivery: "applied" });
     }
     if (request.method === "PUT") {
       objects.set(url.pathname, { bytes: new Uint8Array(await request.arrayBuffer()), sha256: request.headers.get("x-amz-meta-sha256") ?? "" });
@@ -402,7 +402,7 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
     await initWorkspace(root);
     const show = await newShow(root), showBody = await readFile(join(root, show, "show.toml"));
     const ref = { key: `${show}/_versions/example/show.toml`, etag: '"etag"', size: showBody.length, sha256: createHash("sha256").update(showBody).digest("hex") };
-    await recordAcceptedOperation(root, show, { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:showBody.toString() }, episodes: [] } }, 1,[{episode_id:null,sha256:ref.sha256}]);
+    await recordAcceptedOperation(root, show, { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:showBody.toString() }, episodes: [] } }, 1,[{episode_id:null,sha256:ref.sha256}]);
     const episode = await newEpisode(root, show);
     await writeFile(join(root, show, episode, "audio.mp3"), "audio retained");
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
@@ -474,14 +474,14 @@ test("push verifies an occupied Show ID and retries with a new ID and updated Ep
   const sent: { show: string; operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string }[] } }[] = [];
   let oldShow = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(oldShow,2);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as Omit<typeof sent[number], "show">;
       sent.push({ ...operation, show: url.pathname.split("/")[3]! });
-      if (sent.length === 1) return Response.json({ protocol_version: 2, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "revision_conflict", path: "", message: "changed", severity: "error" }] }, { status: 409 });
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: 1, acceptance: "accepted", validation_issues: [], delivery: "applied" });
+      if (sent.length === 1) return Response.json({ protocol_version: 3, operation_id: operation.operation_id, acceptance: "rejected", issues: [{ code: "revision_conflict", path: "", message: "changed", severity: "error" }] }, { status: 409 });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:hashes(operation),accepted_revision: 1, acceptance: "accepted", validation_issues: [], delivery: "applied" });
     }
     if (request.method === "PUT") { const bytes = await request.arrayBuffer(); objects.set(url.pathname, { size: bytes.byteLength, sha256: request.headers.get("x-amz-meta-sha256") ?? "" }); return new Response(null, { headers: { etag: '"etag"' } }); }
     const object = objects.get(url.pathname);
@@ -516,12 +516,12 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
   let uncertain = false;
   const sent: { operation_id: string; action: string; payload: { confirmed: boolean } }[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     if (request.method==="GET") return info(showId,revision,new URL(request.url).pathname.includes("/episodes/")?episodeId:undefined);
     const operation = await request.json() as { operation_id: string; action: string; payload: { confirmed: boolean } };
     sent.push(operation); revision++;
     if (uncertain) return Response.json({ error: "unknown" }, { status: 503 });
-    return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:[],accepted_revision: revision, acceptance: "accepted", validation_issues: [], delivery: "pending" });
+    return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:[],accepted_revision: revision, acceptance: "accepted", validation_issues: [], delivery: "pending" });
   } });
   try {
     await initWorkspace(root);
@@ -560,14 +560,14 @@ test("standalone cover upload validates and selects the accepted logical filenam
   let submitted: { operation_id: string; action: string; payload: { logical_name: string; cover: { key: string } } } | undefined;
   let uncertain = false;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(showId,1,undefined,showBody);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; action: string; payload: { logical_name: string; cover: { key: string } } };
       submitted = operation;
       if (uncertain) return Response.json({ error: "unknown" }, { status: 503 });
-      return Response.json({ protocol_version: 2, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "accepted", validation_issues: [], delivery: "pending" });
+      return Response.json({ protocol_version: 3, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "accepted", validation_issues: [], delivery: "pending" });
     }
     if (url.pathname.endsWith("/show.toml")) return new Response(showBody, { headers: { etag: showRef.etag, "content-length": String(showRef.size) } });
     if (request.method === "PUT") {
@@ -605,13 +605,13 @@ test("delivery migration and rollback require confirmation and send revision-bou
   let pending: string | null = null;
   let deliveryResult = "applied";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/check")) return Response.json({ protocol_version: 2, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 4, issues: [], outcomes: [], cleanup_claims: [],
+    if (path.endsWith("/check")) return Response.json({ protocol_version: 3, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 4, issues: [], outcomes: [], cleanup_claims: [],
       delivery_base: "https://old.example.com", previous_delivery_base: "https://previous.example.com", pending_delivery_base: pending, delivery_paths: [] });
     if (path.endsWith("/operations")) {
       submitted = await request.json() as typeof submitted;
-      return Response.json({ protocol_version: 2, operation_id: submitted!.operation_id, targets:[],accepted_revision: 5, acceptance: "accepted", validation_issues: [], delivery: deliveryResult });
+      return Response.json({ protocol_version: 3, operation_id: submitted!.operation_id, targets:[],accepted_revision: 5, acceptance: "accepted", validation_issues: [], delivery: deliveryResult });
     }
     return new Response(null, { status: 404 });
   } });
@@ -642,8 +642,8 @@ test("check displays the publication reason and notification failure", async () 
   const root = await mkdtemp(join(tmpdir(), "castloop-check-notification-"));
   const showId = "s-01234567";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
-    return Response.json({ protocol_version: 2, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 1, issues: [],
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
+    return Response.json({ protocol_version: 3, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 1, issues: [],
       outcomes: [{ target: "feed", state: "failed", error: { code: "delivery_failed", message: "Feed publication did not complete" }, notification: "failed" }],
       cleanup_claims: [], delivery_base: "https://example.test", delivery_paths: [] });
   } });
@@ -672,13 +672,13 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   let invalidShow = true;
   let origin = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(showId,1,url.pathname.endsWith("/info")?undefined:episodeId,undefined,invalidShow);
     if (url.pathname.endsWith("/operations")) {
       const operation = await request.json() as typeof submitted & { operation_id: string };
       submitted = operation;
-      return Response.json({ protocol_version: 2, operation_id: operation!.operation_id, targets:[],accepted_revision: 2, acceptance: "accepted", validation_issues: [], delivery: "pending" });
+      return Response.json({ protocol_version: 3, operation_id: operation!.operation_id, targets:[],accepted_revision: 2, acceptance: "accepted", validation_issues: [], delivery: "pending" });
     }
     if (request.method === "PUT") {
       audio = new Uint8Array(await request.arrayBuffer());
@@ -714,10 +714,10 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let sendSignal: (() => void) | undefined, signalled = false, accepted = 0, copies = 0, origin = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(show,1,url.pathname.endsWith("/info")?undefined:episode);
-    if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 2, show_id: show, revision: 1, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [] });
+    if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 3, show_id: show, revision: 1, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [] });
     if (url.pathname.endsWith("/operations")) { accepted++; return new Response(null, { status: 500 }); }
     if (request.method === "POST" && url.searchParams.has("uploads")) return new Response('<InitiateMultipartUploadResult><UploadId>signal-upload</UploadId></InitiateMultipartUploadResult>', { headers: { "content-type": "application/xml" } });
     if (request.method === "PUT" && url.searchParams.has("partNumber")) {
@@ -753,16 +753,16 @@ test("standalone inventory discovers, registers and displays source records and 
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let registered = false;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
-    if (url.pathname==="/v1/shows") return Response.json({protocol_version:2,shows:[{show_id:showId,revision:1,deleted:false}],incomplete:false,issues:[],next_cursor:null});
+    if (url.pathname==="/v1/shows") return Response.json({protocol_version:3,shows:[{show_id:showId,revision:1,deleted:false}],incomplete:false,issues:[],next_cursor:null});
     if (url.pathname.endsWith("/inventory") && request.method === "POST") {
       const body = await request.json() as { objects: unknown[] };
       if (JSON.stringify(body.objects) !== JSON.stringify([ref])) return new Response(null, { status: 400 });
       registered = true;
-      return Response.json({ protocol_version: 2, show_id: showId, registered: [ref], skipped: [] });
+      return Response.json({ protocol_version: 3, show_id: showId, registered: [ref], skipped: [] });
     }
-    if (url.pathname.endsWith("/inventory") && request.method === "GET") return Response.json({ protocol_version: 2, show_id: showId,
+    if (url.pathname.endsWith("/inventory") && request.method === "GET") return Response.json({ protocol_version: 3, show_id: showId,
       records: registered ? [{ record_version: 1, ref, state: "delete_claimed", claim_operation_id: operationId, stored_at: 1, kind: "cover", episode_id: null }] : [], next_cursor: null });
     if (request.method === "HEAD" && url.pathname.endsWith(`/test-bucket/${key}`)) return new Response(null, { headers: { etag: ref.etag, "content-length": "7", "x-amz-meta-sha256": sha256 } });
     if (url.pathname === "/test-bucket/" && url.searchParams.get("prefix") === `${showId}/`) return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${showId}/</Key></Contents><Contents><Key>${showId}/_maintenance/restore.json</Key></Contents><Contents><Key>${key}</Key><Size>7</Size><ETag>&quot;etag&quot;</ETag></Contents></ListBucketResult>`, { headers: { "content-type": "application/xml" } });
@@ -785,11 +785,11 @@ test("show list follows pages, filters deleted shows and reports partial failure
   const root = await mkdtemp(join(tmpdir(), "castloop-show-list-"));
   let partial = false;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname !== "/v1/shows" || request.headers.get("authorization") !== "Bearer admin-test") return new Response(null, { status: 401 });
-    if (!url.searchParams.has("cursor")) return Response.json({ protocol_version: 2, shows: [{ show_id: "s-01234567", revision: 1, deleted: false }], incomplete: false, issues: [], next_cursor: "next" });
-    return Response.json({ protocol_version: 2, shows: [{ show_id: "s-76543210", revision: 2, deleted: true }], incomplete: partial,
+    if (!url.searchParams.has("cursor")) return Response.json({ protocol_version: 3, shows: [{ show_id: "s-01234567", revision: 1, deleted: false }], incomplete: false, issues: [], next_cursor: "next" });
+    return Response.json({ protocol_version: 3, shows: [{ show_id: "s-76543210", revision: 2, deleted: true }], incomplete: partial,
       issues: partial ? [{ code: "dependency_unavailable", path: "s-12345678", message: "Unavailable", severity: "error" }] : [], next_cursor: null });
   } });
   try {
@@ -820,22 +820,22 @@ test("cleanup previews, requires confirmation, and resumes an uncertain claimed 
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let exists = true, claimId: string | null = null, state = "present", failCompletion = true, deletes = 0, claims = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
-    if (url.pathname.endsWith("/inventory")) return Response.json({ protocol_version: 2, show_id: showId, records: [{ record_version: 1, ref, state,
+    if (url.pathname.endsWith("/inventory")) return Response.json({ protocol_version: 3, show_id: showId, records: [{ record_version: 1, ref, state,
       claim_operation_id: claimId, stored_at: 1, kind: "cover", episode_id: null }], next_cursor: null });
     if (url.pathname.endsWith("/cleanup/claim")) {
       const body = await request.json() as { operation_id: string; candidates: typeof ref[] };
       claims++;
       if (state === "present") { state = "delete_claimed"; claimId = body.operation_id; }
-      return Response.json({ protocol_version: 2, show_id: showId, operation_id: body.operation_id, cutoff_at: Date.now(),
+      return Response.json({ protocol_version: 3, show_id: showId, operation_id: body.operation_id, cutoff_at: Date.now(),
         claimed: claimId === body.operation_id && state === "delete_claimed" ? [ref] : [], skipped: claimId === body.operation_id && state === "delete_claimed" ? [] : [{ key, issues: ["already retired"] }] });
     }
     if (url.pathname.endsWith("/cleanup/complete")) {
       const body = await request.json() as { operation_id: string };
       if (failCompletion) { failCompletion = false; return new Response("unavailable", { status: 503 }); }
-      if (!exists && body.operation_id === claimId) { state = "deleted"; return Response.json({ protocol_version: 2, show_id: showId, operation_id: body.operation_id, deleted: [key], unresolved: [] }); }
-      return Response.json({ protocol_version: 2, show_id: showId, operation_id: body.operation_id, deleted: [], unresolved: [{ key, issues: ["present"] }] });
+      if (!exists && body.operation_id === claimId) { state = "deleted"; return Response.json({ protocol_version: 3, show_id: showId, operation_id: body.operation_id, deleted: [key], unresolved: [] }); }
+      return Response.json({ protocol_version: 3, show_id: showId, operation_id: body.operation_id, deleted: [], unresolved: [{ key, issues: ["present"] }] });
     }
     if (url.pathname.endsWith(`/test-bucket/${key}`) && request.method === "HEAD") return exists ? new Response(null, { headers: { etag: ref.etag, "content-length": "7", "x-amz-meta-sha256": sha256 } }) : new Response(null, { status: 404 });
     if (url.pathname.endsWith(`/test-bucket/${key}`) && request.method === "DELETE") { deletes++; exists = false; return new Response(null, { status: 204 }); }
@@ -876,9 +876,9 @@ test("check reports issues and optionally probes delivery without forwarding man
   const probes: { path: string; method: string; auth: string | null; range: string | null }[] = [];
   let origin = "";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
-    if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 2, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 3, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [feedPath, audioPath] });
+    if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 3, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 3, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [feedPath, audioPath] });
     probes.push({ path: url.pathname, method: request.method, auth: request.headers.get("authorization"), range: request.headers.get("range") });
     if (request.method === "HEAD") return new Response(null, { status: 200 });
     return new Response("x", { status: 206, headers: { "content-range": "bytes 0-0/10" } });
@@ -904,12 +904,12 @@ test("recover submits the latest snapshot revision and reports the observed resu
   let conflict = false;
   let delivery = "applied";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     if (request.method==="GET") return info(showId,5);
     const input = await request.json() as { operation_id: string; expected_revision: number; episode_id?: string };
     received = input;
-    if (conflict) return Response.json({ protocol_version: 2, issues: [{ code: "revision_conflict", message: "Show changed" }] }, { status: 409 });
-    return Response.json({ protocol_version: 2, operation_id: input.operation_id, observed_revision: input.expected_revision, issues: [], delivery });
+    if (conflict) return Response.json({ protocol_version: 3, issues: [{ code: "revision_conflict", message: "Show changed" }] }, { status: 409 });
+    return Response.json({ protocol_version: 3, operation_id: input.operation_id, observed_revision: input.expected_revision, issues: [], delivery });
   } });
   try {
     await initWorkspace(root);
@@ -959,18 +959,18 @@ test("edits check Worker support before detail or preview and distinguish authen
 test("management CLI reads without a local copy, rejects dirty files and previews without staging", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-direct-"));
   const show = "s-01234567", episode = "e-01234567", sha256 = "a".repeat(64);
-  const state = { protocol_version: 2, show_id: show, revision: 3, publish: true, restore_hold: false, withdrawal: null };
+  const state = { protocol_version: 3, show_id: show, revision: 3, publish: true, restore_hold: false, withdrawal: null };
   const row = { status: "scheduled", episode_id: episode, title: "日本語", episode_number: 2, published_at_ms: 1900000000000, sha256 };
   let preview = 0;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/v1/capabilities") return Response.json({ protocol_version: 2 });
+    if (path === "/v1/capabilities") return Response.json({ protocol_version: 3 });
     if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
     if (path.endsWith("/" + episode)) return Response.json({ ...state, ...row, guid: "guid", audio: null, issues: [],
       audio_url: null, feed_url: null, toml: `schema_version=1\nid="${episode}"\nshow_id="${show}"\ntimezone="UTC"\ntitle="日本語"\n` });
     if (path.endsWith("/preview")) {
       preview++;
-      return Response.json({ protocol_version: 2, observed_at_ms: 1, changes: [
+      return Response.json({ protocol_version: 3, observed_at_ms: 1, changes: [
         { episode_id: episode, fields: ["description"], feed: "none", audio: "none", consent: "none" }] });
     }
     throw new Error("Unexpected upload");
@@ -1015,11 +1015,11 @@ async function directEditFixture() {
   const hooks = { unchanged: false, delivery: "applied", supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 2, show_id: show, revision, publish: false,
+    if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 3, show_id: show, revision, publish: false,
       restore_hold: false, withdrawal: null, sha256: hash(remote), toml: remote, feed_url: null, next_reservation: null, issues: [],
       counts: { draft: 0, unpublished: 0, scheduled: 0, publishing: 0, published: 0, error: 0 } });
-    if (url.pathname.endsWith("/capabilities")) return Response.json({ protocol_version: 2 });
-    if (url.pathname.endsWith("/preview")) return Response.json({ protocol_version: 2, observed_at_ms: 1, changes: [
+    if (url.pathname.endsWith("/capabilities")) return Response.json({ protocol_version: 3 });
+    if (url.pathname.endsWith("/preview")) return Response.json({ protocol_version: 3, observed_at_ms: 1, changes: [
       { episode_id: null, fields: ["title"], feed: "none", audio: "none", consent: "none" }] });
     if (url.pathname.endsWith("/operations")) {
       const body = await request.text();
@@ -1027,9 +1027,9 @@ async function directEditFixture() {
       const { operation_id } = JSON.parse(body);
       uploaded=JSON.parse(body).payload.show.toml;
       const retry = url.search === "?retry=1";
-      if(hooks.unchanged) return Response.json({protocol_version:2,operation_id,accepted_revision:revision,acceptance:"unchanged",validation_issues:[],delivery:"applied",targets:[{episode_id:null,sha256:hash(remote)}]});
+      if(hooks.unchanged) return Response.json({protocol_version:3,operation_id,accepted_revision:revision,acceptance:"unchanged",validation_issues:[],delivery:"applied",targets:[{episode_id:null,sha256:hash(remote)}]});
       if (!retry) { remote = uploaded; revision = 9; await hooks.afterSubmit(); }
-      return Response.json({ protocol_version: 2, operation_id, targets:[{episode_id:null,sha256:hash(uploaded)}],accepted_revision: revision, acceptance: retry ? "already_accepted" : "accepted",
+      return Response.json({ protocol_version: 3, operation_id, targets:[{episode_id:null,sha256:hash(uploaded)}],accepted_revision: revision, acceptance: retry ? "already_accepted" : "accepted",
         validation_issues: [], delivery: hooks.delivery });
     }
     return new Response(null, { status: 404 });
@@ -1149,13 +1149,13 @@ test("pending direct edits recommend a delivery probe in text and JSON", async (
 
 test("Episode text and JSON keep the same order and limit across pages and only label overdue reservations", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-pages-")), show = "s-01234567";
-  const state = { protocol_version: 2, show_id: show, revision: 7, publish: true, restore_hold: false, withdrawal: null };
+  const state = { protocol_version: 3, show_id: show, revision: 7, publish: true, restore_hold: false, withdrawal: null };
   const rows = ["scheduled", "publishing", "published", "scheduled", "scheduled"].map((status, i) => ({
     episode_id: "e-0123456" + i, title: "Test " + i, status, published_at_ms: 1000 + i, episode_number: i + 1, sha256: "a".repeat(64),
   }));
   const calls: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:2});
+    if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:3});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/episodes")) {
       const cursor = url.searchParams.get("cursor");
@@ -1192,7 +1192,7 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
   const calls:string[]=[];
   const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(request){
     calls.push(new URL(request.url).pathname);
-    return Response.json({protocol_version:1,guarded_metadata:1});
+    return Response.json({protocol_version:2});
   }});
   try {
     await initWorkspace(root);
@@ -1201,7 +1201,7 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
     const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(import.meta.dir,"fixture.mp3"),"--json");
     expect(JSON.parse(upload.output)).toMatchObject({acceptance:"rejected",error:{code:"unsupported_worker"}});
     const id=crypto.randomUUID();
-    await savePendingOperation(root,"s-01234567",{protocol_version:2,operation_id:id,expected_revision:1,action:"show.delete",payload:{confirmed:true}});
+    await savePendingOperation(root,"s-01234567",{protocol_version:3,operation_id:id,expected_revision:1,action:"show.delete",payload:{confirmed:true}});
     const retry=await runCli(root,adminEnv,"operation","retry",id,"--json");
     expect(JSON.parse(retry.output).receipt_retained).toBe(true);
     expect(await readdir(join(root,".castloop/pending"))).toContain(id+".json");

@@ -1,8 +1,8 @@
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
-  MAX_REQUEST_BYTES, oversizedToml, previewV2Schema, previewResponseSchema, metadataV2Schema, parseToml, stringifyToml, episodeSchema,
+import { MANAGEMENT_PROTOCOL, episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
+  MAX_REQUEST_BYTES, oversizedToml, previewV3Schema, previewResponseSchema, metadataV3Schema, parseToml, stringifyToml, episodeSchema,
   showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
 import { detail, managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
@@ -232,7 +232,7 @@ async function manage(action: string, show: string, episode: string | undefined,
     const edit = episode ? { ...guard, episode_id: episode, intent, proposed_at_ms, ...(opts.force ? { confirm_withdrawal: true } : {}) } : guard;
     const payload = <T>(source: T) => episode ? { episodes: [{ ...edit, ...source }] } : { show: { ...edit, ...source }, episodes: [] };
     if (oversizedToml(toml)) throw new RejectedOperationError("Preview TOML exceeds 256 KiB (UTF-8)", 413, "preview_too_large");
-    const body = previewV2Schema.parse({ protocol_version: 2, payload: payload({ toml }) });
+    const body = previewV3Schema.parse({ protocol_version: MANAGEMENT_PROTOCOL, payload: payload({ toml }) });
     if (Buffer.byteLength(JSON.stringify(body)) > MAX_REQUEST_BYTES) throw new RejectedOperationError("Preview exceeds 1 MiB", 413, "preview_too_large");
     const preview = previewResponseSchema.parse(await managementRequest(origin, token, show, "preview", body));
     const proposed_at = proposed_at_ms === null ? null : formatTime(proposed_at_ms);
@@ -250,7 +250,7 @@ async function manage(action: string, show: string, episode: string | undefined,
       }
     }
     const operation_id = crypto.randomUUID();
-    const op = metadataV2Schema.parse({ protocol_version: 2, operation_id, expected_revision: current.revision, action: "metadata.batch",
+    const op = metadataV3Schema.parse({ protocol_version: MANAGEMENT_PROTOCOL, operation_id, expected_revision: current.revision, action: "metadata.batch",
       payload: { ...payload({toml}), ...(!episode && action === "unpublish" ? { confirm_show_stop: true } : {}) } });
     const receipt = await savePendingOperation(root, show, op, observed.local);
     pending = operation_id;

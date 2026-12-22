@@ -1,4 +1,4 @@
-import { MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV2Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
+import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV3Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
   type Episode, type Show } from "@castloop/domain";
 
 import { IdentityConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
@@ -66,9 +66,9 @@ export function selectedShow(sql: SqlStorage, selection: Selection): Version<Sho
 }
 
 export function selectedEpisode(sql: SqlStorage, episodeId: string, selection: Selection):
-  (Version<Episode> & { instantMs: number | null; guid: string }) | null {
+  (Version<Episode> & { instantMs: number | null; guid: string; isPermaLink: boolean }) | null {
   const pointer = selection === "current" ? "current_revision" : "published_revision";
-  const row = sql.exec(`SELECT c.show_id, e.guid, v.* FROM episodes e
+  const row = sql.exec(`SELECT c.show_id, e.guid, e.guid_permalink, v.* FROM episodes e
     JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.${pointer}
     JOIN show_control c ON c.singleton=1 WHERE e.episode_id=?`, episodeId).toArray()[0];
   if (!row) return null;
@@ -82,13 +82,13 @@ export function episodeFromRow(row: Row) {
   if (typeof row.published_at === "string") data.published_at = publicationValue(row.published_at);
   const metadata = episodeSchema.parse({ schema_version: 1, id: episodeId, show_id: row.show_id, ...data });
   return { metadata, revision: Number(row.revision), sha256: String(row.sha256), asset: row.audio_object_key as string | null,
-    instantMs: row.instant_ms as number | null, guid: String(row.guid) };
+    instantMs: row.instant_ms as number | null, guid: String(row.guid), isPermaLink: !!row.guid_permalink };
 }
 
-type Snapshot = ReturnType<typeof snapshotV2Schema.parse>;
+type Snapshot = ReturnType<typeof snapshotV3Schema.parse>;
 type Entry = Snapshot["entries"][number];
 
-export const episodePageSql = `SELECT c.show_id,e.deleted,e.guid,v.* FROM episodes e
+export const episodePageSql = `SELECT c.show_id,e.deleted,e.guid,e.guid_permalink,v.* FROM episodes e
   JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
   JOIN show_control c ON c.singleton=1 WHERE e.episode_id>? ORDER BY e.episode_id LIMIT 101`;
 
@@ -117,7 +117,7 @@ export function versionSnapshot(storage: DurableObjectStorage, showId: string, c
     const after = cursor === undefined ? null : position(cursor, showId, revision);
     if (after && !sql.exec("SELECT 1 FROM episodes WHERE episode_id=?", after).toArray().length)
       throw new IdentityConflict("Unknown snapshot position");
-    const page: Snapshot = { protocol_version: 2, show_id: showId, revision, entries: [], next_cursor: null };
+    const page: Snapshot = { protocol_version: MANAGEMENT_PROTOCOL, show_id: showId, revision, entries: [], next_cursor: null };
     const encoder = new TextEncoder();
     const size = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
     const empty = size(page) - size(null);

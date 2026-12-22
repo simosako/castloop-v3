@@ -1,3 +1,4 @@
+import { isAudioMime, type AudioMime } from "./audio";
 import taxonomy from "./apple-categories.json";
 import { renderDescription } from "./html";
 import { resolvePublicationTime } from "./time";
@@ -6,7 +7,7 @@ import { hasInvalidXmlCharacters } from "./xml-characters";
 
 export interface ReadinessIssue { path: string; message: string }
 export interface CoverFacts { mime: "image/jpeg" | "image/png"; width: number; height: number; color: string; alpha: boolean }
-export interface AudioFacts { mime: "audio/mpeg"; size: number; durationMs: number }
+export interface AudioFacts { mime: AudioMime; size: number; durationMs: number }
 
 function required(issues: ReadinessIssue[], path: string, value: string | undefined): void {
   if (!value?.trim()) issues.push({ path, message: "Required for publication" });
@@ -69,8 +70,10 @@ export function checkEpisodeReadiness(episode: Episode, show: Show, audio?: Audi
     try { resolvePublicationTime(episode.published_at, timezone); }
     catch (error) { issues.push({ path: "published_at", message: error instanceof Error ? error.message : String(error) }); }
   }
-  if (!audio || audio.mime !== "audio/mpeg" || !Number.isSafeInteger(audio.size) || audio.size <= 0 || !Number.isSafeInteger(audio.durationMs) || audio.durationMs <= 0) {
-    issues.push({ path: "audio", message: "An inspected nonempty MP3 is required" });
+  if (!audio) {
+    issues.push({ path: "audio", message: "Missing audio reference" });
+  } else if (!isAudioMime(audio.mime) || !Number.isSafeInteger(audio.size) || audio.size <= 0 || !Number.isSafeInteger(audio.durationMs) || audio.durationMs <= 0) {
+    issues.push({ path: "audio", message: "Invalid audio format, size or duration" });
   }
   return issues;
 }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { MAX_TOML_BYTES, metadataV2Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV2 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV3Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV3 as Operation } from "@castloop/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
@@ -258,14 +258,14 @@ export function prepareMetadataBatch(plan: ShowPushPlan,
       intent: at === null ? "edit" : "schedule", proposed_at_ms: at, ...(at !== null && force ? { confirm_withdrawal: true } : {}) }
       : { mode: "create", episode_id, toml, guid: newGuid() };
   });
-  const operation = { protocol_version: 2, operation_id: operationId,
+  const operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId,
     expected_revision: plan.baseline?.revision ?? 0, action: "metadata.batch",
     payload: { ...(show ? { show } : {}), episodes: edits, ...(confirmed ? { confirm_show_stop: true } : {}) } } as const;
   if (Buffer.byteLength(JSON.stringify(operation))>1024*1024) {
     const paths = [plan.show?.path,...episodes.map(e=>e.file.path)].filter(Boolean);
     throw new UsageError("Metadata request exceeds 1 MiB. Reduce changed files: "+paths.join(", "));
   }
-  return metadataV2Schema.parse(operation);
+  return metadataV3Schema.parse(operation);
 }
 
 /** Preflight every targeted TOML before returning any upload plan. */

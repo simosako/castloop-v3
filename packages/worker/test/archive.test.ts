@@ -36,7 +36,7 @@ test(
             key,
             ep,
           );
-          sql.exec("INSERT INTO episodes VALUES (?,?,4,4,0,'published')", eid, guid);
+          sql.exec("INSERT INTO episodes(episode_id,guid,current_revision,published_revision,deleted,status) VALUES (?,?,4,4,0,'published')", eid, guid);
           sql.exec("INSERT INTO delivery_refs VALUES (?,4,?,?)", eid, key, "/" + id + "/" + eid + "/audio.mp3");
           sql.exec("INSERT INTO publication_outcomes VALUES (?,'applied','{}')", eid);
         }

@@ -1,6 +1,6 @@
 import { assetRecord, discoverAsset, type AssetRow } from "./assets";
 import { mediaOwner } from "./source-ownership";
-import { reservedShowKey, objectRefSchema, showIdPattern, type ObjectRef } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, reservedShowKey, objectRefSchema, showIdPattern, type ObjectRef } from "@castloop/domain";
 import { IdentityConflict } from "./storage";
 
 /** Inspect unregistered objects without selecting or publishing any source. */
@@ -37,7 +37,7 @@ export async function registerInventory(storage: DurableObjectStorage, bucket: R
 
 /** Cursor is scoped to one Show; claims always recheck the current ledger. */
 export function readInventory(storage: DurableObjectStorage, showId: string, cursor?: string) {
-  const version = 2;
+  const version = MANAGEMENT_PROTOCOL;
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid show ID");
   let after = "";
   if (cursor !== undefined) {

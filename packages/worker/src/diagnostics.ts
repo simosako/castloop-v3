@@ -1,4 +1,4 @@
-import { checkEpisodeReadiness, checkShowReadiness, MAX_MEDIA_PROBES, MAX_REQUEST_BYTES,
+import { MANAGEMENT_PROTOCOL, checkEpisodeReadiness, checkShowReadiness, MAX_MEDIA_PROBES, MAX_REQUEST_BYTES,
   type ReadinessIssue } from "@castloop/domain";
 import { selectedAsset } from "./assets";
 import { showState } from "./management";
@@ -35,7 +35,7 @@ export async function diagnostics(storage: DurableObjectStorage, env: Env, showI
   }
   const show = selectedShow(sql, "current")!;
   const rows = sql.exec<{id:string; value:string}>(records, after).toArray();
-  const page = { protocol_version: 2, show_id: showId, revision, delivery_base: control.delivery_base,
+  const page = { protocol_version: MANAGEMENT_PROTOCOL, show_id: showId, revision, delivery_base: control.delivery_base,
     previous_delivery_base: control.previous_base, pending_delivery_base: control.pending_base,
     issues: [] as MutationIssue[], delivery_paths: [] as string[], outcomes: [] as unknown[],
     cleanup_claims: [] as {object_key:string;claim_operation_id:string}[], incomplete:false,

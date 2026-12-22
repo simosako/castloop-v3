@@ -1,7 +1,7 @@
 import {requireGuards,discoverShows} from "./api";
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { canonicalJson, cleanupClaimSchema, showIdPattern, type CleanupClaim, type ObjectRef } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, canonicalJson, cleanupClaimSchema, showIdPattern, type CleanupClaim, type ObjectRef } from "@castloop/domain";
 import { fetchInventory, submitCleanupClaim, submitCleanupComplete, type InventoryRecord } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { CancelledOperation, confirmAction } from "./operations";
@@ -69,7 +69,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
         try { await deleteClaimedR2Object(client, config.management_bucket!, ref); }
         catch (error) { failures++; const message = error instanceof Error ? error.message : String(error); events.push({ type: "delete_error", show_id: showId, operation_id: operationId, key: ref.key, message }); if (!json) console.error(`${ref.key}: ${message}`); }
       }
-      const result = await submitCleanupComplete(config.management_url!, secrets.admin_token!, showId, { protocol_version: 2, operation_id: operationId, keys: refs.map(ref => ref.key) });
+      const result = await submitCleanupComplete(config.management_url!, secrets.admin_token!, showId, { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, keys: refs.map(ref => ref.key) });
       for (const key of result.deleted) { events.push({ type: "deleted", show_id: showId, operation_id: operationId, key }); if (!json) console.log(`Deleted ${key}`); }
       for (const item of result.unresolved) { failures++; events.push({ type: "unresolved", show_id: showId, operation_id: operationId, ...item }); if (!json) console.error(`${item.key}: ${item.issues.join("; ")}`); }
       return result.unresolved.length === 0;
@@ -99,7 +99,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
       });
       for (let i = 0; i < candidates.length; i += 100) {
         const operationId = crypto.randomUUID();
-        const request: CleanupClaim = { protocol_version: 2, operation_id: operationId, older_than_days: days, candidates: candidates.slice(i, i + 100).map(item => item.ref) };
+        const request: CleanupClaim = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, older_than_days: days, candidates: candidates.slice(i, i + 100).map(item => item.ref) };
         const receipt: Receipt = { version: 1, show_id: show, request };
         await writeFile(join(dir, `cleanup-${operationId}.json`), `${JSON.stringify(receipt)}\n`, { flag: "wx", mode: 0o600 });
         events.push({ type: "claim_prepared", show_id: show, operation_id: operationId, candidates: request.candidates });

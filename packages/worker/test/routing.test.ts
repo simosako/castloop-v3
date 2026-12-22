@@ -3,12 +3,12 @@ import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
-import { checkV2Schema } from "@castloop/domain";
+import { checkV3Schema } from "@castloop/domain";
 
 const origin = "https://example.test/v1/";
-const headers = { authorization:"Bearer local-test-token", "Castloop-Protocol":"2" };
+const headers = { authorization:"Bearer local-test-token", "Castloop-Protocol":"3" };
 const get = (path:string) => SELF.fetch(origin+path,{headers});
-const create = (id:string) => ({protocol_version:2,operation_id:crypto.randomUUID(),expected_revision:0,
+const create = (id:string) => ({protocol_version:3,operation_id:crypto.randomUUID(),expected_revision:0,
   action:"metadata.batch",payload:{show:{mode:"create",toml:'schema_version=1\nid="'+id+'"\npublish=true'},episodes:[]}});
 const post = (id:string,data:unknown,h:Record<string,string>=headers) =>
   SELF.fetch(origin+"shows/"+id+"/operations",{headers:h,method:"POST",body:JSON.stringify(data)});
@@ -17,9 +17,9 @@ test("authenticate discovery and reject incompatible clients before writes",asyn
   const id = "s-01234567";
   expect((await SELF.fetch(origin+"capabilities")).status).toBe(401);
   const auth = {authorization:headers.authorization};
-  expect(await (await SELF.fetch(origin+"capabilities",{headers:auth})).json()).toEqual({protocol_version:2});
-  for(const h of [auth,{...auth,"Castloop-Protocol":"1"}]) expect((await post(id,create(id),h)).status).toBe(409);
-  expect((await post(id,{...create(id),protocol_version:1})).status).toBe(400);
+  expect(await (await SELF.fetch(origin+"capabilities",{headers:auth})).json()).toEqual({protocol_version:3});
+  for(const h of [auth,{...auth,"Castloop-Protocol":"1"},{...auth,"Castloop-Protocol":"2"}]) expect((await post(id,create(id),h)).status).toBe(409);
+  expect((await post(id,{...create(id),protocol_version:2})).status).toBe(400);
   expect((await get("shows/"+id+"/snapshot")).status).toBe(404);
   expect(await env.MANAGEMENT_BUCKET.head(id+"/")).toBeNull();
   for(const toml of ["[","extra=1","publish=1",'schema_version=1\nid="s-00000000"']) {
@@ -49,7 +49,7 @@ test("check pages cap public probes, report missing copies and reject stale curs
     for(let i=0;i<51;i++) state.storage.sql.exec("INSERT INTO delivery_refs VALUES (?,1,NULL,?)",String(i),"/"+id+"/"+i);
   });
   const path="shows/"+id+"/check";
-  const first=checkV2Schema.parse(await (await get(path)).json());
+  const first=checkV3Schema.parse(await (await get(path)).json());
   expect(first.probes).toBe(50);
   expect(first.issues.filter(i=>i.code==="public_missing")).toHaveLength(50);
   const next=path+"?cursor="+encodeURIComponent(first.next_cursor!);

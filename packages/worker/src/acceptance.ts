@@ -1,6 +1,6 @@
-import { MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV2Schema,
-  mutationV2Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
-  type Episode, type EpisodeStatus, type MutationV2, type ReadinessIssue, type Show } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV3Schema,
+  mutationV3Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
+  type Episode, type EpisodeStatus, type MutationV3, type ReadinessIssue, type Show } from "@castloop/domain";
 import { inspectUpload, registerUpload, selectedAsset } from "./assets";
 import { ensureShowPlaceholder } from "./objects";
 import { checkEpisodeCreations, checkSerialTransition, MissingConsent, releaseDecision, selectTarget,
@@ -8,12 +8,12 @@ import { checkEpisodeCreations, checkSerialTransition, MissingConsent, releaseDe
 import { CreationCollision, IdentityConflict, RevisionConflict, type MutationIssue } from "./storage";
 import { insertEpisodeVersion, insertShowVersion, prepareVersion, selectedEpisode, selectedShow } from "./versions";
 
-type Result = ReturnType<typeof metadataResultV2Schema.parse>;
+type Result = ReturnType<typeof metadataResultV3Schema.parse>;
 type Receipt = { fingerprint: string; response: Result };
 type Control = { show_id: string; revision: number; deleted: number; last_receipt: string | null };
 type Previous = NonNullable<ReturnType<typeof selectedEpisode>>;
 type EpisodeChange = Awaited<ReturnType<typeof prepareVersion<Episode>>> & {
-  previous: Previous | null; instantMs: number | null; guid: string;
+  previous: Previous | null; instantMs: number | null; guid: string; isPermaLink: boolean;
 };
 
 function control(sql: SqlStorage, showId: string) {
@@ -22,7 +22,7 @@ function control(sql: SqlStorage, showId: string) {
   return row;
 }
 
-function lookup(row: Control | undefined, request: MutationV2, fingerprint: string): Result | null {
+function lookup(row: Control | undefined, request: MutationV3, fingerprint: string): Result | null {
   if (!row?.last_receipt) return null;
   const receipt: Receipt = JSON.parse(row.last_receipt);
   if (receipt.response.operation_id !== request.operation_id) return null;
@@ -59,7 +59,7 @@ function parseInput(text:string, target: Parameters<typeof parseMetadata>[1]) {
 }
 
 /** Parse and hash outside the write transaction. Only new media needs R2 inspection. */
-export async function prepareMutation(sql: SqlStorage, showId: string, op: MutationV2) {
+export async function prepareMutation(sql: SqlStorage, showId: string, op: MutationV3) {
   const batch = op.action === "metadata.batch" ? op.payload : null;
   const edit = batch?.show;
   const before = selectedShow(sql, "current");
@@ -95,7 +95,8 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
       if (!(error instanceof Error)) throw error;
     }
     const prepared = await prepareInput(data, previous?.asset ?? null);
-    episodes.push({ ...prepared, previous, instantMs, guid: item.mode === "create" ? item.guid : previous!.guid });
+    episodes.push({ ...prepared, previous, instantMs, guid: item.mode === "create" ? item.guid : previous!.guid,
+      isPermaLink: item.mode === "create" ? !!item.imported?.is_permalink : previous!.isPermaLink });
   }
   if (op.action === "audio.set") {
     const previous = currentEpisode(sql, op.payload.episode_id);
@@ -120,7 +121,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
 
 type Plan = Awaited<ReturnType<typeof prepareMutation>>;
 
-function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string, object: R2Object | null,
+function apply(sql: SqlStorage, op: MutationV3, plan: Plan, initialBase: string, object: R2Object | null,
   revision: number, acceptedAt: number): Result {
   const { show, before, version, stop, items, issues } = plan;
   const batch = op.action === "metadata.batch" ? op.payload : null;
@@ -173,9 +174,9 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
       (prior?.status === "published" || prior?.status === "publishing")) status = prior.status;
     if (selectTarget(sql, m.id, String(revision))) status = "error";
     insertEpisodeVersion(sql, { ...item, ...stamp });
-    sql.exec(`INSERT INTO episodes(episode_id,guid,current_revision,status) VALUES(?,?,?,?)
+    sql.exec(`INSERT INTO episodes(episode_id,guid,guid_permalink,current_revision,status) VALUES(?,?,?,?,?)
       ON CONFLICT(episode_id) DO UPDATE SET current_revision=excluded.current_revision,status=excluded.status`,
-      m.id, item.guid, revision, status);
+      m.id, item.guid, Number(item.isPermaLink), revision, status);
   }
   if (op.action === "episode.delete") {
     const id = op.payload.episode_id;
@@ -190,7 +191,7 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
     changed = true;
   }
   if (changed && show.publish && op.action !== "show.delete") selectTarget(sql, "feed", String(revision));
-  return { protocol_version: 2, operation_id: op.operation_id, acceptance: changed ? "accepted" : "unchanged",
+  return { protocol_version: MANAGEMENT_PROTOCOL, operation_id: op.operation_id, acceptance: changed ? "accepted" : "unchanged",
     accepted_revision: changed ? revision : revision - 1, targets, validation_issues: issues,
     delivery: !changed ? "applied" : plan.blocked && !op.action.endsWith(".delete") ? "blocked" : "pending" };
 }
@@ -198,9 +199,9 @@ function apply(sql: SqlStorage, op: MutationV2, plan: Plan, initialBase: string,
 /** A revision change during preparation invalidates the whole plan, including carried-forward media.
  * Reprepare guarded text once against the latest selection. Media and deletions require the exact revision. */
 export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bucket, initialBase: string,
-  showId: string, input: MutationV2, replay = false, migrate?: (base:string)=>Promise<void>): Promise<Result> {
+  showId: string, input: MutationV3, replay = false, migrate?: (base:string)=>Promise<void>): Promise<Result> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
-  const op = mutationV2Schema.parse(input);
+  const op = mutationV3Schema.parse(input);
 
   const fingerprint = await operationFingerprint(showId, op);
   const sql = storage.sql;

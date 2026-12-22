@@ -98,7 +98,7 @@ export function prepareCandidate(
     return blocked;
   checkBudget(sql, show, [], historical, target);
   for (const row of sql.exec(
-    `SELECT e.guid,e.deleted,e.status,e.published_revision,e.current_revision,e.episode_id id,
+    `SELECT e.guid,e.guid_permalink,e.deleted,e.status,e.published_revision,e.current_revision,e.episode_id id,
     o.state outcome,i.publish intent,v.* FROM episodes e JOIN episode_versions i ON i.episode_id=e.episode_id AND i.revision=e.current_revision
     LEFT JOIN publication_outcomes o ON o.target=e.episode_id
     LEFT JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=CASE
@@ -124,7 +124,7 @@ export function prepareCandidate(
       continue;
     }
     if (!frozen && invalid) continue;
-    const { metadata, instantMs, guid, asset: key } = episodeFromRow({ ...row, show_id: id });
+    const { metadata, instantMs, guid, isPermaLink, asset: key } = episodeFromRow({ ...row, show_id: id });
     const audio = selectedAsset(sql, id, key);
     if (audio && (audio.kind !== "audio" || audio.episode_id !== eid || audio.state !== "present"))
       throw new IdentityConflict("Audio ownership or state changed");
@@ -156,7 +156,7 @@ export function prepareCandidate(
     const item: CopyItem = { source: audio.ref, path: id + "/" + eid + "/audio.mp3", mime: "audio/mpeg" };
     media.push(item);
     if (!frozen) decisions.push({ ...info, state: "eligible", media: item });
-    entries.push({ metadata, guid, publishedAt: instantMs, audioBytes: audio.ref.size, durationMs: audio.facts.duration_ms });
+    entries.push({ metadata, guid, isPermaLink, audioMime: audio.facts.mime, publishedAt: instantMs, audioBytes: audio.ref.size, durationMs: audio.facts.duration_ms });
   }
   const migration = base !== control.delivery_base || control.migration_operation_id;
   const feed = render

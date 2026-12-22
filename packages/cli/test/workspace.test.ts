@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
 import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, savePendingOperation } from "../src/workspace";
 import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
-import type { MutationV2 as Operation } from "@castloop/domain";
+import type { MutationV3 as Operation } from "@castloop/domain";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -39,8 +39,8 @@ test("new drafts do not reuse synced or pending IDs when local directories are a
     [oldShow]: { revision: 1, files: { "show.toml": file } },
     [newShowId]: { revision: 1, files: { "show.toml": file, [`${oldEpisode}/episode.toml`]: file } },
   } }));
-  await savePendingOperation(root, newShowId, { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 1, action: "metadata.batch",
-    payload: { episodes: [{ mode: "create", episode_id: pendingEpisode, toml:"source", guid: "urn:uuid:test" }] } });
+  await savePendingOperation(root, newShowId, { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 1, action: "metadata.batch",
+    payload: { episodes: [{ mode: "create", episode_id: pendingEpisode, toml:"source", guid: "urn:uuid:" + crypto.randomUUID() }] } });
   const episodeCandidates = [oldEpisode, pendingEpisode, newEpisodeId];
   expect(await newEpisode(root, newShowId, () => episodeCandidates.shift()!)).toBe(newEpisodeId);
   await expect(readFile(join(root, newShowId, oldEpisode, "episode.toml"))).rejects.toThrow();
@@ -175,7 +175,7 @@ test("pull stages a consistent snapshot, preserves divergent local edits and doe
   let revision = 1;
   let deleted = false;
   const deps = {
-    async getPage() { return { protocol_version:2,show_id:showId,revision,entries:[
+    async getPage() { return { protocol_version:3,show_id:showId,revision,entries:[
       {episode_id:null,deleted:false,toml:showBytes.toString(),sha256:ref("show",showBytes).sha256},
       deleted ? {episode_id:episodeId,deleted} : {episode_id:episodeId,deleted,toml:epBytes.toString(),sha256:ref("ep",epBytes).sha256}
     ],next_cursor:null}; }
@@ -203,7 +203,7 @@ test("revision drift between pages leaves local files and baseline unchanged", a
   const baseline = await readFile(join(root, ".castloop/state.json"), "utf8");
   const ref = { key: "show", etag: '"etag"', size: 1, sha256: "a".repeat(64) };
   const deps = {
-    async getPage(cursor?: string) { return { protocol_version: 2, show_id: showId, revision:cursor?2:1,
+    async getPage(cursor?: string) { return { protocol_version: 3, show_id: showId, revision:cursor?2:1,
       entries:[{episode_id:cursor?"e-01234567":null,deleted:true}],next_cursor:cursor?null:"next"}; }
   };
   await expect(pullShow(root, showId, deps)).rejects.toThrow("changed during pull");
@@ -221,7 +221,7 @@ test("a later backup failure leaves every pulled file and baseline unchanged", a
   const ref = (key: string, bytes: Buffer) => ({ key, etag: '"etag"', size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
   let revision = 1, showBytes = show("original"), episodeBytes = episode("original");
   const deps = {
-    async getPage() { return { protocol_version: 2, show_id: showId, revision,entries:[
+    async getPage() { return { protocol_version: 3, show_id: showId, revision,entries:[
       {episode_id:null,deleted:false,toml:showBytes.toString(),sha256:ref("show",showBytes).sha256},
       {episode_id:episodeId,deleted:false,toml:episodeBytes.toString(),sha256:ref("ep",episodeBytes).sha256}
     ],next_cursor:null}; }
@@ -280,8 +280,8 @@ test("a 1 MiB request leaves room for a readable receipt and one extra byte is r
   await initWorkspace(root);
   const showId = "s-01234567";
   const episodes = Array.from({length:4},(_,i)=>({mode:"create" as const,episode_id:"e-0000000"+i,
-    guid:crypto.randomUUID(),toml:i===3?"あ":"a".repeat(256*1024)}));
-  const operation:Operation={protocol_version:2,operation_id:crypto.randomUUID(),expected_revision:0,action:"metadata.batch",payload:{episodes}};
+    guid:"urn:uuid:"+crypto.randomUUID(),toml:i===3?"あ":"a".repeat(256*1024)}));
+  const operation:Operation={protocol_version:3,operation_id:crypto.randomUUID(),expected_revision:0,action:"metadata.batch",payload:{episodes}};
   episodes[3]!.toml+="x".repeat(1024*1024-Buffer.byteLength(JSON.stringify(operation)));
   const saved = await savePendingOperation(root, showId, operation, "f".repeat(64));
   expect(await readPendingOperation(root, operation.operation_id)).toEqual(saved);
@@ -294,7 +294,7 @@ test("a 1 MiB request leaves room for a readable receipt and one extra byte is r
 test("pending receipts preserve exact retry intent and reject tampering or ID reuse", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
   await initWorkspace(root);
-  const operation: Operation = { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
+  const operation: Operation = { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
   const saved = await savePendingOperation(root, "s-01234567", operation);
   await expect(assertNoPendingOperations(root, ["s-abcdefgh"])).resolves.toBeUndefined();
   await expect(assertNoPendingOperations(root, ["s-01234567"])).rejects.toThrow(`operation retry ${operation.operation_id}`);
@@ -317,7 +317,7 @@ test("pending receipts preserve exact retry intent and reject tampering or ID re
 test("abandoning preserves a receipt and refuses to overwrite a different record", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-abandon-")); dirs.push(root);
   await initWorkspace(root);
-  const operation: Operation = { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
+  const operation: Operation = { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
   const saved = await savePendingOperation(root, "s-01234567", operation);
   const directory = join(root, ".castloop", "abandoned"), path = join(directory, `${operation.operation_id}.json`);
   await mkdir(directory);
@@ -338,13 +338,13 @@ test("accepted operations advance only the remote baseline without overwriting l
   const path = join(root, showId, "show.toml");
   const local = await readFile(path, "utf8");
   const ref = { key: `${showId}/_versions/test/show.toml`, etag: '"etag"', size: 5, sha256: "a".repeat(64) };
-  const operation: Operation = { protocol_version: 2, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:local }, episodes: [] } };
+  const operation: Operation = { protocol_version: 3, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:local }, episodes: [] } };
   await recordAcceptedOperation(root, showId, operation, 1,[{episode_id:null,sha256:ref.sha256}]);
   const state = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
   expect(state.shows[showId]).toMatchObject({ revision: 1, files: { "show.toml": { sha256: ref.sha256, deleted: false } } });
   expect(await readFile(path, "utf8")).toBe(local);
   await expect(recordAcceptedOperation(root, showId, operation, 3)).rejects.toThrow("hash");
-  const staleDelete: Operation = { protocol_version: 2, operation_id: "22345678-1234-4234-8234-123456789abc", expected_revision: 5, action: "show.delete", payload: { confirmed: true } };
+  const staleDelete: Operation = { protocol_version: 3, operation_id: "22345678-1234-4234-8234-123456789abc", expected_revision: 5, action: "show.delete", payload: { confirmed: true } };
   expect(await recordAcceptedOperation(root, showId, staleDelete, 6)).toBe(false);
   expect(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")).shows[showId].revision).toBe(1);
 });
@@ -367,7 +367,7 @@ test("guarded refresh and retry retain local edits and tolerate unrelated revisi
   const original = createHash("sha256").update(await readFile(path)).digest("hex");
   const sha256 = createHash("sha256").update("new").digest("hex");
   const metadata = { key: "key", etag: '"etag"', size: 3, sha256 };
-  const op = { protocol_version: 2 as const, operation_id: crypto.randomUUID(), expected_revision: 7,
+  const op = { protocol_version: 3 as const, operation_id: crypto.randomUUID(), expected_revision: 7,
     action: "metadata.batch" as const, payload: { show: { mode: "update" as const, toml:"new", original_sha256: original }, episodes: [] } };
   await savePendingOperation(root, showId, op, original);
   expect((await readPendingOperation(root, op.operation_id)).local_hash).toBe(original);
@@ -408,7 +408,7 @@ test("inline receipts retain exact TOML and refuse incompatible replay without d
   const path = join(root, show, "show.toml");
   const toml = await readFile(path, "utf8");
   const id = crypto.randomUUID();
-  const saved = await savePendingOperation(root, show, { protocol_version: 2, operation_id: id, expected_revision: 0,
+  const saved = await savePendingOperation(root, show, { protocol_version: 3, operation_id: id, expected_revision: 0,
     action: "metadata.batch", payload: { show: { mode: "create", toml }, episodes: [] } });
   expect(saved.version).toBe(2);
   await expect(readPendingOperation(root, id, 1)).rejects.toThrow("Incompatible");

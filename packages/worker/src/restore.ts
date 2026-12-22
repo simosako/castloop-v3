@@ -1,11 +1,11 @@
-import { MAX_MEDIA_PROBES, restoreV2Schema, rebuildV2Schema, showIdPattern } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_MEDIA_PROBES, restoreV3Schema, rebuildV3Schema, showIdPattern } from "@castloop/domain";
 import { selectedAsset } from "./assets";
 import type { CopyItem } from "./copy-contract";
 import { prepareCandidate } from "./candidate";
 import { clearPrefix, commitDelivery, copyMedia, purgeFor, schedule, verifyMedia, writeFeed } from "./publication";
 
-type Restore = ReturnType<typeof restoreV2Schema.parse>;
-type Step = ReturnType<typeof rebuildV2Schema.parse>;
+type Restore = ReturnType<typeof restoreV3Schema.parse>;
+type Step = ReturnType<typeof rebuildV3Schema.parse>;
 type Marker = {
   id: string;
   show: string;
@@ -102,7 +102,7 @@ export class Recovery {
   }
   status() {
     const m = this.marker;
-    if (!m) return { protocol_version: 2, held: false, allowed_actions: ["start"] };
+    if (!m) return { protocol_version: MANAGEMENT_PROTOCOL, held: false, allowed_actions: ["start"] };
     const phase = this.row()?.phase;
     const outcome = this.pending
       ? "restart_pending"
@@ -117,7 +117,7 @@ export class Recovery {
     if (outcome === "current" || outcome === "applied") actions.push("preview");
     if (undo_available) actions.push("undo");
     if (outcome === "current" && phase && ["opening", "held", "preview", "verified"].includes(phase)) actions.push("cancel");
-    return { protocol_version: 2, mode: m.mode, hold_id: m.id, outcome, undo_available, allowed_actions: actions };
+    return { protocol_version: MANAGEMENT_PROTOCOL, mode: m.mode, hold_id: m.id, outcome, undo_available, allowed_actions: actions };
   }
   private async release() {
     this.sql.exec("UPDATE rebuild SET phase='released'");
@@ -209,7 +209,7 @@ export class Recovery {
     if (preview) this.replace(m.id, destructive ? "reset_required" : "held");
     if (preview && (await this.env.MANAGEMENT_BUCKET.head(id + "/"))?.size !== 0) throw new RecoveryError("Missing Show placeholder");
     const revision = Number(this.sql.exec("SELECT revision FROM show_control").one().revision);
-    const args = { protocol_version: 2, hold_id: m.id, attempt_id: attempt!, revision, evaluation_time_ms: time };
+    const args = { protocol_version: MANAGEMENT_PROTOCOL, hold_id: m.id, attempt_id: attempt!, revision, evaluation_time_ms: time };
     if (preview) {
       const candidate = prepareCandidate(this.sql, id, time, true, true);
       if (candidate.state === "hold") throw new RecoveryError("Cannot publish an invalid Show. Inspect check and undo or cancel.");

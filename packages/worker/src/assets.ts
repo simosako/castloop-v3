@@ -1,9 +1,9 @@
-import { canonicalJson, objectRefSchema, type MutationV2, type ObjectRef } from "@castloop/domain";
+import { audioFilename, canonicalJson, objectRefSchema, type MutationV3, type ObjectRef } from "@castloop/domain";
 import { mediaOwner } from "./source-ownership";
 import { verifySourceRef } from "./objects";
 import { IdentityConflict } from "./storage";
 
-type Upload = Extract<MutationV2, { action: "audio.set" | "cover.set" }>;
+type Upload = Extract<MutationV3, { action: "audio.set" | "cover.set" }>;
 export type AssetRow = {
   object_key: string; kind: "audio" | "cover"; episode_id: string | null; operation_id: string;
   size: number; etag: string; sha256: string | null; mime: string | null; duration_ms: number | null;
@@ -44,7 +44,9 @@ export async function inspectUpload(bucket: R2Bucket, showId: string, operation:
   const operationId = operation.operation_id;
   if (operation.action === "audio.set") {
     const { episode_id, audio } = operation.payload;
-    if (!audio.size || audio.size > 1024 ** 3) throw new IdentityConflict("Invalid MP3 size");
+    if (!audio.size || audio.size > 1024 ** 3) throw new IdentityConflict("Invalid audio size");
+    if (!audio.key.endsWith("/" + audioFilename(operation.payload.facts.mime)))
+      throw new IdentityConflict("Audio format does not match object name");
     return verifySourceRef(bucket, audio, { showId, operationId, kind: "audio", episodeId: episode_id });
   }
   const { cover, logical_name, facts } = operation.payload;

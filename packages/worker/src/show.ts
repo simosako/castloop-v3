@@ -69,8 +69,6 @@ export function checkEpisodeCreations(
     if (edit.mode !== "create") continue;
     if (sql.exec("SELECT 1 FROM episodes WHERE episode_id = ?", edit.episode_id).toArray().length)
       throw new CreationCollision("Episode ID is already in use", `episodes.${edit.episode_id}.id`);
-    if (!/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(edit.guid))
-      throw new ValidationFailure("New episode GUID must be a UUIDv4 URN");
     if (guids.has(edit.guid) || sql.exec("SELECT 1 FROM episodes WHERE guid = ?", edit.guid).toArray().length)
       throw new IdentityConflict("Episode GUID is already in use");
     guids.add(edit.guid);

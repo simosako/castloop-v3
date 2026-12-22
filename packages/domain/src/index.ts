@@ -1,4 +1,5 @@
 export * from "./identity";
+export * from "./audio";
 export * from "./origin";
 export * from "./toml";
 export * from "./validation";

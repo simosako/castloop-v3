@@ -56,7 +56,7 @@ test("preview uses inline TOML and the same guards, without staged references", 
   expect(previewRequestSchema.safeParse(preview("publish = true")).success).toBe(true);
   expect(previewRequestSchema.safeParse(preview("あ".repeat(90000))).success).toBe(false);
   expect(previewRequestSchema.safeParse({ protocol_version: 1, payload: batch.payload }).success).toBe(false);
-  expect(previewResponseSchema.safeParse({ protocol_version: 2, observed_at_ms: 1, changes: [
+  expect(previewResponseSchema.safeParse({ protocol_version: 3, observed_at_ms: 1, changes: [
     { episode_id: episode.episode_id, fields: ["published_at"], feed: "remove", audio: "remove", consent: "force" },
   ] }).success).toBe(true);
   const unchanged = { protocol_version: 1, operation_id: base.operation_id, acceptance: "unchanged", revision: 2 };
@@ -65,7 +65,7 @@ test("preview uses inline TOML and the same guards, without staged references", 
 });
 
 test("management reads require explicit state and enforce page bounds", () => {
-  const state = { protocol_version: 2, show_id: "s-01234567", revision: 3, publish: false, restore_hold: false, withdrawal: "failed" };
+  const state = { protocol_version: 3, show_id: "s-01234567", revision: 3, publish: false, restore_hold: false, withdrawal: "failed" };
   const page = { ...state, observed_at_ms: 123, episodes: [], next_cursor: null };
   expect(episodePageSchema.safeParse(page).success).toBe(true);
   expect(episodePageSchema.safeParse({ ...page, withdrawal: undefined }).success).toBe(false);

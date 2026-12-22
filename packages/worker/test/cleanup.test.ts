@@ -17,15 +17,15 @@ test("authenticated cleanup API preserves exact claims until absence is observed
     discoverAsset(state.storage.sql,showId,ref,0);
   });
   const base = `https://example.test/v1/shows/${showId}/cleanup`;
-  const headers = { "Castloop-Protocol":"2", authorization: "Bearer local-test-token", "content-type": "application/json" };
-  const claim = { protocol_version: 2, operation_id: cleanupId, older_than_days: 1, candidates: [ref] };
+  const headers = { "Castloop-Protocol":"3", authorization: "Bearer local-test-token", "content-type": "application/json" };
+  const claim = { protocol_version: 3, operation_id: cleanupId, older_than_days: 1, candidates: [ref] };
   expect((await SELF.fetch(`${base}/claim`, { method: "POST", body: JSON.stringify(claim) })).status).toBe(401);
   expect((await SELF.fetch(`${base}/claim`, { method: "POST", headers, body: JSON.stringify({ ...claim, candidates: [ref, ref] }) })).status).toBe(400);
   const claimed = await SELF.fetch(`${base}/claim`, { method: "POST", headers, body: JSON.stringify(claim) });
   expect(claimed.headers.get("cache-control")).toBe("no-store");
   expect(await claimed.json()).toMatchObject({ show_id: showId, operation_id: cleanupId, claimed: [ref], skipped: [] });
   const finish = async (operationId: string) => (await SELF.fetch(`${base}/complete`, { method: "POST", headers,
-    body: JSON.stringify({ protocol_version: 2, operation_id: operationId, keys: [key] }) })).json();
+    body: JSON.stringify({ protocol_version: 3, operation_id: operationId, keys: [key] }) })).json();
   expect(await finish(sourceOp)).toMatchObject({ deleted: [], unresolved: [{ key }] });
   expect(await finish(cleanupId)).toMatchObject({ deleted: [], unresolved: [{ key }] });
   await env.MANAGEMENT_BUCKET.delete(key);
