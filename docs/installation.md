@@ -1,6 +1,6 @@
 # Install Castloop on Cloudflare
 
-**Fresh installation required for CLI management.** Build the CLI and Workers from the same commit and use new resources and a new workspace. Existing v0.1.0 records and exports are unsupported. Keep any old deployment and backups separate.
+**Start with a fresh installation.** Build the protocol 2 CLI and Workers from this same checkout. Create new Workers, a new Show namespace, two new buckets and a clean workspace. Keep schema 1 on its existing deployment with its matching CLI. There is no in-place conversion or JSON snapshot import. See the [release notes](release-notes.md).
 
 [日本語](installation_ja.md)
 

@@ -4,7 +4,9 @@
 
 **Cloudflare上で動くサーバーレスPodcastホスティング。** Castloopを使うと、個人のPodcastを自分のCloudflareアカウントでホストし、RSSとMP3をPodcastアプリに配信できます。
 
-Show（番組）とEpisodeは、単体で動作するコマンドラインツールで管理します。メタデータはTOMLで編集し、元ファイルは非公開のR2バケットに保存します。フィード、カバー画像、音源はCloudflare経由で公開します。独自ドメインなしで `workers.dev` URLから始められます。
+Show（番組）とEpisodeは、単体で動作するコマンドラインツールで管理します。TOMLやCLIで編集したメタデータはShowごとにDurable ObjectのSQLiteに保存し、音源や画像の原本は非公開のR2に保管します。フィード、カバー画像、音源はCloudflare経由で公開します。独自ドメインなしで `workers.dev` URLから始められます。
+
+**新規インストールが必要です。** プロトコル2対応のCLIとWorkerを揃え、新しい環境に導入してください。スキーマ1の環境とは分けて運用します。[導入時の注意事項（英語）](docs/release-notes.md)も参照してください。
 
 ## Castloopでできること
 
