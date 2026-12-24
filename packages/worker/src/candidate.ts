@@ -1,4 +1,4 @@
-import { canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@castloop/domain";
+import { publicAudioKey, canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@castloop/domain";
 import { selectedAsset } from "./assets";
 import { episodeFromRow, selectedShow } from "./versions";
 import { IdentityConflict } from "./storage";
@@ -38,6 +38,7 @@ export function prepareCandidate(
   retry: boolean | string = false,
   rebuild = false,
   render = true,
+  proposedShow?: Show,
 ) {
   const control = sql
     .exec<{
@@ -50,7 +51,8 @@ export function prepareCandidate(
     .toArray()[0];
   if (!control) throw new IdentityConflict("Show not found");
   const { revision } = control;
-  const current = selectedShow(sql, "current")!;
+  const stored = selectedShow(sql, "current")!;
+  const current = proposedShow ? { ...stored, metadata: proposedShow } : stored;
   if (control.deleted || !current.metadata.publish) return { state: "withdraw" as const, revision, id };
   const asset = selectedAsset(sql, id, current.asset);
   const invalid =
@@ -153,7 +155,7 @@ export function prepareCandidate(
       continue;
     }
     if (!audio || instantMs === null) throw new IdentityConflict("Missing delivered audio");
-    const item: CopyItem = { source: audio.ref, path: id + "/" + eid + "/audio.mp3", mime: "audio/mpeg" };
+    const item: CopyItem = { source: audio.ref, path: publicAudioKey(id,eid,audio.facts.mime), mime: audio.facts.mime };
     media.push(item);
     if (!frozen) decisions.push({ ...info, state: "eligible", media: item });
     entries.push({ metadata, guid, isPermaLink, audioMime: audio.facts.mime, publishedAt: instantMs, audioBytes: audio.ref.size, durationMs: audio.facts.duration_ms });
@@ -172,3 +174,12 @@ export function prepareCandidate(
   return { state: "ready" as const, id, revision, showRevision: version.revision, base, historical, media, decisions, feed, cover };
 }
 export type Candidate = ReturnType<typeof prepareCandidate>;
+
+import { MAX_PUBLICATION_COPIES } from "./copy-contract";
+
+/** A stopped Show has no public selection. Include the cover in the copy count. */
+export function largePublication(sql: SqlStorage, show: Show, now: number) {
+  const candidate = prepareCandidate(sql,show.id,now,true,true,false,show);
+  if (candidate.state !== "ready" || candidate.media.length <= MAX_PUBLICATION_COPIES) return;
+  return {copies:candidate.media.length, episodes:candidate.media.slice(1).map(item=>item.path.split("/")[1]!)};
+}

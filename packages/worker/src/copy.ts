@@ -1,3 +1,4 @@
+import { publicAudioMime } from "@castloop/domain";
 import { episodeIdPattern, showIdPattern } from "@castloop/domain/identity";
 import { objectRefSchema, type ObjectRef } from "@castloop/domain/contracts";
 import { AwsClient } from "aws4fetch";
@@ -14,7 +15,7 @@ export async function copyMediaObject(config: CopyConfiguration, source: ObjectR
     !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.deliveryBucket) || !config.accessKeyId || !config.secretAccessKey) throw new Error("R2 copy credentials or bucket configuration are invalid");
   const parts = targetKey.split("/");
   if (parts.length !== 3 || !showIdPattern.test(parts[0]!)) throw new Error("Invalid public media path");
-  if (episodeIdPattern.test(parts[1]!) && parts[2] === "audio.mp3" && mime === "audio/mpeg" && source.key.endsWith("/audio.mp3")) {
+  if (episodeIdPattern.test(parts[1]!) && publicAudioMime(targetKey) === mime && source.key.endsWith("/" + parts[2])) {
     const sourceParts = source.key.split("/");
     assertSourceOwnership(source.key, { kind: "audio", showId: parts[0]!, episodeId: parts[1]!, operationId: sourceParts[3] ?? "" });
   } else if (parts[1] === "covers" && /^[A-Za-z0-9_-]+\.(?:jpg|png)$/.test(parts[2]!) &&

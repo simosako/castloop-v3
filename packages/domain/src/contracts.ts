@@ -163,8 +163,9 @@ export const previewRequestSchema = z.strictObject({
   ...protocol, payload: guardedBatch({ toml: nonempty.refine(value => !oversizedToml(value)) }).refine(validTargets),
 });
 const effect = z.enum(["none", "write", "remove"]);
+const largePublication = z.strictObject({ episodes: z.array(id), copies: positive });
 export const previewResponseSchema = z.strictObject({
-  protocol_version: z.literal(MANAGEMENT_PROTOCOL), observed_at_ms: safeInteger, changes: z.array(z.strictObject({
+  protocol_version: z.literal(MANAGEMENT_PROTOCOL), observed_at_ms: safeInteger, rebuild: largePublication.optional(), changes: z.array(z.strictObject({
     episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect,
     consent: z.enum(["none", "yes", "force"]),
   })), validation_issues: z.array(issue).optional(),
@@ -201,7 +202,7 @@ const inlineBatch = guardedBatch({ toml: inlineToml })
 const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
 export const previewV3Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch }).refine(fitsEnvelope, "Preview exceeds 1 MiB");
 export const metadataV3Schema = z.strictObject({
-  ...base, ...currentProtocol, import_only: z.literal(true).optional(), action: z.literal("metadata.batch"), payload: inlineBatch,
+  ...base, ...currentProtocol, rebuild: largePublication.optional(), import_only: z.literal(true).optional(), action: z.literal("metadata.batch"), payload: inlineBatch,
 }).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
 export type MetadataV3 = z.infer<typeof metadataV3Schema>;
 

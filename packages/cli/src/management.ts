@@ -1,3 +1,4 @@
+import { recoveryCommand } from "./restore";
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -242,6 +243,11 @@ async function manage(action: string, show: string, episode: string | undefined,
       if (!opts.json) for (const issue of preview.validation_issues ?? []) console.error(issue.path,issue.message);
       return output({ ...preview, proposed_at_ms, proposed_at, toml },0,null,preview.validation_issues ?? []);
     }
+    if (preview.rebuild) {
+      const message = `Publishing requires ${preview.rebuild.copies} copies and a full rebuild with downtime. Keep the CLI connected. Continue`;
+      if (opts.json && !opts.yes) throw new CancelledOperation(message + "? Pass --yes to confirm.");
+      await confirmAction(message,opts.yes);
+    }
     for (const change of preview.changes) {
       if (change.consent === "force" && !opts.force) throw new CancelledOperation("Rescheduling a published Episode requires --force");
       if (change.consent === "yes") {
@@ -251,7 +257,7 @@ async function manage(action: string, show: string, episode: string | undefined,
     }
     const operation_id = crypto.randomUUID();
     const op = metadataV3Schema.parse({ protocol_version: MANAGEMENT_PROTOCOL, operation_id, expected_revision: current.revision, action: "metadata.batch",
-      payload: { ...payload({toml}), ...(!episode && action === "unpublish" ? { confirm_show_stop: true } : {}) } });
+      ...(preview.rebuild ? {rebuild:preview.rebuild} : {}), payload: { ...payload({toml}), ...(!episode && action === "unpublish" ? { confirm_show_stop: true } : {}) } });
     const receipt = await savePendingOperation(root, show, op, observed.local);
     pending = operation_id;
     const result = await submitOperation(origin, token, show, op).catch(async error => {
@@ -260,6 +266,14 @@ async function manage(action: string, show: string, episode: string | undefined,
     });
     const local = await finishSubmission(root, origin, token, receipt, result);
     const { issue, local_refresh, receipt_retained } = local;
+    if (preview.rebuild && result.acceptance !== "unchanged") {
+      try {
+        await recoveryCommand(show,"recover",{yes:true,json:opts.json,approved:{...preview.rebuild, revision:result.accepted_revision}});
+        result.delivery = "applied";
+      } catch (error) {
+        throw Error(`Publication accepted, rebuild interrupted. Run castloop recover ${show} --rebuild. ${String(error)}`);
+      }
+    }
     const validation = result.acceptance === "unchanged" ? [] : result.validation_issues;
     const exit = issue ? 1 : validation.some(i => i.severity === "error") ? 2 :
       result.acceptance !== "unchanged" && ["pending", "failed", "blocked"].includes(result.delivery) ? 1 : 0;
@@ -286,7 +300,7 @@ export function registerManagement(shows: Command, episodes: Command) {
       if (action !== "info") cmd.option("--if-hash <sha256>").option("--dry-run");
       if (action === "schedule") cmd.requiredOption("--at <datetime>").option("--force");
       if (action === "update") cmd.option("--title <title>").option("--description <text>").option("--description-file <path>");
-      if (group === shows && action === "unpublish") cmd.option("--yes");
+      if (group === shows && (action === "unpublish" || action === "publish")) cmd.option("--yes");
       if (group === shows) cmd.action((show: string, opts: Options) => manage(action, show, undefined, opts));
       else cmd.action((show: string, episode: string, opts: Options) => manage(action, show, episode, opts));
     }

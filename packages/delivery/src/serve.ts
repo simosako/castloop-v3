@@ -1,8 +1,9 @@
+import { publicAudioMime } from "@castloop/domain";
 const id = "[0-9abcdefghjkmnpqrstvwxyz]{8}";
 const showPath = `s-${id}`;
 const episodePath = `e-${id}`;
-const filePath = new RegExp(`^/(${showPath})/(?:feed\\.xml|${episodePath}/audio\\.mp3|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
-const purgePath = new RegExp(`^/${showPath}/(?:${episodePath}/audio\\.mp3|covers/[A-Za-z0-9_-]+\\.(?:jpg|png)|feed\\.xml)?$`);
+const filePath = new RegExp(`^/(${showPath})/(?:feed\\.xml|${episodePath}/audio\\.(?:mp3|m4a|aac)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
+const purgePath = new RegExp(`^/${showPath}/(?:${episodePath}/audio\\.(?:mp3|m4a|aac)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png)|feed\\.xml)?$`);
 const cacheControl = "public, max-age=0, s-maxage=2592000, must-revalidate";
 
 export function isAllowedPurgePrefix(path: string): boolean {
@@ -21,7 +22,7 @@ function errorResponse(status: number, headers?: HeadersInit): Response {
 
 function responseHeaders(object: R2Object, key: string): Headers {
   const headers = new Headers();
-  headers.set("Content-Type", key.endsWith(".xml") ? "application/rss+xml; charset=utf-8" : key.endsWith(".mp3") ? "audio/mpeg" : key.endsWith(".png") ? "image/png" : "image/jpeg");
+  headers.set("Content-Type", key.endsWith(".xml") ? "application/rss+xml; charset=utf-8" : publicAudioMime(key) ?? (key.endsWith(".png") ? "image/png" : "image/jpeg"));
   headers.set("Content-Length", String(object.size));
   headers.set("ETag", object.httpEtag);
   headers.set("Last-Modified", object.uploaded.toUTCString());

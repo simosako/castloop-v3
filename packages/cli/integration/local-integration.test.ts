@@ -299,15 +299,17 @@ test("standalone CLI syncs revisions with the real local management Worker and R
 import { prepareImport } from "../src/import";
 import { initWorkspace } from "../src/workspace";
 
-test("private import retries lost registrations and verifies 36 mixed-format Episodes", async () => {
+test("private import retries lost registrations and verifies mixed-format Episodes", async () => {
   const origin = "http://127.0.0.1:18787";
   expect(process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN).toBe(origin);
   const root = await mkdtemp(join(tmpdir(), "castloop-bulk-"));
   const source = "https://example.org/rss";
+  const count = Number(process.env.CASTLOOP_LOCAL_ARCHIVE_SIZE ?? 36);
+  if (![36,100,101,1000].includes(count)) throw Error("Unexpected test size");
   const xml = `<rss><channel><title>Demo</title><description>About</description><link>https://example.org/</link>
     <itunes:category text="Technology"/><itunes:explicit>false</itunes:explicit><language>ja</language>
     <itunes:image href="https://example.org/pic"/>
-    ${Array.from({length:36},(_,i)=>`<item><title>Episode ${i}</title><guid>guid-${i}</guid><description>Notes</description>
+    ${Array.from({length:count},(_,i)=>`<item><title>Episode ${i}</title><guid>guid-${i}</guid><description>Notes</description>
     <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/${i}"/></item>`).join("")}</channel></rss>`;
   let lost = 0, checks = 0;
   const audio = new Set<string>();
@@ -356,11 +358,37 @@ delivery_bucket = "test-delivery"`;
     expect(lost,second.out+second.err).toBe(2);
     const verified = await upload();
     expect(verified.code,verified.out+verified.err).toBe(0);
-    expect(JSON.parse(verified.out)).toMatchObject({completed:35,skipped:1,unresolved:0,publish:false});
+    expect(JSON.parse(verified.out)).toMatchObject({completed:count-1,skipped:1,unresolved:0,publish:false});
     expect(checks).toBe(1);
-    expect(audio.size).toBe(36);
-    expect(JSON.parse((await upload()).out).skipped).toBe(36);
-    expect(audio.size).toBe(36);
+    expect(audio.size).toBe(count);
+    expect(JSON.parse((await upload()).out).skipped).toBe(count);
+    expect(audio.size).toBe(count);
     expect((await run("push")).code).toBe(0);
+    const show = input.plan.show_id;
+    const feed = origin+"/public/"+show+"/feed.xml";
+    expect((await fetch(feed)).status).toBe(404);
+    if (count > 100) {
+      const decline = await run("show","publish",show,"--json");
+      expect(decline.code,decline.out).toBe(4);
+      expect((await fetch(feed)).status).toBe(404);
+    }
+    const published = await run("show","publish",show,"--json",...(count>100 ? ["--yes"] : []));
+    expect(published.code,published.out+published.err).toBe(0);
+    const rss = await (await fetch(feed)).text();
+    for (const item of input.plan.items) {
+      expect(rss).toContain(item.guid);
+      expect(rss).toContain(item.audio!.path);
+    }
+    for (const item of input.plan.items.slice(0,3)) {
+      const file = await fetch(origin+"/public/"+item.audio!.path);
+      expect(Buffer.from(await file.arrayBuffer())).toEqual(await readFile(join(root,item.audio!.path)));
+    }
+    const firstItem = input.plan.items[0]!;
+    const changed = await run("episode","upload-audio",show,firstItem.episode_id,join(import.meta.dir,"../test/fixture.m4a"),"--json");
+    expect(changed.code,changed.out+changed.err).toBe(0);
+    expect((await fetch(origin+"/public/"+firstItem.audio!.path)).status).toBe(404);
+    const updated = await (await fetch(feed)).text();
+    expect(updated).toContain(firstItem.guid);
+    expect(updated).toContain(firstItem.episode_id+"/audio.m4a");
   } finally { proxy.stop(true); await rm(root,{recursive:true,force:true}); }
-},120_000);
+},900_000);

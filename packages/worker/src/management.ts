@@ -1,3 +1,5 @@
+import { largePublication } from "./candidate";
+import { audioFilename } from "@castloop/domain";
 import { checkBudget, RenderLimit } from "./candidate";
 import { MANAGEMENT_PROTOCOL, canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
   previewV3Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
@@ -149,7 +151,9 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
       changes.push({episode_id:m.id,fields:fields(previous?.metadata ?? {},m),consent:force ? "force":"none",
         feed:remove || eligible ? "write":"none",audio:remove ? "remove":eligible && delivered?.object_key!==item.asset ? "write":"none"});
     }
-    return { protocol_version:MANAGEMENT_PROTOCOL, observed_at_ms, changes, validation_issues:plan.issues };
+    const rebuild = active && !show.publish && !plan.items.length && !plan.issues.length
+      ? largePublication(sql,plan.show,observed_at_ms) : undefined;
+    return { protocol_version:MANAGEMENT_PROTOCOL, observed_at_ms, rebuild, changes, validation_issues:plan.issues };
   }
   const id = resource.slice("episodes/".length);
   const row = selectEpisodes(sql,{episode_id:id},"UTC",1)[0];
@@ -158,7 +162,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
   const source = selectedAsset(sql,showId,record.asset);
   const audio = source?.kind==="audio" ? { ...source.facts,size:source.ref.size } : null;
   return { ...base,...row,toml:canonicalToml(record.metadata),guid:record.guid,audio,feed_url,
-    audio_url: audio ? root+"/"+id+"/audio.mp3" : null,
+    audio_url: audio ? root+"/"+id+"/"+audioFilename(audio.mime) : null,
     issues:issues(checkEpisodeReadiness(record.metadata,show,audio ? {...audio,durationMs:audio.duration_ms}:undefined,
       {acceptedTimeMatches:record.instantMs!==null})) };
 }

@@ -5,6 +5,7 @@ import { confirmAction, CancelledOperation } from "./operations";
 import { UsageError } from "./errors";
 
 type Options = {
+  approved?: { revision:number; copies:number; episodes:string[] };
   yes?: boolean;
   json?: boolean;
   status?: boolean;
@@ -27,6 +28,7 @@ export async function recoveryCommand(show: string, mode: "restore" | "restore-r
   };
   const status = () => post("restore", { action: "status" });
   const report = (data: object) => {
+    if (options.approved) return;
     if (options.json) console.log(JSON.stringify({ version: 1, show_id: show, data, exit_code: 0 }));
     else console.log(JSON.stringify(data, null, 2));
   };
@@ -60,6 +62,9 @@ export async function recoveryCommand(show: string, mode: "restore" | "restore-r
   const { hold_id, attempt_id, revision, evaluation_time_ms, expected_count } = preview;
   if (hold_id !== hold.hold_id || !attempt_id || !Number.isSafeInteger(expected_count) || !Array.isArray(preview.episodes))
     throw Error("Invalid rebuild preview");
+  if (options.approved && (revision !== options.approved.revision || expected_count !== options.approved.copies ||
+      !preview.publish || preview.episodes.join() !== options.approved.episodes.join()))
+    throw Error("Publication set changed. Inspect the Show before restarting recovery.");
   const bound = { hold_id, attempt_id, revision, evaluation_time_ms };
   async function batches(action: "verify" | "copy") {
     let offset = 0;
@@ -77,7 +82,7 @@ export async function recoveryCommand(show: string, mode: "restore" | "restore-r
     } while (offset !== expected_count);
   }
   await batches("verify");
-  if (!options.json) console.log("Episodes to publish", preview.episodes.join(", ") || "(none)");
+  if (!options.json && !options.approved) console.log("Episodes to publish", preview.episodes.join(", ") || "(none)");
   await confirm(
     `Reset public delivery for ${show} at revision ${revision} with downtime? Feed enabled: ${preview.publish}. ${expected_count} media objects. Withdrawn Episodes may return.`,
   );

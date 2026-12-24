@@ -17,7 +17,7 @@ export default class Copier extends WorkerEntrypoint<{
     const signer = new AwsClient({ accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey, service: "s3", region: "auto", retries: 0 });
     for (const item of items) {
       if (!item || typeof item !== "object" || Object.keys(item).sort().join(",") !== "mime,path,source" || typeof item.path !== "string" ||
-          !["audio/mpeg", "image/jpeg", "image/png"].includes(item.mime)) throw new Error("Invalid copy item");
+          !["audio/mpeg", "audio/aac", "audio/mp4", "image/jpeg", "image/png"].includes(item.mime)) throw new Error("Invalid copy item");
       await copyMediaObject(config, item.source, item.path, item.mime, undefined, signer);
     }
   }

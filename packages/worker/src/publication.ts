@@ -1,5 +1,6 @@
 import { configuredHttpsOrigin } from "@castloop/domain";
 import { prepareCandidate, RenderLimit, type Candidate } from "./candidate";
+import { audioTypes, publicAudioKey } from "@castloop/domain";
 import { COPY_GROUP_SIZE, MAX_PUBLICATION_COPIES, type CopyItem } from "./copy-contract";
 import { configuredRestoreOrigins, probeCustomDelivery, purgeZonePaths } from "./delivery";
 import { verifySourceRef } from "./objects";
@@ -251,6 +252,7 @@ export async function publish(
       enabled = !c.historical;
       const copies: CopyItem[] = [];
       const removePaths: string[] = [];
+      const retired: string[] = [];
       const previous = sql
         .exec<{ object_key: string; public_path: string }>("SELECT object_key,public_path FROM delivery_refs WHERE target='cover'")
         .toArray()[0];
@@ -265,11 +267,13 @@ export async function publish(
         if (d.media) {
           if (refs.get(d.id) !== d.media.source.key || episode === d.id || (trigger === "recover" && d.outcome === "failed")) {
             copies.push(d.media);
+            if (refs.has(d.id) || d.outcome === "failed" || trigger === "recover")
+              retired.push(...audioTypes.map(mime => publicAudioKey(id,d.id,mime)).filter(key => key !== d.media!.path));
             touched.add(d.id);
           }
           if (d.prior !== d.revision || d.status !== "published") touched.add(d.id);
         } else if (refs.has(d.id) || d.outcome === "failed" || d.status === "error" || trigger === "recover") {
-          removePaths.push(id + "/" + d.id + "/audio.mp3");
+          removePaths.push(...audioTypes.map(mime => publicAudioKey(id,d.id,mime)));
           if (d.state !== "scheduled" && d.state !== "failed") touched.add(d.id);
         }
       }
@@ -290,6 +294,11 @@ export async function publish(
       await writeFeed(env, c);
       stage = "feed_purge";
       await purge(["/" + id + "/feed.xml"]);
+      if (retired.length) {
+        stage = "retire_audio";
+        await remove(bucket, retired);
+        await purge(retired.length > 25 ? ["/" + id + "/"] : retired.map(path => "/" + path));
+      }
       if (previous && previous.public_path !== "/" + c.cover.path && previous.public_path.startsWith("/" + id + "/covers/")) {
         await bucket.delete(previous.public_path.slice(1));
         await purge([previous.public_path]);

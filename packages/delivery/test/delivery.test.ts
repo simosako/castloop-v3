@@ -66,3 +66,17 @@ test("redirects only committed, configured show destinations and fails closed fo
     expect(response.headers.get("cache-control")).toBe("no-store");
   }
 });
+
+test.each([["m4a","audio/mp4"],["aac","audio/aac"]])("serves the complete %s representation for Workers Cache",async (extension,type)=>{
+  const path = key.replace("mp3",extension!);
+  await env.DELIVERY_BUCKET.put(path,"012345");
+  expect(isAllowedPurgePrefix("/"+path)).toBe(true);
+  const head = await request("/"+path,{method:"HEAD"});
+  expect(head.headers.get("content-type")).toBe(type);
+  expect(head.headers.get("content-length")).toBe("6");
+  const range = await request("/"+path,{headers:{Range:"bytes=1-3"}});
+  expect(range.status).toBe(200);
+  expect(range.headers.get("accept-ranges")).toBe("bytes");
+  expect(range.headers.get("content-type")).toBe(type);
+  expect(new TextDecoder().decode(await range.arrayBuffer())).toBe("012345");
+});

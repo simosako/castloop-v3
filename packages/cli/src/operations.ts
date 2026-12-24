@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
+import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
@@ -101,7 +101,7 @@ export async function uploadAudio(root: string, showId: string, episodeId: strin
   try {
   if (!showIdPattern.test(showId) || !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
   const inspected = await inspectAudio(path);
-  if (inspected.mime !== "audio/mpeg") throw new UsageError("This upload command currently supports MP3 only");
+
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory());
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
@@ -215,10 +215,10 @@ async function probeDelivery(result: CheckResult, log: (message: string) => void
   const origin = new URL(result.delivery_base);
   if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
     (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)))) throw new Error("Invalid delivery origin in check response");
-  const safePath = new RegExp(`^/${result.show_id}/(?:feed\\.xml|e-[0-9abcdefghjkmnpqrstvwxyz]{8}/audio\\.mp3|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
+  const safePath = new RegExp(`^/${result.show_id}/(?:feed\\.xml|e-[0-9abcdefghjkmnpqrstvwxyz]{8}/audio\\.(?:mp3|m4a|aac)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
   if (result.delivery_paths.some(path => !safePath.test(path))) throw new Error("Invalid public path in check response");
   const feed = result.delivery_paths.find(path => path.endsWith("/feed.xml"));
-  const audio = result.delivery_paths.find(path => path.endsWith("/audio.mp3"));
+  const audio = result.delivery_paths.find(path => publicAudioMime(path.slice(1)));
   const probes: { path: string; method: string; status: number; content_range?: string }[] = [];
   if (!feed && !audio) { log(`${result.show_id}: no previously advertised feed or audio to probe.`); return probes; }
   for (const path of [feed, audio]) {

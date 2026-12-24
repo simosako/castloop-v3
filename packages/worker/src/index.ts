@@ -320,7 +320,7 @@ export class ShowDO extends DurableObject<Env> {
         replay,
         (base) => preflightMigration(this.ctx.storage.sql, this.env, showId, base),
       );
-      if (data.acceptance === "accepted") {
+      if (data.acceptance === "accepted" && !(request.action === "metadata.batch" && request.rebuild)) {
         const targets =
           request.action === "metadata.batch" && !request.payload.show
             ? new Set(request.payload.episodes.map((e) => e.episode_id))

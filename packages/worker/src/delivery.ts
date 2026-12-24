@@ -1,7 +1,6 @@
-import { configuredHttpsOrigin } from "@castloop/domain";
+import { publicAudioMime, configuredHttpsOrigin } from "@castloop/domain";
 
-const pathPattern = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/(?:e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.mp3|covers\/[A-Za-z0-9_-]+\.(?:jpg|png)|feed\.xml)?$/;
-const audioPath = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.mp3$/;
+const pathPattern = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/(?:e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.(?:mp3|aac|m4a)|covers\/[A-Za-z0-9_-]+\.(?:jpg|png)|feed\.xml)?$/;
 
 /** A restored active show may use only origins configured in this installation. */
 export function configuredRestoreOrigins(current: string, pending: string | null, workersOrigin: string, customOrigin: string): boolean {
@@ -20,7 +19,7 @@ export async function probeCustomDelivery(base: string, configuredBase: string, 
   let origin: URL;
   try { origin = new URL(base); } catch { throw new Error("Invalid custom delivery origin"); }
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
-      origin.origin !== configuredHttpsOrigin(configuredBase) || !audioPath.test(path)) throw new Error("Invalid custom-domain probe");
+      origin.origin !== configuredHttpsOrigin(configuredBase) || !path.startsWith("/") || !publicAudioMime(path.slice(1))) throw new Error("Invalid custom-domain probe");
   const url = `${origin.origin}${path}`;
   const head = await transport(url, { method: "HEAD", redirect: "manual" });
   const size = Number(head.headers.get("content-length"));
