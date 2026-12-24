@@ -55,6 +55,17 @@ export async function verifyRoutes(aliases:string[],destination:string|null,offl
   return observed;
 }
 
+/** A completed transfer needs no second DO transition to replace a missing rule. */
+export async function repairForwardingRule(rule: RedirectRule, message: string,
+  opts: {json?: boolean; yes?: boolean}, checkCurrent: () => Promise<void>) {
+  if ((await rule.inspect(true)).found) return false;
+  if (opts.json && !opts.yes) throw new CancelledOperation(message + ". Pass --yes to confirm.");
+  await confirmAction(message, opts.yes);
+  await checkCurrent();
+  await rule.reconcile(true);
+  return true;
+}
+
 async function redirect(action:Action,show:string,raw:string|undefined,opts:{json?:boolean;yes?:boolean}) {
   const command = "show.redirect"+(action==="start"?"":"-"+action);
   let op:string|undefined;
@@ -105,6 +116,16 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
       if (!destination) throw new UsageError("Missing destination");
       await validateDestination(destination,aliases);
     }
+    let repaired = false;
+    if (action === "start" && done && rule) {
+      const previous = state;
+      repaired = await repairForwardingRule(rule, `Restore missing redirect from ${aliases.at(-1)} to ${destination}`, opts, async () => {
+        const latest = await request({action:"status"});
+        if (latest.state !== "forwarding" || latest.pending || latest.revision !== previous.revision ||
+            latest.destination !== destination || latest.rule_ref !== previous.rule_ref || latest.delivery_base !== delivery)
+          throw Error("Transfer changed. Inspect show redirect-status before retrying.");
+      });
+    }
     if (changing && rule) {
       const {found} = await rule.inspect(action==="start");
       if (action==="start" && !state.pending && found) throw Error("An existing rule already uses this Show reference. Inspect the zone.");
@@ -129,8 +150,12 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
     }
     const retired = (state.state==="normal" && !state.pending && !state.published) || state.state==="stopped" || state.released && state.state==="finishing";
     const forwarding = state.pending!=="cancel" && !retired && (state.pending==="start" || state.state==="forwarding" || state.state==="finishing");
-    if (rule && !!(await rule.inspect()).found!==forwarding) throw Error("Zone rule differs from transfer state. Retry the pending action.");
-    const observed = await verifyRoutes(aliases,forwarding ? state.destination : null,!!retired,fetch,changing);
+    if (rule && !!(await rule.inspect()).found!==forwarding) {
+      if (state.state === "forwarding" && !state.pending)
+        state.next_action = `Run castloop show redirect ${show} ${destination} to restore the missing rule`;
+      throw Error("Zone rule differs from transfer state. " + (state.next_action ?? "Inspect the zone."));
+    }
+    const observed = await verifyRoutes(aliases,forwarding ? state.destination : null,!!retired,fetch,changing || repaired);
     if (forwarding) await validateDestination(state.destination!,aliases);
     if (changing && action==="finish") {
       for (const path of paths) {

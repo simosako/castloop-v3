@@ -48,3 +48,26 @@ test("only public probes retry during cache propagation and check exact Location
   expect(observed).toHaveLength(2);
   await expect(verifyRoutes(aliases,destination,false,async()=>Response.redirect(destination+"?changed",301))).rejects.toThrow("mismatch");
 });
+
+test("repair of a completed transfer requires confirmation and a current transfer", async () => {
+  const {repairForwardingRule} = await import("../src/redirect");
+  const rules: object[] = [];
+  let writes = 0;
+  const rule = new RedirectRule("s-01234567","old.example.org",destination,"a".repeat(32),"test",async (_,init)=>{
+    if (init.method === "POST") {
+      writes++;
+      rules.push({...JSON.parse(String(init.body)), id:"ours"});
+    }
+    return Response.json({success:true,result:{id:"set",rules}});
+  });
+  const current = async () => {};
+  await expect(repairForwardingRule(rule,"Repair",{json:true},current)).rejects.toThrow("--yes");
+  await expect(repairForwardingRule(rule,"Repair",{yes:true},async () => {throw Error("Changed");})).rejects.toThrow("Changed");
+  expect(writes).toBe(0);
+  expect(await repairForwardingRule(rule,"Repair",{yes:true},current)).toBe(true);
+  expect(await repairForwardingRule(rule,"Repair",{json:true},current)).toBe(false);
+  expect(writes).toBe(1);
+  rules[0] = {ref:"castloop_s_01234567",id:"other"};
+  await expect(repairForwardingRule(rule,"Repair",{yes:true},current)).rejects.toThrow("Conflicting");
+  expect(writes).toBe(1);
+});
