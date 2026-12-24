@@ -1,8 +1,9 @@
+import { uploadImport } from "./import-upload";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  audioFilename, audioTypes, checkEpisodeReadiness, checkShowReadiness, episodeIdPattern, episodeSchema,
+  canonicalToml, audioFilename, audioTypes, checkEpisodeReadiness, checkShowReadiness, episodeIdPattern, episodeSchema,
   newGuid, newId, parseToml, readImportFeed, resolvePublicationTime, showIdPattern, showSchema, stringifyToml,
   type Show,
 } from "@castloop/domain";
@@ -100,6 +101,8 @@ async function snapshot(dir: string, downloads: Downloads, source?: string, time
 }
 
 export async function prepareImport(root: string, source: string | undefined, options: Options, request?: Downloads["request"]) {
+  const records = new Map<string, {toml:string; sha256:string; local_sha256:string}>();
+  const audioFiles = new Map<string, Awaited<ReturnType<typeof inspectAudio>>>();
   const preparing = source !== undefined;
   if (preparing) validateZone(options.timezone);
   if (options.delivery) throw new UsageError("--local cannot be combined with --delivery");
@@ -193,6 +196,7 @@ export async function prepareImport(root: string, source: string | undefined, op
   try {
     const [file] = await preflightMetadata([{ path, showId, kind: "show" }]);
     show = showSchema.parse(parseToml(new TextDecoder().decode(file.bytes)));
+    records.set(showId, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(show))), local_sha256: digest(Buffer.from(file.bytes))});
     if (show.publish !== false) issue(plan.toml, "Set publish = false until upload verification succeeds");
     if (show.timezone !== plan.timezone) issue(plan.toml, "Restore the import timezone");
     if (plan.cover && showId + "/" + show.artwork !== plan.cover.path) issue(plan.toml, "Set artwork to " + plan.cover.path.split("/")[1]);
@@ -212,10 +216,14 @@ export async function prepareImport(root: string, source: string | undefined, op
     try {
       const [file] = await preflightMetadata([{ path, showId, episodeId: item.episode_id, kind: "episode" }]);
       const episode = episodeSchema.parse(parseToml(new TextDecoder().decode(file.bytes)));
+      records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
+      if (audio) audioFiles.set(item.episode_id, audio);
       if (episode.publish !== true) issue(item.toml, "Imported Episodes must have publish = true", item);
       if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
       for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }))
         issue(item.toml + ":" + problem.path, problem.message, item);
+      records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
+      if (audio) audioFiles.set(item.episode_id, audio);
       if (episode.published_at) {
         const instant = resolvePublicationTime(episode.published_at, plan.timezone);
         const saved = original.metadata.published_at;
@@ -224,11 +232,11 @@ export async function prepareImport(root: string, source: string | undefined, op
       }
     } catch (error) { issue(item.toml, message(error), item); }
   }
-  return { plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
+  return { records, audioFiles, cover, plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
 }
 
 export async function importCommand(source: string | undefined, options: Options) {
-  if (source === "upload") throw new UsageError("Import upload is not available in this build");
+  if (source === "upload") return uploadImport(process.cwd(), options);
   const stage = source === undefined ? "check.local" : "import";
   let result;
   try { result = await prepareImport(process.cwd(), source, options); }

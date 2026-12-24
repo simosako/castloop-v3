@@ -445,3 +445,11 @@ export async function refreshTarget(path: string, initial: string, contents: str
     return true;
   } finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
 }
+
+export async function saveImportBaseline(root: string, id: string, baseline: ShowBaseline) {
+  const path = join(root, ".castloop", "state.json");
+  const state = parseState(JSON.parse(await readFile(path, "utf8")));
+  if ((state.shows[id]?.revision ?? 0) > baseline.revision) throw Error("Local Show baseline advanced during verification");
+  state.shows[id] = baseline;
+  await installPulledFile(path, Buffer.from(JSON.stringify(state)), false);
+}

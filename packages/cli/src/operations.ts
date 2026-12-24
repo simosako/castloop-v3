@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
+import { audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
@@ -114,9 +114,7 @@ export async function uploadAudio(root: string, showId: string, episodeId: strin
     const showIssues = check.issues.filter(issue=>issue.severity==="error");
     if (showIssues.length) throw new UsageError(`Show is invalid: ${showIssues.map(issue => `${issue.path}: ${issue.message}`).join("; ")}`);
     operationId = crypto.randomUUID();
-    const ref = await putR2Audio(client, config.management_bucket, `${showId}/${episodeId}/_versions/${operationId}/audio.mp3`, path, inspected);
-    const operation: Operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: snapshot.revision, action: "audio.set",
-      payload: { episode_id: episodeId, audio: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, duration_ms: inspected.duration_ms } } };
+    const operation = await stageAudio(client, config.management_bucket, showId, episodeId, path, inspected, snapshot.revision, operationId);
     await savePendingOperation(root, showId, operation);
     receiptSaved = true;
     try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
@@ -339,4 +337,12 @@ export async function recoverShow(root: string, showId: string, episodeId?: stri
     console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, ...(operationId ? { operation_id: operationId } : {}),
       error: { message: error instanceof Error ? error.message : String(error), ...(error instanceof RejectedOperationError ? { code: error.code, status: error.status } : {}) }, exit_code: code }));
   }
+}
+
+export async function stageAudio(client: ReturnType<typeof createR2Client>, bucket: string, showId: string,
+  episodeId: string, path: string, inspected: Awaited<ReturnType<typeof inspectAudio>>, revision: number,
+  operationId: string): Promise<Extract<Operation, {action:"audio.set"}>> {
+  const ref = await putR2Audio(client, bucket, `${showId}/${episodeId}/_versions/${operationId}/${audioFilename(inspected.mime)}`, path, inspected);
+  return { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: revision, action: "audio.set",
+    payload: { episode_id: episodeId, audio: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, duration_ms: inspected.duration_ms } } };
 }

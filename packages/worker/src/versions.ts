@@ -1,3 +1,4 @@
+import { selectedAsset } from "./assets";
 import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV3Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
   type Episode, type Show } from "@castloop/domain";
 
@@ -122,6 +123,13 @@ export function versionSnapshot(storage: DurableObjectStorage, showId: string, c
     const size = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
     const empty = size(page) - size(null);
     let used = 0;
+    const media = (key: string | null) => {
+      const asset = selectedAsset(sql, showId, key);
+      if (!asset) return null;
+      const { ref } = asset;
+      return asset.kind === "cover" ? { kind: asset.kind, ref, facts: asset.facts, logical_name: asset.logical_name }
+        : { kind: asset.kind, ref, facts: asset.facts };
+    };
     const append = (entry: Entry, more: boolean) => {
       const next = more ? btoa(JSON.stringify([2, showId, revision, entry.episode_id]))
         .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") : null;
@@ -140,7 +148,7 @@ export function versionSnapshot(storage: DurableObjectStorage, showId: string, c
     if (cursor === undefined) {
       const show = selectedShow(sql, "current")!;
       append(control.deleted ? { deleted: true, episode_id: null } :
-        { deleted: false, episode_id: null, sha256: show.sha256, toml: canonicalToml(show.metadata) }, !row.done);
+        { deleted: false, episode_id: null, sha256: show.sha256, toml: canonicalToml(show.metadata), media: media(show.asset) }, !row.done);
     }
     while (!row.done && page.entries.length < 100) {
       const current = row.value;
@@ -150,7 +158,8 @@ export function versionSnapshot(storage: DurableObjectStorage, showId: string, c
         if (!append({ episode_id: id, deleted: true }, !row.done)) break;
       } else {
         const episode = episodeFromRow(current);
-        if (!append({ episode_id: id, deleted: false, sha256: episode.sha256, toml: canonicalToml(episode.metadata) }, !row.done)) break;
+        if (!append({ episode_id: id, deleted: false, sha256: episode.sha256, toml: canonicalToml(episode.metadata),
+          guid: episode.guid, is_permalink: episode.isPermaLink, media: media(episode.asset) }, !row.done)) break;
       }
     }
     return page;

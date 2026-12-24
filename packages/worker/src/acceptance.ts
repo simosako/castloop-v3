@@ -203,6 +203,7 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
   const op = mutationV3Schema.parse(input);
 
+  const importing = "import_only" in op && op.import_only;
   const fingerprint = await operationFingerprint(showId, op);
   const sql = storage.sql;
   for (let attempt = 0; ; attempt++) {
@@ -211,7 +212,7 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
     if (receipt) return receipt;
     const observed = row?.revision ?? 0;
     if (replay && observed !== op.expected_revision) throw new UncertainReplay("Receipt displaced. Inspect the Show and pull.");
-    if (op.expected_revision > observed || (op.action !== "metadata.batch" && op.expected_revision !== observed))
+    if (op.expected_revision > observed || ((importing || op.action !== "metadata.batch") && op.expected_revision !== observed))
       throw new RevisionConflict("Show revision changed; pull before retrying");
     if (row?.deleted) throw new IdentityConflict("Show is deleted");
     if (sql.exec("SELECT 1 FROM rebuild").toArray().length) throw new IdentityConflict("Rebuild in progress");
@@ -230,6 +231,9 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
       if (sql.exec("SELECT 1 FROM rebuild").toArray().length) throw new IdentityConflict("Rebuild in progress");
       if (!Number.isSafeInteger(observed + 1)) throw new RevisionConflict("Show revision limit reached");
       const acceptedAt = Date.now();
+      if (importing && (plan.before?.metadata.publish || plan.show.publish ||
+          plan.items.some(item => !item.metadata.publish || item.instantMs === null || item.instantMs > acceptedAt)))
+        throw new RevisionConflict("Import requires an unpublished Show and already due Episodes");
       const response = apply(sql, op, plan, initialBase, object, observed + 1, acceptedAt);
       if (new TextEncoder().encode(JSON.stringify(response)).length > MAX_REQUEST_BYTES)
         throw new ValidationFailure("Operation response exceeds 1 MiB. Reduce the batch.");

@@ -8,13 +8,13 @@ export interface CopyConfiguration { accountId: string; sourceBucket: string; de
 const encodeKey = (key: string) => key.split("/").map(part => encodeURIComponent(part)).join("/");
 
 /** Promote one selected media object via a conditional R2-side CopyObject request. */
-export async function copyMediaObject(config: CopyConfiguration, source: ObjectRef, targetKey: string, mime: "audio/mpeg" | "image/jpeg" | "image/png", transport: (request: Request) => Promise<Response> = request => fetch(request), signer?: AwsClient): Promise<void> {
+export async function copyMediaObject(config: CopyConfiguration, source: ObjectRef, targetKey: string, mime: import("@castloop/domain").AudioMime | "image/jpeg" | "image/png", transport: (request: Request) => Promise<Response> = request => fetch(request), signer?: AwsClient): Promise<void> {
   objectRefSchema.parse(source);
   if (!/^[a-f0-9]{32}$/.test(config.accountId) || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.sourceBucket) ||
     !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.deliveryBucket) || !config.accessKeyId || !config.secretAccessKey) throw new Error("R2 copy credentials or bucket configuration are invalid");
   const parts = targetKey.split("/");
   if (parts.length !== 3 || !showIdPattern.test(parts[0]!)) throw new Error("Invalid public media path");
-  if (episodeIdPattern.test(parts[1]!) && parts[2] === "audio.mp3" && mime === "audio/mpeg") {
+  if (episodeIdPattern.test(parts[1]!) && parts[2] === "audio.mp3" && mime === "audio/mpeg" && source.key.endsWith("/audio.mp3")) {
     const sourceParts = source.key.split("/");
     assertSourceOwnership(source.key, { kind: "audio", showId: parts[0]!, episodeId: parts[1]!, operationId: sourceParts[3] ?? "" });
   } else if (parts[1] === "covers" && /^[A-Za-z0-9_-]+\.(?:jpg|png)$/.test(parts[2]!) &&

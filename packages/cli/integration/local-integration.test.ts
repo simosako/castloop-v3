@@ -295,3 +295,72 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect((await run(first, "operation", "abandon", lostId, "--yes", "--json")).code).toBe(0);
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 120000);
+
+import { prepareImport } from "../src/import";
+import { initWorkspace } from "../src/workspace";
+
+test("private import retries lost registrations and verifies 36 mixed-format Episodes", async () => {
+  const origin = "http://127.0.0.1:18787";
+  expect(process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN).toBe(origin);
+  const root = await mkdtemp(join(tmpdir(), "castloop-bulk-"));
+  const source = "https://example.org/rss";
+  const xml = `<rss><channel><title>Demo</title><description>About</description><link>https://example.org/</link>
+    <itunes:category text="Technology"/><itunes:explicit>false</itunes:explicit><language>ja</language>
+    <itunes:image href="https://example.org/pic"/>
+    ${Array.from({length:36},(_,i)=>`<item><title>Episode ${i}</title><guid>guid-${i}</guid><description>Notes</description>
+    <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/${i}"/></item>`).join("")}</channel></rss>`;
+  let lost = 0, checks = 0;
+  const audio = new Set<string>();
+  const proxy = Bun.serve({hostname:"127.0.0.1", port:0, async fetch(request) {
+    const url = new URL(request.url);
+    const op = url.pathname.endsWith("/operations") ? await request.clone().json() as any : null;
+    if (url.pathname.endsWith("/check") && !url.search) checks++;
+    if (op?.action === "audio.set") audio.add(op.operation_id);
+    const response = await fetch(origin+url.pathname+url.search,{method:request.method,headers:request.headers,
+      body:request.body ? await request.arrayBuffer() : undefined});
+    if (response.ok && ((!lost && op?.payload.episodes?.length) || (lost === 1 && op?.action === "audio.set"))) {
+      lost++;
+      return new Response("interrupted",{status:503});
+    }
+    return response;
+  }});
+  const run = async (...args:string[]) => {
+    const child = Bun.spawn([resolve(import.meta.dir,"../../../dist/castloop"),...args], { cwd:root,
+      env:{...Bun.env,XDG_CONFIG_HOME:join(root,"config"),CASTLOOP_ADMIN_TOKEN:"local-integration-token",
+        CASTLOOP_CLI_R2_ACCESS_KEY_ID:"local-test",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:"local-test"}, stdout:"pipe",stderr:"pipe" });
+    const [code,out,err] = await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    return {code,out,err};
+  };
+  try {
+    const input = await prepareImport(root,source,{timezone:"Asia/Tokyo"},async url => {
+      if (url === source) return new Response(xml);
+      if (url.endsWith("pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
+      return new Response(await readFile(join(import.meta.dir,"../test/fixture."+["mp3","m4a","aac"][Number(url.split("/").pop())%3])));
+    });
+    expect(input.issues).toEqual([]);
+    await initWorkspace(root);
+    const config = join(root,".castloop/config.toml");
+    const settings = `management_url = "${proxy.url.origin}"
+r2_endpoint = "${origin}"
+account_id = "${"a".repeat(32)}"
+management_bucket = "test-bucket"
+delivery_bucket = "test-delivery"`;
+    await writeFile(config,settings);
+    const upload = () => run("import","upload","--json");
+    const first = await upload();
+    expect(lost,first.out+first.err).toBe(1);
+    await writeFile(config,settings.replace("test-delivery","other-bucket"));
+    expect((await upload()).code).toBe(3);
+    await writeFile(config,settings);
+    const second = await upload();
+    expect(lost,second.out+second.err).toBe(2);
+    const verified = await upload();
+    expect(verified.code,verified.out+verified.err).toBe(0);
+    expect(JSON.parse(verified.out)).toMatchObject({completed:35,skipped:1,unresolved:0,publish:false});
+    expect(checks).toBe(1);
+    expect(audio.size).toBe(36);
+    expect(JSON.parse((await upload()).out).skipped).toBe(36);
+    expect(audio.size).toBe(36);
+    expect((await run("push")).code).toBe(0);
+  } finally { proxy.stop(true); await rm(root,{recursive:true,force:true}); }
+},120_000);

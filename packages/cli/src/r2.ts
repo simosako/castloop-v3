@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { Transform } from "node:stream";
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
-import { reservedShowKey, showIdPattern, type ObjectRef } from "@castloop/domain";
+import { audioFilename, type AudioMime, reservedShowKey, showIdPattern, type ObjectRef } from "@castloop/domain";
 
 export interface R2Connection { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string; endpoint?: string }
 
@@ -75,13 +75,13 @@ export async function putR2Cover(client: S3Client, bucket: string, key: string, 
   return putR2Bytes(client, bucket, key, bytes, mime, 20 * 1024 * 1024);
 }
 
-export async function putR2Audio(client: S3Client, bucket: string, key: string, path: string, inspected: { size: number; sha256: string }): Promise<ObjectRef> {
+export async function putR2Audio(client: S3Client, bucket: string, key: string, path: string, inspected: { mime?: AudioMime; size: number; sha256: string }): Promise<ObjectRef> {
   if (!bucket || !key || !Number.isSafeInteger(inspected.size) || inspected.size <= 0 || inspected.size > 1024 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(inspected.sha256)) throw new Error("Invalid audio object identity");
   if (inspected.size > 16 * 1024 * 1024) return putMultipartAudio(client, bucket, key, path, inspected);
   const body = createReadStream(path);
   try {
     await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentLength: inspected.size,
-      ContentType: "audio/mpeg", IfNoneMatch: "*", ChecksumSHA256: Buffer.from(inspected.sha256, "hex").toString("base64"), Metadata: { sha256: inspected.sha256 } }));
+      ContentType: inspected.mime ?? "audio/mpeg", IfNoneMatch: "*", ChecksumSHA256: Buffer.from(inspected.sha256, "hex").toString("base64"), Metadata: { sha256: inspected.sha256 } }));
   } finally { body.destroy(); }
   const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
   if (!head.ETag || head.ContentLength !== inspected.size || head.Metadata?.sha256 !== inspected.sha256) throw new Error("Uploaded audio identity or digest does not match inspection");
@@ -89,10 +89,10 @@ export async function putR2Audio(client: S3Client, bucket: string, key: string, 
 }
 
 /** Upload to an attributable unique staging key, then create the selected key conditionally. */
-async function putMultipartAudio(client: S3Client, bucket: string, key: string, path: string, inspected: { size: number; sha256: string }): Promise<ObjectRef> {
-  const match = /^(s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/_versions\/)[0-9a-f-]{36}\/audio\.mp3$/.exec(key);
+async function putMultipartAudio(client: S3Client, bucket: string, key: string, path: string, inspected: { mime?: AudioMime; size: number; sha256: string }): Promise<ObjectRef> {
+  const match = /^(s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/_versions\/)[0-9a-f-]{36}\/audio\.(?:mp3|m4a|aac)$/.exec(key);
   if (!match) throw new Error("Invalid audio preparation key");
-  const stagingKey = `${match[1]}${randomUUID()}/audio.mp3`;
+  const stagingKey = `${match[1]}${randomUUID()}/${audioFilename(inspected.mime ?? "audio/mpeg")}`;
   const hash = createHash("sha256");
   let consumed = 0;
   const source = createReadStream(path);
@@ -100,7 +100,7 @@ async function putMultipartAudio(client: S3Client, bucket: string, key: string, 
   source.on("error", error => hashing.destroy(error));
   source.pipe(hashing);
   const upload = new Upload({ client, queueSize: 2, partSize: 16 * 1024 * 1024, leavePartsOnError: false,
-    params: { Bucket: bucket, Key: stagingKey, Body: hashing, ContentLength: inspected.size, ContentType: "audio/mpeg", Metadata: { sha256: inspected.sha256 } } });
+    params: { Bucket: bucket, Key: stagingKey, Body: hashing, ContentLength: inspected.size, ContentType: inspected.mime ?? "audio/mpeg", Metadata: { sha256: inspected.sha256 } } });
   let interrupted = false;
   const interrupt = () => {
     if (interrupted) return;

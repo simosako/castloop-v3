@@ -31,7 +31,7 @@ program.hook("preAction", async (_command, action) => {
   else console.error(message);
   throw new CommanderError(1, "castloop.recoveryRequired", message);
 });
-program.command("import <rss-url>").description("Prepare a local podcast import without Cloudflare credentials")
+program.command("import <rss-url>").description("Prepare a local podcast import or use import upload to register it privately")
   .option("--timezone <zone>", "IANA timezone for Show and Episodes")
   .option("--max-download-bytes <bytes>", "combined download limit (default 64 GiB)")
   .option("--json", "output a machine-readable report")

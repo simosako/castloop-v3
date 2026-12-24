@@ -1,3 +1,4 @@
+import { audioMimeForFilename } from "@castloop/domain";
 import { episodeIdPattern, showIdPattern } from "@castloop/domain/identity";
 
 export type SourceOwner = { showId: string; operationId: string } & (
@@ -21,7 +22,7 @@ export function assertSourceOwnership(key: string, owner: SourceOwner): void {
   const filename = key.slice(root.length);
   const allowed = owner.kind === "show_toml" ? filename === "show.toml"
     : owner.kind === "episode_toml" ? filename === "episode.toml"
-    : owner.kind === "audio" ? filename === "audio.mp3"
+    : owner.kind === "audio" ? !!audioMimeForFilename(filename)
     : owner.kind === "maintenance" ? filename === "restore.json"
     : /^[^/\\]+\.(?:jpe?g|png)$/i.test(filename);
   if (!allowed) throw new SourceIdentityError("Invalid source object name");

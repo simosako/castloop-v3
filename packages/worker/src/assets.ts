@@ -1,4 +1,4 @@
-import { audioFilename, canonicalJson, objectRefSchema, type MutationV3, type ObjectRef } from "@castloop/domain";
+import { isAudioMime, audioFilename, canonicalJson, objectRefSchema, type MutationV3, type ObjectRef } from "@castloop/domain";
 import { mediaOwner } from "./source-ownership";
 import { verifySourceRef } from "./objects";
 import { IdentityConflict } from "./storage";
@@ -31,7 +31,7 @@ export function selectedAsset(sql: SqlStorage, showId: string, key: string | nul
   const row = assetRow(sql, key);
   if (!row || row.registered_at_ms === null) throw new IdentityConflict("Missing media registration");
   const record = assetRecord(row, showId);
-  if (row.kind === "audio" && row.mime === "audio/mpeg" && row.duration_ms)
+  if (row.kind === "audio" && isAudioMime(row.mime) && key.endsWith("/" + audioFilename(row.mime)) && row.duration_ms)
     return { ...record, kind: row.kind, facts: { mime: row.mime, duration_ms: row.duration_ms } } as const;
   if (row.kind === "cover" && (row.mime === "image/jpeg" || row.mime === "image/png") &&
       row.width && row.height && row.logical_name && row.color === "rgb" && row.alpha === 0)

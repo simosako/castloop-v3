@@ -25,10 +25,10 @@ const base = { protocol_version: z.literal(1), operation_id: uuid, expected_revi
 function assetAndDeleteOperations<T extends 1 | typeof MANAGEMENT_PROTOCOL>(version: T) {
   const base = { protocol_version: z.literal(version), operation_id: uuid, expected_revision: safeInteger };
   return [
-    z.strictObject({ ...base, action: z.literal("audio.set"), payload: z.strictObject({
+    z.strictObject({ ...base, import_only: z.literal(true).optional(), action: z.literal("audio.set"), payload: z.strictObject({
       episode_id: id, audio: preparedRef.extend({ size: positive }), facts: z.strictObject({ mime: z.enum(audioTypes), duration_ms: positive }),
     }) }),
-    z.strictObject({ ...base, action: z.literal("cover.set"), payload: z.strictObject({
+    z.strictObject({ ...base, import_only: z.literal(true).optional(), action: z.literal("cover.set"), payload: z.strictObject({
       logical_name: nonempty, cover: preparedRef,
       facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
     }) }),
@@ -201,7 +201,7 @@ const inlineBatch = guardedBatch({ toml: inlineToml })
 const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
 export const previewV3Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch }).refine(fitsEnvelope, "Preview exceeds 1 MiB");
 export const metadataV3Schema = z.strictObject({
-  ...base, ...currentProtocol, action: z.literal("metadata.batch"), payload: inlineBatch,
+  ...base, ...currentProtocol, import_only: z.literal(true).optional(), action: z.literal("metadata.batch"), payload: inlineBatch,
 }).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
 export type MetadataV3 = z.infer<typeof metadataV3Schema>;
 
@@ -218,7 +218,12 @@ export const metadataResultV3Schema = z.strictObject({
 const pageV3 = { ...currentProtocol, show_id: showId, revision: positive, next_cursor: nonempty.nullable() };
 export const snapshotV3Schema = z.strictObject({
   ...pageV3, entries: z.array(z.discriminatedUnion("deleted", [
-    targetHash.extend({ deleted: z.literal(false), toml: inlineToml }),
+    targetHash.extend({ deleted: z.literal(false), toml: inlineToml,
+      guid: nonempty.optional(), is_permalink: z.boolean().optional(),
+      media: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("audio"), ref: objectRefSchema, facts: assetAndDeleteOperations(MANAGEMENT_PROTOCOL)[0].shape.payload.shape.facts }),
+        z.strictObject({ kind: z.literal("cover"), ref: objectRefSchema, logical_name: nonempty, facts: assetAndDeleteOperations(MANAGEMENT_PROTOCOL)[1].shape.payload.shape.facts }),
+      ]).nullish() }),
     z.strictObject({ episode_id: id.nullable(), deleted: z.literal(true) }),
   ])),
 }).refine(fitsEnvelope, "Snapshot exceeds 1 MiB");
