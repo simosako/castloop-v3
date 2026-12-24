@@ -1,3 +1,5 @@
+import { frozen, feedRedirect, transferStatus, transition } from "./redirect";
+import { redirectRequestSchema } from "@castloop/domain";
 import { Recovery, RecoveryError } from "./restore";
 import { MANAGEMENT_PROTOCOL, restoreV3Schema, rebuildV3Schema } from "@castloop/domain";
 import { publish, preflightMigration, type Delivery } from "./publication";
@@ -92,15 +94,36 @@ export class ShowDO extends DurableObject<Env> {
     }
   }
 
-  async publicRoute(showId: string): Promise<{ state: "serve" | "missing" | "redirect"; base: string | null }> {
+  async transfer(id:string, body:unknown) {
+    const parsed = redirectRequestSchema.safeParse(body);
+    if (!parsed.success || parsed.data.show_id !== id) return {ok:false as const,status:400, message:"Invalid transfer request"};
+    if (this.busy) return {ok:false as const,status:409,message:"Show busy. Retry transfer."};
+    this.busy = true;
+    try {
+      const request = parsed.data;
+      if (request.action==="status") return {ok:true as const,data:transferStatus(this.ctx.storage.sql,this.env,id)};
+      if ((await this.session(id)).held) throw new IdentityConflict("Restore hold active");
+      const data = await transition(this.ctx.storage,this.env,request,()=>this.runPublication(id,"recover"));
+      if (data.pending && request.step!=="complete") await this.env.DELIVERY_SERVICE.purge(["/"+id+"/feed.xml"]);
+      return {ok:true as const,data};
+    } catch(error) {
+      if (error instanceof IdentityConflict) return {ok:false as const,status:409,message:error.message};
+      throw error;
+    } finally { this.busy=false; }
+  }
+
+  async publicRoute(showId: string): Promise<{ state: "serve" | "missing" | "redirect"; base: string | null; feed?:string }> {
     if (!this.supported) return { state: "missing", base: null };
     const state = showState(this.ctx.storage.sql, showId);
+    const feed = feedRedirect(this.ctx.storage.sql);
+    if (feed && state && !state.deleted && !this.ctx.storage.sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length)
+      return {state:"missing",base:null,feed};
     if (!state || state.deleted || !this.ctx.storage.sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length)
       return { state: "missing", base: null };
-    if (state.delivery_base === configuredHttpsOrigin(this.env.DELIVERY_BASE)) return { state: "serve", base: null };
+    if (state.delivery_base === configuredHttpsOrigin(this.env.DELIVERY_BASE)) return { state: "serve", base: null, ...(feed ? {feed} : {}) };
     if (state.delivery_base !== configuredHttpsOrigin(this.env.CUSTOM_DELIVERY_BASE))
       throw new Error("Delivery origin is not configured");
-    return { state: "redirect", base: state.delivery_base };
+    return { state: "redirect", base: state.delivery_base, ...(feed ? {feed} : {}) };
   }
 
   listing(showId: string) {
@@ -191,6 +214,7 @@ export class ShowDO extends DurableObject<Env> {
     this.busy = true;
     try {
       if ((await this.session(id)).held) throw new IdentityConflict("Recovery or publication active");
+      if (frozen(this.ctx.storage.sql)) throw new IdentityConflict("Show frozen for transfer");
       return await work();
     } finally {
       this.busy = false;
@@ -221,7 +245,7 @@ export class ShowDO extends DurableObject<Env> {
     const id = storage.sql
       .exec<{ show_id: string }>("SELECT show_id FROM show_control WHERE deleted=0 AND NOT EXISTS(SELECT 1 FROM rebuild)")
       .toArray()[0]?.show_id;
-    if (!id || (await this.session(id)).held) return;
+    if (!id || (await this.session(id)).held || frozen(storage.sql)) return;
     if (
       !storage.sql
         .exec(
@@ -253,6 +277,8 @@ export class ShowDO extends DurableObject<Env> {
         if (session.held || !showState(this.ctx.storage.sql, id)) throw new RecoveryError("No active Show");
         return { ok: true as const, data: { protocol_version: MANAGEMENT_PROTOCOL, bookmark: await this.ctx.storage.getCurrentBookmark() } };
       }
+      if (frozen(this.ctx.storage.sql) && !(resource==="restore" && ["status","undo"].includes(String((body as {action:string}).action)) && session.held))
+        throw new RecoveryError("Show frozen for transfer. If restored into a transfer, inspect restore status and undo.");
       if (resource === "restore" || (resource === "recover" && (body as { action: string })?.action === "current")) {
         const input = resource === "restore" ? restoreV3Schema.parse(body) : { action: "current" as const };
         const data = await session.control(input, () => this.ctx.abort("PITR requested"));
@@ -281,7 +307,7 @@ export class ShowDO extends DurableObject<Env> {
     )
       return { ok: false as const, status: 404, code: "not_found", message: "Show or Episode not found" };
     if (
-      (await this.session(id)).held ||
+      (await this.session(id)).held || frozen(storage.sql) ||
       this.busy ||
       state.held ||
       state.revision !== request.expected_revision ||
@@ -310,6 +336,7 @@ export class ShowDO extends DurableObject<Env> {
     this.busy = true;
     try {
       if ((await this.session(showId)).held) throw new IdentityConflict("Restore hold. Inspect restore status.");
+      if (frozen(this.ctx.storage.sql)) throw new IdentityConflict("Show frozen for transfer");
       const request = mutationV3Schema.parse(raw);
       const data = await acceptMutation(
         this.ctx.storage,
@@ -457,6 +484,10 @@ export default {
       try {
         if (!(await stub.compatible()))
           return issue(409, "unsupported_data_version", "Unsupported Show data. Expected storage schema 2 or 3.");
+        if (request.method==="POST" && resource==="redirect" && !url.search) {
+          const result = await stub.transfer(showId,await readBoundedJson(request).catch(()=>null));
+          return result.ok ? success(result.data) : issue(result.status,"transfer_conflict",result.message);
+        }
         if (request.method === "POST" && ["recover", "restore", "restore-resume"].includes(resource) && !url.search) {
           const body = (await readBoundedJson(request).catch(() => null)) as Record<string, unknown> | null;
           if (!body || body.protocol_version !== MANAGEMENT_PROTOCOL) return issue(400, "malformed_input", "Expected protocol 3");

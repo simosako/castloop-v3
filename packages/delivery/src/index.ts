@@ -10,6 +10,11 @@ export default class Delivery extends WorkerEntrypoint<DeliveryEnv> {
     if (!showId || (request.method !== "GET" && request.method !== "HEAD")) return serve(request, this.env.DELIVERY_BUCKET);
     try {
       const route = await this.env.ROUTING.route(showId);
+      if ("feed" in route && typeof route.feed === "string" && url.pathname === "/"+showId+"/feed.xml") {
+        const target = new URL(route.feed);
+        if (!["https:","http:"].includes(target.protocol) || target.username || target.password) throw Error("Invalid feed destination");
+        return new Response(null,{status:301,headers:{Location:route.feed,"Cache-Control":"no-store"}});
+      }
       if (route.state === "missing") return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
       if (route.state === "redirect") {
         if (!route.base) throw new Error("Missing redirect origin");

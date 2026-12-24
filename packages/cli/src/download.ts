@@ -30,12 +30,13 @@ const connect: Transport = (url, address) => {
     proxy: false, redirect: "manual", keepalive: false, signal: AbortSignal.timeout(30 * 60 * 1000) });
 };
 
-export async function publicResponse(source: string, transport = connect, resolver = resolve) {
+export async function publicResponse(source: string, transport = connect, resolver = resolve, check?: (url: URL) => void) {
   if (!URL.canParse(source)) throw new UsageError("Expected an absolute RSS or media URL");
   let url = new URL(source);
   for (let hop = 0; hop <= 5; hop++) {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
       throw new UsageError("Expected a public HTTP(S) URL without credentials");
+    check?.(url);
     const host = url.hostname.replace(/^\[|\]$/g, "");
     const addresses = isIP(host) ? [host] : await resolver(host);
     if (!addresses.length || !addresses.every(publicAddress)) throw new UsageError("Blocked nonpublic address for " + host);

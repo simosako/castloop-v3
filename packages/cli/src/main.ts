@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { registerRedirects } from "./redirect";
 import {recoveryCommand} from "./restore";
 import { finishSubmission, localRecovery, printSubmission, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
@@ -41,6 +42,7 @@ program.command("init").description("Initialize a local workspace").action(async
   console.log("Initialized workspace.");
 });
 const shows = program.command("show").description("Manage shows");
+registerRedirects(shows);
 shows.command("list").description("List shows discovered in the management bucket").option("--include-deleted", "include deleted shows").option("--json", "output a machine-readable result").action(async (options: { includeDeleted?: boolean; json?: boolean }) => {
   try {
   const config = await readConfig(process.cwd()), secrets = await readSecrets(credentialsDirectory());

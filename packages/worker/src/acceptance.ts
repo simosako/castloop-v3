@@ -191,7 +191,10 @@ function apply(sql: SqlStorage, op: MutationV3, plan: Plan, initialBase: string,
     selectTarget(sql, "show-withdrawal", String(revision));
     changed = true;
   }
-  if (changed && show.publish && op.action !== "show.delete") selectTarget(sql, "feed", String(revision));
+  if (changed && show.publish && op.action !== "show.delete") {
+    sql.exec("DELETE FROM show_transfer WHERE state='stopped'");
+    selectTarget(sql, "feed", String(revision));
+  }
   return { protocol_version: MANAGEMENT_PROTOCOL, operation_id: op.operation_id, acceptance: changed ? "accepted" : "unchanged",
     accepted_revision: changed ? revision : revision - 1, targets, validation_issues: issues,
     delivery: !changed ? "applied" : plan.blocked && !op.action.endsWith(".delete") ? "blocked" : "pending" };

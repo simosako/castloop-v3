@@ -265,7 +265,7 @@ export const recoveryErrorV3Schema = z.strictObject({
 });
 
 const transfer = { ...currentProtocol, show_id: showId };
-const transition = { ...transfer, expected_revision: positive, operation_id: uuid };
+const transition = { ...transfer, step: z.enum(["begin","release","complete"]).optional(), expected_revision: positive, operation_id: uuid };
 export const redirectRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...transition, action: z.literal("start"), destination: z.url({ protocol: /^https?$/ }) }),
   z.strictObject({ ...transfer, action: z.literal("status") }),
@@ -273,6 +273,8 @@ export const redirectRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...transition, action: z.literal("finish"), confirmed: z.literal(true) }),
 ]);
 export const redirectStatusSchema = z.strictObject({
+  published: z.boolean().optional(), workers_base: nonempty.optional(), delivery_base: nonempty.optional(), drafts: safeInteger.optional(),
+  media_paths: z.array(nonempty).optional(), released: z.boolean().optional(), expected_revision: positive.optional(),
   ...transfer, revision: positive, state: z.enum(["normal", "forwarding", "finishing", "stopped"]),
   pending: z.enum(["start", "cancel", "finish"]).nullable(),
   operation_id: uuid.nullable(), destination: nonempty.nullable(), rule_ref: nonempty.nullable(),

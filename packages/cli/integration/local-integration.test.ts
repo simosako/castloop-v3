@@ -390,5 +390,27 @@ delivery_bucket = "test-delivery"`;
     const updated = await (await fetch(feed)).text();
     expect(updated).toContain(firstItem.guid);
     expect(updated).toContain(firstItem.episode_id+"/audio.m4a");
+    const transfer = async (body:object) => {
+      const response = await fetch(origin+"/v1/shows/"+show+"/redirect",{method:"POST",headers:{
+        Authorization:"Bearer local-integration-token","Castloop-Protocol":"3","Content-Type":"application/json"},
+        body:JSON.stringify({show_id:show,protocol_version:3,...body})});
+      expect(response.status).toBe(200);
+      return await response.json() as {revision:number};
+    };
+    const destination="https://example.org/new.xml?test=1";
+    const start={expected_revision:(await transfer({action:"status"})).revision,action:"start",operation_id:crypto.randomUUID(),destination};
+    await transfer(start);
+    const redirected=await fetch(feed+"?source=old",{redirect:"manual"});
+    expect(redirected.status).toBe(301);
+    expect(redirected.headers.get("location")).toBe(destination);
+    expect((await fetch(origin+"/public/"+input.plan.items[1]!.audio!.path)).status).toBe(200);
+    const status=await transfer({...start,step:"complete"});
+    const finish={action:"finish",operation_id:crypto.randomUUID(),expected_revision:status.revision,confirmed:true};
+    await transfer(finish);
+    expect((await fetch(feed,{redirect:"manual"})).status).toBe(301);
+    await transfer({...finish,step:"release"});
+    expect((await fetch(feed,{redirect:"manual"})).status).toBe(404);
+    await transfer({...finish,step:"complete"});
+    expect((await fetch(origin+"/public/"+input.plan.items[1]!.audio!.path)).status).toBe(404);
   } finally { proxy.stop(true); await rm(root,{recursive:true,force:true}); }
 },900_000);
