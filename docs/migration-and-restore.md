@@ -46,6 +46,8 @@ castloop show redirect-status <show-id>
 
 Confirm the exact URL. Only the old feed returns HTTP 301. Existing audio and artwork remain online, and the Show becomes read-only. Check status periodically and allow time for apps and directories to refresh. There is no automatic expiration.
 
+- If status reports a missing custom-domain rule during active forwarding, repeat `castloop show redirect` with the same Show and destination. Confirm recreation only after checking the URL. If the rule conflicts with an existing rule, inspect the zone before proceeding.
+- The preflight checks read access and available rule slots. A read-only token may fail when the CLI creates the rule. Correct its permissions and retry, or cancel the pending start.
 - To resume hosting here, run `castloop show redirect-cancel <show-id>`. You can also cancel an incomplete start if the destination becomes unavailable. Confirm cancellation and wait for Castloop to verify the original feed before editing. Clients can retain cached redirects.
 - To retire the old URLs permanently, run `castloop show redirect-finish <show-id>` and confirm. This removes the public feed, artwork and audio and ends forwarding. The private sources and stopped Show remain. Run `castloop pull --show <show-id>` before editing. Explicit publication is required to resume.
 - If interrupted, inspect `redirect-status` and repeat the pending command with the same destination. Leave the Show frozen until verification succeeds. After finish begins, cancellation is unavailable. In JSON mode use `--yes` only with explicit approval.
@@ -70,7 +72,7 @@ Use [Cloudflare point-in-time recovery](https://developers.cloudflare.com/durabl
 2. Run `castloop restore <show> --bookmark <bookmark>` and confirm. Alternatively use `--time 2026-12-20T13:30:00Z` with a recent UTC timestamp for an approximate target.
 3. Check `castloop restore <show> --status`, especially after a disconnect. Do not repeat a rewind blindly. Follow `allowed_actions`. If the wrong state was restored and undo is available, run `castloop restore <show> --undo` while still held and inspect the result again.
 4. Run `castloop restore-resume <show>`. Verify the preview before confirming downtime. Previously withdrawn Episodes may return. Missing media must be addressed before reset. After interruption, repeat this command for a fresh verification and rebuild. Keep the CLI connected through completion.
-5. Check the RSS and audio with `castloop check --show <show> --delivery`. Pull into a clean workspace before editing again. Keep earlier edits separately for comparison.
+5. Once the hold lifts, run `castloop show redirect-status <show>` to check the first response on each feed URL. Then run `castloop check --show <show> --delivery` for RSS and audio. A rewind cannot restore external redirect rules. Investigate any unexpected redirect in the delivery zone before editing. Pull into a clean workspace before editing again. Keep earlier edits separately for comparison.
 
 ## Optional offline SQLite copy
 
