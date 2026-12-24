@@ -315,7 +315,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
   const audio = new Set<string>();
   const proxy = Bun.serve({hostname:"127.0.0.1", port:0, async fetch(request) {
     const url = new URL(request.url);
-    const op = url.pathname.endsWith("/operations") ? await request.clone().json() as any : null;
+    const op = url.pathname.endsWith("/operations") ? await request.clone().json() as {action:string;operation_id:string;payload:{episodes?:unknown[]}} : null;
     if (url.pathname.endsWith("/check") && !url.search) checks++;
     if (op?.action === "audio.set") audio.add(op.operation_id);
     const response = await fetch(origin+url.pathname+url.search,{method:request.method,headers:request.headers,
@@ -349,11 +349,23 @@ management_bucket = "test-bucket"
 delivery_bucket = "test-delivery"`;
     await writeFile(config,settings);
     const upload = () => run("import","upload","--json");
+    const showFile = join(root,input.plan.toml);
+    const unpublished = await readFile(showFile,"utf8");
+    await writeFile(showFile,unpublished.replace(/publish\s*=\s*false/,"publish = true"));
+    expect((await upload()).code).toBe(2);
+    expect(await Bun.file(join(root,".castloop/import/upload.json")).exists()).toBe(false);
+    await writeFile(showFile,unpublished);
     const first = await upload();
     expect(lost,first.out+first.err).toBe(1);
     await writeFile(config,settings.replace("test-delivery","other-bucket"));
     expect((await upload()).code).toBe(3);
     await writeFile(config,settings);
+    const writesUrl=origin+"/__local-fixture/interrupt-audio";
+    await fetch(writesUrl,{method:"POST"});
+    const interrupted = await upload();
+    expect(interrupted.code).toBe(1);
+    expect(audio.size).toBe(0);
+    expect(await (await fetch(writesUrl)).json()).toHaveLength(1);
     const second = await upload();
     expect(lost,second.out+second.err).toBe(2);
     const verified = await upload();
@@ -363,6 +375,10 @@ delivery_bucket = "test-delivery"`;
     expect(audio.size).toBe(count);
     expect(JSON.parse((await upload()).out).skipped).toBe(count);
     expect(audio.size).toBe(count);
+    const writes = await (await fetch(writesUrl)).json() as string[];
+    expect(writes).toHaveLength(count+1);
+    expect(writes[0]).not.toBe(writes[1]);
+    expect(writes[0]!.split("/")[1]).toBe(writes[1]!.split("/")[1]);
     expect((await run("push")).code).toBe(0);
     const show = input.plan.show_id;
     const feed = origin+"/public/"+show+"/feed.xml";
@@ -374,6 +390,11 @@ delivery_bucket = "test-delivery"`;
     }
     const published = await run("show","publish",show,"--json",...(count>100 ? ["--yes"] : []));
     expect(published.code,published.out+published.err).toBe(0);
+    const enabled = await readFile(showFile,"utf8");
+    expect((await upload()).code).toBe(2);
+    await writeFile(showFile,unpublished);
+    expect((await upload()).code).toBe(3);
+    await writeFile(showFile,enabled);
     const rss = await (await fetch(feed)).text();
     for (const item of input.plan.items) {
       expect(rss).toContain(item.guid);

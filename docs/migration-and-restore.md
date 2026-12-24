@@ -1,6 +1,6 @@
 # Migration and restore
 
-## Prepare a podcast from another host (development branch)
+## Prepare a podcast from another host
 
 In a fresh directory, run the following with your public RSS URL and the IANA timezone you want to use.
 
@@ -13,9 +13,46 @@ Both commands support `--json`. Preparation needs network access to the source, 
 
 Keep the source unchanged during preparation. Repeat the same import command after an interruption to reuse verified files and keep your TOML edits. If the podcast changes, start in a fresh directory. Inspect warnings about omitted fields, converted descriptions and generated GUIDs. Resolve all errors and repeat the local check. Keep the Show unpublished and each imported Episode enabled. A successful local check does not publish or upload anything. Initialize and configure the workspace, then run `castloop import upload`. Repeat this command in the same workspace after interruption. Wait for successful verification before running `show publish` or enabling Show publication in TOML. Do not use ordinary push to register imported episodes because it would assign new GUIDs.
 
+### Register and publish
+
+Run `castloop init` in the import directory if it has no workspace yet. Follow [installation](installation.md) to configure the management URL, account, bucket names, administrator token and CLI R2 credentials. Keep the saved inventory, RSS and upload journal together. The journal binds the import to this installation. Keep local edits within the generated TOML files.
+
+```sh
+castloop import upload --json
+castloop check --show <show-id>
+```
+
+Require exit code 0 and zero unresolved Episodes. Inspect any warnings. A lost response can leave an accepted operation on the server. Retry `import upload` with the same files to reconcile it and skip matching audio. Stop on a conflicting revision or target. Inspect the installation and the remote Show before proceeding. A different Show cannot be merged into this import.
+
+Once you have verified the archive and decided to publish, run these commands separately.
+
+```sh
+castloop show publish <show-id>
+castloop check --show <show-id> --delivery
+```
+
+More than 101 copies including artwork triggers a confirmation for a full rebuild. Keep the CLI connected. Expect downtime after reset. On interruption use `castloop recover <show-id> --rebuild` to start over. Never enable the Show or push enabled Show TOML during upload.
+
+Compare GUIDs, publication dates, Episode and season numbers, descriptions and enclosure lengths with the source. Test the artwork and playback in a podcast app. Only then configure a permanent feed redirect at the previous host. Castloop never changes the previous hosting account.
+
+## Move to another podcast host
+
+First import your public RSS at the destination and verify the new feed and media independently. Publish or remove scheduled Episodes, review unpublished drafts and resolve pending delivery, domain and cleanup work. The destination must remain reachable and must not redirect back to either old feed. Custom domains need [zone permissions](deployment.md#optional-outgoing-feed-redirects).
+
+```sh
+castloop show redirect <show-id> https://new.example.org/feed.xml
+castloop show redirect-status <show-id>
+```
+
+Confirm the exact URL. Only the old feed returns HTTP 301. Existing audio and artwork remain online, and the Show becomes read-only. Check status periodically and allow time for apps and directories to refresh. There is no automatic expiration.
+
+- To resume hosting here, run `castloop show redirect-cancel <show-id>`. Clients can retain cached redirects.
+- To retire the old URLs permanently, run `castloop show redirect-finish <show-id>` and confirm. This removes the public feed, artwork and audio and ends forwarding. The private sources and stopped Show remain. Run `castloop pull --show <show-id>` before editing. Explicit publication is required to resume.
+- If interrupted, inspect `redirect-status` and repeat the pending command with the same destination. Leave the Show frozen until verification succeeds. After finish begins, cancellation is unavailable. In JSON mode use `--yes` only with explicit approval.
+
 ## Custom-domain migration
 
-For custom-domain migration, first configure the delivery bucket domain and cache, the management zone-purge credential, and matching custom origins in both Workers. Publish at least one Episode so the preflight can check an existing MP3 with HEAD and a one-byte range. `castloop delivery migrate <show> --to <https-origin>` asks for confirmation and submits a revision-bound change. The server checks custom-domain access, cache status and purge access before accepting it. It writes the full new feed, purges affected caches and commits the new origin before workers.dev starts returning per-Show 301 redirects. MP3 object keys and Episode GUIDs stay unchanged.
+For custom-domain migration, first configure the delivery bucket domain and cache, the management zone-purge credential, and matching custom origins in both Workers. Publish at least one Episode so the preflight can check existing audio with HEAD and a one-byte range. `castloop delivery migrate <show> --to <https-origin>` asks for confirmation and submits a revision-bound change. The server checks custom-domain access, cache status and purge access before accepting it. It writes the full new feed, purges affected caches and commits the new origin before workers.dev starts returning per-Show 301 redirects. Audio object keys and Episode GUIDs stay unchanged.
 
 Use `castloop check --show <show>` to inspect an incomplete migration and `castloop recover <show>` to retry from current accepted intent. `castloop delivery rollback <show>` confirms a return to the preceding committed origin and regenerates the feed. Clients or directories can cache 301 redirects beyond rollback; keep the prior custom domain available while addressing those clients. Real DNS, cache, range and rollback behavior still require disposable-account tests.
 

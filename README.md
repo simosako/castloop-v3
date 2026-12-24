@@ -2,16 +2,18 @@
 
 [日本語](README_ja.md)
 
-**Serverless podcast hosting on Cloudflare.** Castloop lets independent podcasters host a public podcast in their own Cloudflare account and publish it to podcast apps with RSS and MP3 delivery.
+**Serverless podcast hosting on Cloudflare.** Castloop lets independent podcasters host a public podcast in their own Cloudflare account and publish it to podcast apps with RSS and audio delivery.
 
 You manage Shows and Episodes from a standalone command-line tool. Edit metadata in TOML or with CLI commands. Each Show stores its metadata in SQLite on a Cloudflare Durable Object. Private R2 storage holds the original media. Castloop publishes the feed, cover art and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
 
-**Fresh installation required.** Use a matching protocol 2 CLI and Workers on new resources. Keep schema 1 deployments separate. See the [upgrade notes](docs/release-notes.md).
+**Development branch.** Build the CLI and Workers from the same checkout for protocol 3. Show databases from v0.3.0 upgrade in place. Keep schema 1 deployments separate. Read the [upgrade notes](docs/release-notes.md).
 
 ## What Castloop provides
 
 - A self-hosted setup deployed to your Cloudflare account.
 - A standalone CLI for managing Show and Episode metadata and audio.
+- MP3, AAC in M4A and ADTS AAC delivery without transcoding.
+- [Import an existing podcast or forward your feed to another host](docs/migration-and-restore.md).
 - Automatic RSS feed generation and scheduled Episode publication.
 - Private R2 source storage, separate from public delivery.
 - No Castloop-hosted account or application server.
@@ -27,7 +29,7 @@ The Japanese versions are available: [インストール手順](docs/installatio
 
 ## Manage a release
 
-Use a fresh installation with the CLI and Workers built from the same checkout. These commands require newer data than v0.1.0. After [uploading audio](docs/getting-started.md), substitute your IDs and a future release time.
+After [uploading audio](docs/getting-started.md), substitute your IDs and a future release time.
 
 ```sh
 castloop show list

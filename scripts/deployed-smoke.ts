@@ -29,8 +29,8 @@ async function request(url: string, init: RequestInit = {}): Promise<Response> {
   return fetch(url, { ...init, redirect: "error", signal: init.signal ?? AbortSignal.timeout(30_000) });
 }
 
-export async function verifyDelivered(origin: string, show: string, episode: string, guid: string, transport = request): Promise<{ bytes: number; cache: string[] }> {
-  const audio = `${origin}/${show}/${episode}/audio.mp3`, feed = `${origin}/${show}/feed.xml`;
+export async function verifyDelivered(origin: string, show: string, episode: string, guid: string, transport = request, extension: "mp3" | "m4a" | "aac" = "mp3"): Promise<{ bytes: number; cache: string[] }> {
+  const audio = `${origin}/${show}/${episode}/audio.${extension}`, feed = `${origin}/${show}/feed.xml`;
   const head = await transport(audio, { method: "HEAD" });
   const bytes = Number(head.headers.get("content-length"));
   if (!head.ok || !Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("Audio HEAD failed or returned an invalid size");

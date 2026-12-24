@@ -1,6 +1,6 @@
 # Install Castloop on Cloudflare
 
-**Start with a fresh installation.** Build the protocol 2 CLI and Workers from this same checkout. Create new Workers, a new Show namespace, two new buckets and a clean workspace. Keep schema 1 on its existing deployment with its matching CLI. There is no in-place conversion or JSON snapshot import. See the [release notes](release-notes.md).
+For a new installation, use a clean workspace and build the protocol 3 CLI and Workers together. To upgrade from v0.3.0, keep your namespace and buckets and follow the [upgrade notes](release-notes.md). Schema 1 requires a separate deployment.
 
 [日本語](installation_ja.md)
 
@@ -14,7 +14,7 @@ You need:
 
 - A Cloudflare account with Workers, a registered `workers.dev` subdomain, R2 enabled, and permission to create Workers and R2 buckets. The account owner must enable any required billing or service terms. Usage beyond applicable free allowances may incur charges.
 - [Bun](https://bun.sh/), Git, Python 3 and a POSIX-like shell. These examples use Bash. Native Windows installation has not yet been verified.
-- An MP3 and a square RGB JPEG or PNG cover, 1400–3000 pixels per side, without transparency. Use material you are allowed to publish.
+- An MP3, M4A (AAC) or ADTS AAC file and a square RGB JPEG or PNG cover, 1400–3000 pixels per side, without transparency. Use material you are allowed to publish.
 - Two R2 S3 API credentials: a CLI credential with object read/write access to the management bucket, and a separate copier credential that can read the management bucket and write the delivery bucket. Create these after creating the buckets. See [credential scopes](deployment.md#credential-and-permission-inventory); proposed narrower grants have not yet been fully verified.
 
 Keep credentials out of Git, command arguments and shared terminals. The examples use a protected, Git-ignored `.local-test/install` directory for configuration and secrets. Back up the administrator token and R2 credentials securely.

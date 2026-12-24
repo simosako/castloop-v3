@@ -7,7 +7,11 @@ description: Inspect and manage podcast Shows, Episodes, schedules and delivery 
 
 Use the installed CLI from the intended workspace. Keep credentials and private metadata out of reports. See [operations](../../docs/operations.md) for command examples.
 
-For [offline RSS import](../../docs/migration-and-restore.md#prepare-a-podcast-from-another-host-development-branch), use a fresh directory and an explicit IANA timezone. Retry against the saved snapshot only while the source stays unchanged. Start fresh if it changes. Inspect `castloop check --local --json`. Never substitute ordinary push for import upload. Keep Show publication off until upload verification succeeds and the administrator explicitly approves publication.
+For [offline RSS import](../../docs/migration-and-restore.md#prepare-a-podcast-from-another-host), use a fresh directory and an explicit IANA timezone. Retry against the saved snapshot only while the source stays unchanged. Start fresh if it changes. Inspect `castloop check --local --json`. Never substitute ordinary push for import upload. Keep Show publication off until upload verification succeeds and the administrator explicitly approves publication.
+
+Use `castloop import upload --json` in the original workspace. Require exit 0 and zero unresolved items. Retry the same command on interruption. Stop on changed targets, conflicts or uncertain identities. A full rebuild needs separate downtime approval before using `--yes`. After interruption use `castloop recover <show> --rebuild` with approval.
+
+Check `castloop show redirect-status <show> --json` before outgoing migration. Review drafts and resolve schedules. Obtain explicit approval for each start, cancel or finish, including the exact destination or URLs to retire. During forwarding keep the Show read-only and preserve its media. Retry only the pending transition. After finish, pull the stopped Show before editing. See [host transfer](../../docs/migration-and-restore.md#move-to-another-podcast-host).
 
 1. Discover IDs with `castloop show list --json`. Check partial errors and deletion. Run `castloop show info <show> --json` before interpreting Episode status. Inspect `data.publish`, `restore_hold` and `withdrawal`. A stopped Show or restore hold blocks release. If withdrawal is incomplete, warn that listeners may still have access. Never infer access from Episode status alone.
 2. Find the next reservation with `castloop episode list <show> --status scheduled --sort oldest --limit 1 --json`. Use `--search` for title substrings. For description searches, inspect local TOML after a workspace pull, checking for local changes and backups. Read the specific target with `castloop episode info <show> <episode> --json`.
@@ -29,6 +33,6 @@ The scheduled instant is the earliest start. Processing and podcast app refresh 
 
 ## Storage and recovery
 
-Use a protocol 2 CLI with a matching installation. SQLite is authoritative. Pull regenerates TOML. Preserve local edits and compare conflict backups before pushing. For failed delivery inspect `castloop check --show <show> --delivery --json` and retry with `recover` after fixing the cause.
+Use a protocol 3 CLI with a matching installation. SQLite is authoritative. Pull regenerates TOML. Preserve local edits and compare conflict backups before pushing. For failed delivery inspect `castloop check --show <show> --delivery --json` and retry with `recover` after fixing the cause.
 
 Inspect `castloop restore <show> --status --json` after a disconnect. Follow `data.allowed_actions`. Never replay a rewind automatically. Only use `restore --undo` when available and authorized. Obtain explicit approval for downtime and potential republication before `recover <show> --rebuild` or `restore-resume <show>`. A new attempt verifies media and starts over. Check the feed and pull fresh metadata afterward. Database recovery cannot replace missing private R2 objects. See the [recovery guide](../../docs/migration-and-restore.md).

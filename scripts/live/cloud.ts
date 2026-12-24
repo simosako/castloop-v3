@@ -64,7 +64,7 @@ export async function command(args: string[], cwd: string, env: NodeJS.ProcessEn
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    timeout: args.some((arg) => arg === "check" || arg === "recover" || arg === "restore-resume") ? 900_000 : 180_000,
+    timeout: args.some((arg) => arg === "check" || arg === "publish" || arg === "recover" || arg === "restore-resume") ? 900_000 : 180_000,
   });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== expected) {

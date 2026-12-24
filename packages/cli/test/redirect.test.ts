@@ -1,5 +1,5 @@
 import {expect,test} from "bun:test";
-import {validateDestination} from "../src/redirect";
+import {validateDestination, verifyRoutes} from "../src/redirect";
 import {RedirectRule} from "../src/redirect-rule";
 
 const destination="https://example.org/rss";
@@ -36,4 +36,15 @@ test("lost rule responses reconcile by reference and preserve unrelated zone rul
   await expect(rule.inspect(true)).rejects.toThrow("slot");
   const denied = new RedirectRule("s-01234567","old.example.org",destination,"a".repeat(32),"test",async()=>Response.json({success:false},{status:403}));
   await expect(denied.inspect(true)).rejects.toThrow("403");
+});
+
+test("only public probes retry during cache propagation and check exact Location",async()=>{
+  let calls=0;
+  const observed=await verifyRoutes(aliases,destination,false,async (_url,init)=>{
+    expect(init.redirect).toBe("manual");
+    return !calls++ ? new Response("stale") : Response.redirect(destination,301);
+  },true);
+  expect(calls).toBe(3);
+  expect(observed).toHaveLength(2);
+  await expect(verifyRoutes(aliases,destination,false,async()=>Response.redirect(destination+"?changed",301))).rejects.toThrow("mismatch");
 });

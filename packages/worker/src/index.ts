@@ -104,7 +104,12 @@ export class ShowDO extends DurableObject<Env> {
       if (request.action==="status") return {ok:true as const,data:transferStatus(this.ctx.storage.sql,this.env,id)};
       if ((await this.session(id)).held) throw new IdentityConflict("Restore hold active");
       const data = await transition(this.ctx.storage,this.env,request,()=>this.runPublication(id,"recover"));
-      if (data.pending && request.step!=="complete") await this.env.DELIVERY_SERVICE.purge(["/"+id+"/feed.xml"]);
+      // Start can replace a cached feed. Redirect responses are no-store and withdrawal
+      // already purges the whole prefix. Avoid duplicate purge requests on retirement.
+      if (data.pending==="start" && request.action==="start") {
+        try { await this.env.DELIVERY_SERVICE.purge(["/"+id+"/feed.xml"]); }
+        catch { return {ok:false as const,status:503,message:"Feed purge unconfirmed. Repeat show redirect."}; }
+      }
       return {ok:true as const,data};
     } catch(error) {
       if (error instanceof IdentityConflict) return {ok:false as const,status:409,message:error.message};

@@ -1,10 +1,10 @@
 # Deployment preparation
 
-For CLI management start with a [fresh installation](installation.md). Deploy the matching Workers before switching clients. Check authenticated `castloop show list` and `castloop show info <show-id>` on a test Show. Before rolling back, stop edits and reconcile pending operation receipts in every workspace. Only the latest receipt per Show is retained on the server. Never point a legacy Worker at version 2 data.
+For new deployments follow the [installation guide](installation.md). Deploy the matching Workers before switching clients. Check authenticated `castloop show list` and `castloop show info <show-id>` on a test Show. Before rolling back, stop edits and reconcile pending operation receipts in every workspace. Only the latest receipt per Show is retained on the server. Keep older Workers away from upgraded data.
 
 Castloop has been exercised in an isolated Cloudflare test installation, with important checks still outstanding. Follow [verification](verification.md); the configuration below describes the implementation rather than a production deployment guarantee.
 
-Use fresh resources for schema 2. Deploy the matching protocol 2 CLI and management Worker together. Keep the old namespace, buckets and workspace isolated. Metadata reads, edits, PITR and rebuilds use the Castloop administrator token. Media uploads, inventory and cleanup also need the CLI R2 credentials. An optional [SQLite download](migration-and-restore.md) uses the operator's Cloudflare credentials separately.
+Deploy the matching protocol 3 CLI, copier, delivery and management Workers together. See [upgrades](release-notes.md). Metadata reads, edits, PITR and rebuilds use the Castloop administrator token. Media uploads, inventory and cleanup also need the CLI R2 credentials. An optional [SQLite download](migration-and-restore.md) uses the operator's Cloudflare credentials separately.
 
 Create separate management and delivery R2 buckets. Keep `r2.dev` access disabled. Bind both buckets to the management Worker; bind only the delivery bucket to the delivery Worker. The optional custom domain is attached to the delivery bucket, with Cloudflare cache rules for the public podcast paths and no caching of error responses. Configure an incomplete-multipart lifecycle; do not expire completed accepted objects. A custom domain makes its public podcast objects accessible through that domain, so the delivery bucket must contain only intended public material.
 
@@ -58,3 +58,9 @@ Use separate disposable buckets, Workers, object keys and credentials; never tes
 Never commit credentials or generated secret files. The application uses R2's beta conditional destination CopyObject extension for multipart source staging; verify it in the disposable account before relying on it.
 
 After configuration, verify direct uploads of representative 50 MiB and 100 MiB audio, immutable create-only behavior, server-side copy, future-release alarms, full and ranged delivery, caching and purge, withdrawals, optional email and per-Show migration/rollback. Measure actual Durable Object CPU and memory for representative archives. Local test elapsed time is not evidence of Cloudflare CPU usage or free-tier capacity.
+
+## Optional outgoing feed redirects
+
+For an outgoing transfer on a custom delivery domain, set `CASTLOOP_REDIRECT_ZONE_ID` and `CASTLOOP_REDIRECT_API_TOKEN` only in the administrator's CLI environment. Grant **Dynamic URL Redirects Write** for that zone only. Keep this credential separate from the Worker cache purge secret. A workers.dev-only Show needs neither variable.
+
+Castloop checks the [Single Redirects](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-api/) entrypoint before freezing the Show. Reserve one rule slot. The CLI uses the [Free plan limit](https://developers.cloudflare.com/rules/url-forwarding/) of ten rules. Check for earlier rules that could intercept the same hostname and feed path. A read-only token may pass the initial read and fail during rule creation. In that case correct the permissions and retry the same command. Do not remove unrelated rules.

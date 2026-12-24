@@ -16,6 +16,8 @@ export class LocalCopier extends WorkerEntrypoint {
 let loseCompletionResponse = false;
 let loseClaimResponse = false;
 let loseOperationResponse = false;
+let interruptAudio = false;
+const audioWrites = [];
 let interruptPull = false;
 let tomlRequests = 0;
 let fixtureDeleteCount = 0;
@@ -50,6 +52,10 @@ export class ShowDO extends RealShowDO {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/__local-fixture/interrupt-audio") {
+      if (request.method === "POST") { interruptAudio = true; audioWrites.length = 0; }
+      return Response.json(audioWrites);
+    }
     if (url.pathname === "/__local-fixture/interrupt-pull" && request.method==="POST") {
       interruptPull=true;
       return Response.json({ok:true});
@@ -145,9 +151,14 @@ export default {
       const metadata = { sha256: request.headers.get("x-amz-meta-sha256") ?? "" };
       const object = await env.MANAGEMENT_BUCKET.put(key, request.body, { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: metadata });
       if (!object) return new Response(null, { status: 412 });
+      if (key.includes("/audio.")) audioWrites.push(key);
       return new Response(null, { headers: { ETag: object.httpEtag } });
     }
     if (request.method === "HEAD" || request.method === "GET") {
+      if (interruptAudio && request.method === "HEAD" && key.includes("/audio.")) {
+        interruptAudio = false;
+        return new Response(null, {status: 403});
+      }
       const object = request.method === "HEAD" ? await env.MANAGEMENT_BUCKET.head(key) : await env.MANAGEMENT_BUCKET.get(key);
       if (!object) return new Response(null, { status: 404 });
       if (request.headers.has("if-match") && request.headers.get("if-match") !== object.httpEtag) return new Response(null, { status: 412 });

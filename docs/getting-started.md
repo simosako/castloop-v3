@@ -4,6 +4,8 @@
 
 This guide starts after you have completed the [installation guide](installation.md), deployed Castloop, and configured the CLI workspace and credentials. It walks through creating a Show, publishing an Episode, and opening the feed in a podcast app. Replace every placeholder such as `<show-id>` and `/path/to/file` with your actual values.
 
+Already publishing elsewhere? Follow [host migration](migration-and-restore.md) to preserve existing Episode GUIDs.
+
 ## 1. Create and prepare a Show
 
 From your Castloop workspace, create a Show:
@@ -75,7 +77,7 @@ published_at = 2025-01-01T12:00:00
 episode_type = "full"
 ```
 
-Push the Episode metadata, then upload its MP3:
+Push the Episode metadata and upload the audio. The example uses MP3. You can also use AAC in audio-only MP4 (`.m4a`) or ADTS (`.aac`). Castloop checks the contents and serves the original bytes.
 
 ```sh
 castloop push --show <show-id>
@@ -110,7 +112,7 @@ If validation fails, read the reported field or file, correct the TOML or replac
 
 ## 4. Schedule another Episode
 
-Repeat step 2 through the MP3 upload. Leave `publish = false` in the draft. Replace the IDs and pick a future time. A time without an offset uses the Episode timezone, defaulting to the Show timezone. Run the preview first and check the UTC time before running the second command.
+Repeat step 2 through the audio upload. Leave `publish = false` in the draft. Replace the IDs and pick a future time. A time without an offset uses the Episode timezone, defaulting to the Show timezone. Run the preview first and check the UTC time before running the second command.
 
 ```sh
 castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run

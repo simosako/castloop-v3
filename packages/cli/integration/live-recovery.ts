@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { newGuid, newId, type MutationV3 } from "@castloop/domain";
 import type { Installation } from "../../../scripts/live/cloud";
-import { UncertainOperationError, detail, managementRequest, submitOperation } from "../src/api";
+import { UncertainOperationError, detail, submitOperation } from "../src/api";
 import { createR2Client, putR2Audio, putR2Cover } from "../src/r2";
 import { inspectAudio } from "../src/media";
 
@@ -14,8 +14,6 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer) {
   await run.persist();
   const bucket = run.management;
   const origin = run.managementUrl;
-  const endpoint = (resource: string, body: object) =>
-    managementRequest(origin, run.admin, show, resource, { protocol_version: 3, ...body }) as Promise<Record<string, any>>;
   const source = createR2Client({
     bucket,
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
@@ -133,15 +131,13 @@ published_at=2020-01-01T00:00:00Z`,
         console.log("Staged", numbers.at(-1));
       }
       const started = Date.now();
-      const result = await toggle(true);
-      if (count === 100) ensure(result === "applied", "101-copy boundary failed");
-      else {
-        ensure(result === "failed", "Expected copy limit");
-        ensure((await fetch(feedUrl)).status === 404, "Unexpected public feed before rebuild");
-        const hold = await endpoint("recover", { action: "current" });
-        await endpoint("recover", { action: "preview", hold_id: hold.hold_id });
-        await json(["recover", show, "--rebuild", "--yes"]);
+      if (count > 100) {
+        await json(["show","publish",show],4);
+        ensure((await fetch(feedUrl)).status === 404, "Unexpected public feed before confirmation");
       }
+      const published = await json(["show","publish",show,...(count>100 ? ["--yes"] : [])]);
+      ensure(published.data.delivery === "applied", "Archive publication failed");
+      revision = published.data.accepted_revision;
       console.log("Published baseline", count, Date.now() - started, "ms");
       await check(count);
       const next = count + 1,

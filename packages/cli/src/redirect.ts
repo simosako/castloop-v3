@@ -32,17 +32,25 @@ export async function validateDestination(destination:string, aliases:string[], 
   if (!feed.show.title || !feed.episodes.some(e=>e.audio)) throw Error("Expected podcast RSS with a title and an enclosure");
 }
 
-export async function verifyRoutes(aliases:string[],destination:string|null,offline:boolean,transport=fetch) {
+export async function verifyRoutes(aliases:string[],destination:string|null,offline:boolean,transport:(url:string,init:RequestInit)=>Promise<Response>=fetch,wait=false) {
   const observed = [];
   for (const url of aliases) {
-    const response = await transport(url,{redirect:"manual",signal:AbortSignal.timeout(15000)});
-    const location = response.headers.get("location");
-    await response.body?.cancel();
-    observed.push({url,status:response.status,location});
-    const ok = destination ? response.status===301 && location===destination :
-      offline ? [404,410].includes(response.status) :
-      url===aliases.at(-1) ? response.status===200 : response.status===301 && location===aliases.at(-1);
-    if (!ok) throw Error(`Routing mismatch at ${url} (HTTP ${response.status}, Location ${location ?? "absent"}). Inspect redirect-status and retry.`);
+    const deadline = Date.now() + (wait ? 20_000 : 0);
+    for (;;) {
+      const response = await transport(url,{redirect:"manual",signal:AbortSignal.timeout(15000)});
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+
+      const ok = destination ? response.status===301 && location===destination :
+        offline ? [404,410].includes(response.status) :
+        url===aliases.at(-1) ? response.status===200 : response.status===301 && location===aliases.at(-1);
+      if (ok) {
+        observed.push({url,status:response.status,location});
+        break;
+      }
+      if (Date.now() >= deadline) throw Error(`Routing mismatch at ${url} (HTTP ${response.status}, Location ${location ?? "absent"}). Inspect redirect-status and retry.`);
+      await Bun.sleep(1000);
+    }
   }
   return observed;
 }
@@ -57,7 +65,7 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
     const {admin_token:token} = await readSecrets(credentialsDirectory());
     if (!origin || !token) throw Error("Configure the management URL and admin token");
     await requireGuards(origin,token,show);
-    async function send(input:object) {
+    async function request(input:object) {
       const response = redirectStatusSchema.parse(await managementRequest(origin!,token!,show,"redirect",
         {protocol_version:MANAGEMENT_PROTOCOL,show_id:show,...input}));
       if (response.show_id!==show || !response.workers_base || !response.delivery_base ||
@@ -65,7 +73,17 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
         throw Error("Invalid transfer status");
       return response;
     }
-    state = await send({action:"status"});
+    async function send(input:object) {
+      try {
+        return await request(input);
+      } catch (error) {
+        // The DO can persist a pending transition before an external step fails.
+        // Never present the preflight snapshot as the result of that write.
+        state = await request({action:"status"}).catch(() => undefined);
+        throw error;
+      }
+    }
+    state = await request({action:"status"});
     const workers = state.workers_base!, delivery = state.delivery_base!;
     const bases = [...new Set([workers,delivery])];
     const aliases = bases.map(base=>base+"/"+show+"/feed.xml");
@@ -110,12 +128,12 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
     const retired = (state.state==="normal" && !state.pending && !state.published) || state.state==="stopped" || state.released && state.state==="finishing";
     const forwarding = state.pending!=="cancel" && !retired && (state.pending==="start" || state.state==="forwarding" || state.state==="finishing");
     if (rule && !!(await rule.inspect()).found!==forwarding) throw Error("Zone rule differs from transfer state. Retry the pending action.");
-    const observed = await verifyRoutes(aliases,forwarding ? state.destination : null,!!retired);
+    const observed = await verifyRoutes(aliases,forwarding ? state.destination : null,!!retired,fetch,changing);
     if (forwarding) await validateDestination(state.destination!,aliases);
     if (changing && action==="finish") {
       for (const path of paths) {
         if (!path.startsWith("/"+show+"/")) throw Error("Invalid media path");
-        await verifyRoutes(bases.map(base=>base+path),null,true);
+        await verifyRoutes(bases.map(base=>base+path),null,true,fetch,true);
       }
     }
     if (changing) state=await send({...transition,step:"complete"});

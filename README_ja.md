@@ -2,16 +2,18 @@
 
 [English](README.md)
 
-**Cloudflare上で動くサーバーレスPodcastホスティング。** Castloopを使うと、個人のPodcastを自分のCloudflareアカウントでホストし、RSSとMP3をPodcastアプリに配信できます。
+**Cloudflare上で動くサーバーレスPodcastホスティング。** Castloopを使うと、個人のPodcastを自分のCloudflareアカウントでホストし、RSSと音源をPodcastアプリに配信できます。
 
 Show（番組）とEpisodeは、単体で動作するコマンドラインツールで管理します。TOMLやCLIで編集したメタデータはShowごとにDurable ObjectのSQLiteに保存し、音源や画像の原本は非公開のR2に保管します。フィード、カバー画像、音源はCloudflare経由で公開します。独自ドメインなしで `workers.dev` URLから始められます。
 
-**新規インストールが必要です。** プロトコル2対応のCLIとWorkerを揃え、新しい環境に導入してください。スキーマ1の環境とは分けて運用します。[導入時の注意事項（英語）](docs/release-notes.md)も参照してください。
+**開発版の導入時の注意**　プロトコル3対応のCLIとWorkerを同一コミットからビルドしてください。v0.3.0のShowデータベースはそのまま更新できます。スキーマ1の環境は分けて運用します。[更新手順（英語）](docs/release-notes.md)も参照してください。
 
 ## Castloopでできること
 
 - 自分のCloudflareアカウントへのセルフホスト。
 - ShowとEpisodeのメタデータ、音源を管理するスタンドアロンCLI。
+- MP3、M4A（AAC）、ADTS形式のAACを再エンコードせずに配信。
+- [既存のPodcastの取り込みと他社ホストへのフィード転送（英語）](docs/migration-and-restore.md)。
 - RSSフィードの自動生成とEpisodeの予約公開。
 - 公開用データと分けた、非公開R2バケットでの元ファイル保管。
 - Castloopが運営するアカウントやアプリケーションサーバーが不要。
@@ -27,7 +29,7 @@ Castloopは開発初期のプロジェクトです。Cloudflare無料プラン�
 
 ## 予約を確認・変更する
 
-CLIとWorkerは同じバージョンを使い、新しい環境に導入してください。v0.1.0のデータには対応していません。[手順書](docs/getting-started_ja.md)に沿って音源を登録したら、IDと日時を置き換えて実行します。
+[手順書](docs/getting-started_ja.md)に沿って音源を登録したら、IDと日時を置き換えて実行します。
 
 ```sh
 castloop show list

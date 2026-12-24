@@ -4,6 +4,8 @@
 
 このガイドは、[インストール手順](installation_ja.md)に従ってCastloopをデプロイし、CLIワークスペースと認証情報の設定を終えた後から始まります。Showを作成し、Episodeを公開して、Podcastアプリでフィードを開くまでを説明します。`<show-id>` や `/path/to/file` のようなプレースホルダーは、自分の値に置き換えてください。
 
+すでに他のサービスで配信している場合は、[移行手順（英語）](migration-and-restore.md)に従うと、既存のEpisodeのGUIDを維持できます。
+
 ## 1. Showを作成する
 
 CastloopのワークスペースでShowを作成します。
@@ -75,7 +77,7 @@ published_at = 2025-01-01T12:00:00
 episode_type = "full"
 ```
 
-EpisodeのTOMLをpushしてから、MP3をアップロードします。
+EpisodeのTOMLをpushしてから音源をアップロードします。例ではMP3を使います。音声のみのMP4（AAC、`.m4a`）とADTS形式のAAC（`.aac`）にも対応しています。Castloopは音源の内容を確認し、元のファイルをそのまま配信します。
 
 ```sh
 castloop push --show <show-id>
@@ -110,7 +112,7 @@ https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
 
 ## 4. 次のEpisodeを予約する
 
-手順2を繰り返し、MP3をアップロードしたところで止めます。今回は `publish = false` のまま、CLIから予約します。IDと日時を置き換えてください。オフセットを省くとEpisodeのタイムゾーンを使い、未設定ならShowの設定を引き継ぎます。最初のコマンドはプレビューです。表示されたUTC日時を確認してから2行目を実行してください。
+手順2を繰り返し、音源をアップロードしたところで止めます。今回は `publish = false` のまま、CLIから予約します。IDと日時を置き換えてください。オフセットを省くとEpisodeのタイムゾーンを使い、未設定ならShowの設定を引き継ぎます。最初のコマンドはプレビューです。表示されたUTC日時を確認してから2行目を実行してください。
 
 ```sh
 castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run

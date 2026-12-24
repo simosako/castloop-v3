@@ -105,13 +105,19 @@ explicit = false
   image.data.fill(255);
   const png = PNG.sync.write(image, { colorType: 2 });
   await writeFile(join(cwd, "cover.png"), png);
-  try {
-    await json(["show", "upload-cover", show, "cover.png"]);
-  } catch (err) {
-    if (!String(err).includes('"delivery":"failed"')) throw err;
-    console.log("Cover delivery failed after acceptance, retrying delivery once");
-    await json(["recover", show]);
-  }
+  // Accepted mutations must not be resubmitted if the delivery step fails.
+  const deliver = async (id: string, args: string[]) => {
+    try {
+      await json(args);
+    } catch (error) {
+      const result = String(error);
+      if (!result.includes('"acceptance":"accepted"') || !result.includes('"delivery":"failed"')) throw error;
+      console.log("Accepted", args[1], "but delivery failed, attempting recovery once");
+      await Bun.sleep(39000);
+      await json(["recover", id]);
+    }
+  };
+  await deliver(show, ["show", "upload-cover", show, "cover.png"]);
   requireResult((await json(["show", "info", show])).data.publish, "Show is stopped");
 
   const episode = (await cli(["episode", "new", show])).match(/e-[0-9a-z]{8}/)?.[0];
@@ -193,6 +199,58 @@ published_at = ${future}
     }
   }
   console.log("Withdrawal and republication passed");
+  if (mode === "smoke") {
+    for (const [ext,mime] of [["m4a","audio/mp4"],["aac","audio/aac"]] as const) {
+      const fixture = join(import.meta.dir,"../test/fixture."+ext);
+      // Format changes purge new media, the feed and retired media separately.
+      await Bun.sleep(39000);
+      await deliver(show, [...op("upload-audio"), fixture]);
+      const url = audioUrl.replace(/mp3$/,ext);
+      await waitFor(async()=> (await feed()).includes(url),"Missing new enclosure");
+      const media = await get(url);
+      requireResult(media.headers.get("content-type")===mime && Buffer.from(await media.arrayBuffer()).equals(await Bun.file(fixture).bytes()),"Incorrect "+ext+" delivery");
+      await verifyDelivered(run.deliveryUrl,show,episode,guid,undefined,ext);
+      await json(["check","--show",show,"--delivery"]);
+      console.log("Verified bytes, MIME, RSS and ranges for",ext);
+    }
+    const prepared = await json(["import",feedUrl,"--timezone","UTC"]);
+    const second = run.second = prepared.show_id;
+    requireResult(second && second!==show && prepared.total===1,"Import preparation failed");
+    await run.persist();
+    await json(["check","--local"]);
+    const uploaded = await json(["import","upload"]);
+    requireResult(uploaded.completed===1 && uploaded.unresolved===0 && !uploaded.publish,"Registration failed");
+    requireResult((await json(["import","upload"])).skipped===1,"Duplicate registration");
+    const target = run.deliveryUrl+"/"+second+"/feed.xml";
+    requireResult((await get(target)).status===404,"Import was published early");
+    await Bun.sleep(26000);
+    await deliver(second, ["show","publish",second]);
+    requireResult((await (await get(target)).text()).includes(guid),"Imported GUID missing");
+    console.log("Verified private import, retry and manual publication");
+    const start = ["show","redirect",show,target,"--yes"];
+    await Bun.sleep(13000);
+    await json(start);
+    await json(["show","redirect-status",show]);
+    requireResult((await get(audioUrl.replace(/mp3$/,"aac"))).ok,"Forwarding hid the original media");
+    await json(["show","update",show,"--title","Frozen"],3);
+    await json(["show","redirect-cancel",show,"--yes"]);
+    requireResult((await feed()).includes(guid),"Cancel did not restore feed");
+    await Bun.sleep(13000);
+    await json(start);
+    console.log("Verified forwarding, cancellation and restart");
+    // Separate the burst of feed changes from the prefix purge at retirement.
+    await Bun.sleep(15000);
+    const finish = ["show","redirect-finish",show,"--yes"];
+    try { await json(finish); }
+    catch(error) {
+      if (!String(error).includes('"pending":"finish"')) throw error;
+      console.log("Retrying pending retirement from persisted state");
+      await Bun.sleep(15000);
+      await json(finish);
+    }
+    requireResult((await get(feedUrl)).status===404 && !(await json(["show","info",show])).data.publish,"Retirement not confirmed");
+    console.log("Verified feed-only redirect, read-only mode, cancellation and retirement");
+  }
   if (mode === "scale") {
     await largeArchive(run, json, png);
     await delivered();

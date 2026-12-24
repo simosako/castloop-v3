@@ -1,3 +1,5 @@
+import {env} from "cloudflare:workers";
+import {transition} from "../src/redirect";
 import {expect,test} from "vitest";
 import {fixture,base,id,ep,feed,showText,text} from "./publication-fixture";
 import {selectedShow} from "../src/versions";
@@ -57,4 +59,30 @@ test("scheduled publication, pending domain changes and stale revisions prevent 
   f.sql.exec("UPDATE show_control SET pending_base='https://podcasts.example.test'");
   expect(await f.instance.transfer(id,start())).toMatchObject({ok:false});
   expect(await f.instance.publicRoute(id)).not.toHaveProperty("feed");
+}));
+
+test("an import never rebases onto another edit or changes a published Show",()=>fixture(async f=>{
+
+  const show = (toml:string) => ({mode:"update",toml,original_sha256:selectedShow(f.sql,"current")!.sha256});
+  const request = (toml:string) => ({...base(f.revision()),action:"metadata.batch",import_only:true,payload:{show:show(toml),episodes:[]}});
+  const stopped=showText.replace("publish=true","publish=false");
+  expect(await f.instance.operation(id,request(stopped))).toMatchObject({ok:false,status:409});
+  await f.editShow(stopped);
+  const stale=request(stopped.replace("Test","Overwritten"));
+  await f.create();
+  expect(await f.instance.operation(id,stale)).toMatchObject({ok:false,status:409});
+  expect(selectedShow(f.sql,"current")!.metadata.title).toBe("Test");
+}));
+
+test("finish retries a failed withdrawal with the same operation ID and stopped version",()=>fixture(async f=>{
+  const start={...base(f.revision()),show_id:id,action:"start",destination};
+  await f.instance.transfer(id,start);
+  await f.instance.transfer(id,{...start,step:"complete"});
+  const finish={...base(f.revision()),show_id:id,action:"finish",confirmed:true};
+  await expect(transition(f.storage,env,{...finish,action:"finish",confirmed:true},async()=>"failed")).rejects.toThrow("Withdrawal failed");
+  const revision=f.revision();
+  expect(await f.instance.publicRoute(id)).toMatchObject({feed:destination});
+  expect(await f.instance.transfer(id,finish)).toMatchObject({data:{revision,withdrawal:"applied"}});
+  expect(f.revision()).toBe(revision);
+  expect(await feed()).toBeUndefined();
 }));

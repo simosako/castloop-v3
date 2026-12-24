@@ -1222,3 +1222,33 @@ test("offline import dispatch and local check reject invalid options without con
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("failed retirement reports the persisted transition without repeating the write", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-retirement-"));
+  const show = "s-01234567";
+  const actions: string[] = [];
+  let operation: string | null = null;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:3});
+    const input = await request.json() as {action:string, operation_id:string};
+    actions.push(input.action);
+    if (input.action === "finish") {
+      operation = input.operation_id;
+      return Response.json({message:"Withdrawal failed"}, {status:409});
+    }
+    return Response.json({
+      protocol_version:3, show_id:show, workers_base:"https://old.example.org", delivery_base:"https://old.example.org",
+      state:operation ? "finishing" : "forwarding", revision:operation ? 3 : 2, pending:operation ? "finish" : null,
+      operation_id:operation, destination:"https://new.example.org/feed.xml", rule_ref:null,
+      withdrawal:operation ? "failed" : null, next_action:operation ? "Repeat show redirect-finish" : null,
+    });
+  } });
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", server.url.origin);
+    const {code,output} = await runCli(root,adminEnv,"show","redirect-finish",show,"--yes","--json");
+    expect(actions).toEqual(["status","finish","status"]);
+    expect(code).toBe(3);
+    expect(JSON.parse(output)).toMatchObject({data:{pending:"finish",operation_id:operation,withdrawal:"failed"},next_action:"Repeat show redirect-finish"});
+  } finally { server.stop(true); await rm(root, {recursive:true,force:true}); }
+});

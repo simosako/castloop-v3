@@ -8,7 +8,7 @@
 
 --------------------------------------------------------------------------------
 
-[Review decisions](reviews/migration/goldfish_review_report.md) incorporated on 2026-12-23. This design extends v0.3.0. Implementation and verification are pending.
+[Review decisions](reviews/migration/goldfish_review_report.md) incorporated on 2026-12-23. This design extends v0.3.0. See [implementation verification](../verification.md#podcast-migration) for tested paths and remaining checks.
 
 ## Overview
 

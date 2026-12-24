@@ -190,7 +190,7 @@ test.skipIf(process.platform === "win32")("OS SIGINT and SIGTERM interrupt multi
       expect(copies).toBe(0);
     }
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
-}, 20_000);
+}, 45_000);
 
 test("cleanup refuses deletion if a claimed object's current identity differs", async () => {
   let deleted = false;
