@@ -76,3 +76,56 @@ test("unpublish removes a partial first copy even without a published revision",
     expect(await env.DELIVERY_BUCKET.head(key)).toBeNull();
     expect(await feed()).not.toContain(ep);
   }));
+
+for (const failure of ["feed write", "feed purge", "withdraw after failed purge"] as const)
+  test("MP3 to M4A replacement handles " + failure, () => fixture(async f => {
+    const instance = f.instance as unknown as {env:Env};
+    const bindings = instance.env;
+    const bucket = bindings.DELIVERY_BUCKET;
+    const prefix = id+"/"+ep+"/audio.";
+    const old = prefix+"mp3", replacement = prefix+"m4a";
+    // The standard copier records paths only. Materialize copies for deletion assertions.
+    const write = bucket.put.bind(bucket);
+    const events: string[] = [];
+    let failPurge = false;
+    instance.env = Object.assign(Object.create(bindings), {
+      COPIER: {async copy(items: {path:string; mime:string}[]) {
+        for (const item of items) await write(item.path, item.mime);
+      }},
+      DELIVERY_SERVICE: {async purge(paths:string[]) {
+        events.push(...paths);
+        if (failPurge && paths.includes("/"+id+"/feed.xml")) throw Error("feed purge failed");
+      }},
+    });
+    try {
+      await f.create();
+      await f.audio();
+      expect(await feed()).toContain(old);
+      events.length = 0;
+      const put = vi.spyOn(bucket,"put");
+      if (failure === "feed write") put.mockRejectedValueOnce(Error("feed write failed"));
+      else failPurge = true;
+      try {
+        expect((await f.audio(ep,"audio/mp4")).delivery).toBe("failed");
+        expect(await bucket.head(old)).toBeTruthy();
+        expect(await bucket.head(replacement)).toBeTruthy();
+        if (failure === "feed write") {
+          expect(put.mock.calls[0]?.[0]).toBe(id+"/feed.xml");
+        } else {
+          expect(events).toEqual(["/"+replacement,"/"+id+"/feed.xml"]);
+          expect(await feed()).toContain(replacement);
+        }
+      } finally { put.mockRestore(); failPurge = false; }
+      if (failure === "withdraw after failed purge") {
+        await bucket.put(prefix+"aac","leftover");
+        await f.edit(text().replace("publish=true","publish=false"));
+        expect(await feed()).not.toContain(ep);
+        for (const ext of ["mp3","m4a","aac"]) expect(await bucket.head(prefix+ext)).toBeNull();
+      } else {
+        expect(await f.recover()).toMatchObject({data:{delivery:"applied"}});
+        expect(await feed()).toContain(replacement);
+        expect(await bucket.head(replacement)).toBeTruthy();
+        expect(await bucket.head(old)).toBeNull();
+      }
+    } finally { instance.env = bindings; }
+  }));

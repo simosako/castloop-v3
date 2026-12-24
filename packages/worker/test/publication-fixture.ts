@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { ShowDO } from "../src";
 import { selectedShow, selectedEpisode } from "../src/versions";
-import { newGuid } from "@castloop/domain";
+import { newGuid, audioFilename, type AudioMime } from "@castloop/domain";
 export const id = "s-01234567",
   ep = "e-01234567";
 export const base = (expected_revision: number) => ({
@@ -67,15 +67,15 @@ async function setup(instance: ShowDO, storage: DurableObjectStorage) {
       },
     ]);
   const create = (eid = ep, time?: string) => batch([{ episode_id: eid, mode: "create", toml: text(eid, time), guid: newGuid() }]);
-  const audio = async (eid = ep) => {
+  const audio = async (eid = ep, mime: AudioMime = "audio/mpeg") => {
     const op = base(revision());
     return submit({
       ...op,
       action: "audio.set",
       payload: {
         episode_id: eid,
-        audio: await put(id + "/" + eid + "/_versions/" + op.operation_id + "/audio.mp3"),
-        facts: { mime: "audio/mpeg", duration_ms: 1000 },
+        audio: await put(id + "/" + eid + "/_versions/" + op.operation_id + "/" + audioFilename(mime)),
+        facts: { mime, duration_ms: 1000 },
       },
     });
   };

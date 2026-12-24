@@ -1,15 +1,15 @@
 import { env } from "cloudflare:workers";
 import { expect, test, vi } from "vitest";
 import { Recovery } from "../src/restore";
-import { fixture, id, ep, feed, showText, copier } from "./publication-fixture";
+import { fixture, id, ep, feed, showText, text, copier } from "./publication-fixture";
 import { selectedEpisode } from "../src/versions";
 import { rebuildV3Schema } from "@castloop/domain";
 
 const key = id + "/_maintenance/restore.json";
 const start = { action: "start" as const, protocol_version: 3 as const, bookmark: "past", confirmed: true as const };
-const begin = async (recovery: Recovery) => {
-  const { hold_id } = await recovery.control({ action: "current" }, () => {});
-  const preview = await recovery.step({ protocol_version: 3, action: "preview", hold_id: hold_id! }, "current");
+const begin = async (recovery: Recovery, mode: "current" | "pitr" = "current") => {
+  const { hold_id } = mode === "pitr" ? recovery.status() : await recovery.control({ action: "current" }, () => {});
+  const preview = await recovery.step({ protocol_version: 3, action: "preview", hold_id: hold_id! }, mode);
   const { attempt_id, revision, evaluation_time_ms } = preview;
   const bound = { protocol_version: 3, hold_id, attempt_id, revision, evaluation_time_ms };
   return (action: string, offset?: number) =>
@@ -20,7 +20,7 @@ const begin = async (recovery: Recovery) => {
         ...(offset === undefined ? {} : { offset }),
         ...(action === "reset" ? { confirm_publication: true, confirm_downtime: true } : {}),
       }),
-      "current",
+      mode,
     );
 };
 
@@ -155,4 +155,37 @@ test("finalization interruption requires a new reset and keeps the marker", () =
     await retry("copy", 0);
     await retry("finalize");
     expect(await env.MANAGEMENT_BUCKET.head(key)).toBeNull();
+  }));
+
+test("PITR rebuild preserves imported GUIDs, permalink flags and both AAC containers", () =>
+  fixture(async f => {
+    const second = "e-00000000";
+    await f.editShow(showText.replace("publish=true", "publish=false"));
+    await f.submit({action:"metadata.batch", import_only:true, payload:{episodes:[ep, second].map((episode_id,i) => ({
+      mode:"create", episode_id, toml:text(episode_id), guid:"000"+i, imported:{is_permalink:i === 0},
+    }))}});
+    await f.audio(ep, "audio/mp4");
+    await f.audio(second, "audio/aac");
+    await f.editShow(showText);
+    // Simulate the first session with restored SQLite and the external PITR marker.
+    await env.MANAGEMENT_BUCKET.put(key, JSON.stringify({id:crypto.randomUUID(), show:id, mode:"pitr", started:1, bookmark:"past"}));
+    const session = new Recovery(f.storage, env, id);
+    await session.load();
+    const step = await begin(session, "pitr");
+    await step("verify", 0);
+    await step("reset");
+    expect(await feed()).toBeUndefined();
+    await copier.reset();
+    await step("copy", 0);
+    await step("finalize");
+    const items = (await feed())!.split("<item>").slice(1).map(item => item.split("</item>")[0]);
+    expect(items).toHaveLength(2);
+    for (const [eid,ext,mime,guid,flag] of [[ep,"m4a","audio/mp4","0000",true],[second,"aac","audio/aac","0001",false]] as const) {
+      const path = "/"+id+"/"+eid+"/audio."+ext;
+      expect(await copier.history()).toContain(path);
+      const item = items.find(item => item.includes(path));
+      expect(item).toContain('type="'+mime+'"');
+      expect(item).toContain(`<guid isPermaLink="${flag}">${guid}</guid>`);
+      expect(selectedEpisode(f.sql,eid,"published")).toMatchObject({guid,isPermaLink:flag});
+    }
   }));
