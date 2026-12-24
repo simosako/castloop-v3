@@ -46,7 +46,7 @@ castloop show redirect-status <show-id>
 
 Confirm the exact URL. Only the old feed returns HTTP 301. Existing audio and artwork remain online, and the Show becomes read-only. Check status periodically and allow time for apps and directories to refresh. There is no automatic expiration.
 
-- To resume hosting here, run `castloop show redirect-cancel <show-id>`. Clients can retain cached redirects.
+- To resume hosting here, run `castloop show redirect-cancel <show-id>`. You can also cancel an incomplete start if the destination becomes unavailable. Confirm cancellation and wait for Castloop to verify the original feed before editing. Clients can retain cached redirects.
 - To retire the old URLs permanently, run `castloop show redirect-finish <show-id>` and confirm. This removes the public feed, artwork and audio and ends forwarding. The private sources and stopped Show remain. Run `castloop pull --show <show-id>` before editing. Explicit publication is required to resume.
 - If interrupted, inspect `redirect-status` and repeat the pending command with the same destination. Leave the Show frozen until verification succeeds. After finish begins, cancellation is unavailable. In JSON mode use `--yes` only with explicit approval.
 

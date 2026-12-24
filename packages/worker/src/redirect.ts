@@ -34,7 +34,8 @@ export function transferStatus(sql:SqlStorage, env:Env, id:string) {
     published:!!sql.exec("SELECT 1 FROM delivery_refs WHERE target='feed'").toArray().length,
     released:!!receipt?.released, drafts:Number(sql.exec("SELECT count(*) n FROM episodes WHERE deleted=0 AND status IN ('draft','unpublished')").one().n),
     media_paths:r?.pending === "finish" ? receipt!.paths : sql.exec<{public_path:string}>("SELECT public_path FROM delivery_refs WHERE target!='feed'").toArray().map(x=>x.public_path),
-    next_action:r?.pending ? "Repeat show redirect"+(r.pending==="start" ? "" : "-"+r.pending) : null};
+    next_action:r?.pending === "start" ? "Repeat show redirect or run show redirect-cancel to restore the original feed" :
+      r?.pending ? "Repeat show redirect-"+r.pending : null};
 }
 
 /** ShowDO serializes this transition with ordinary commits, cleanup and alarms. */
@@ -65,7 +66,9 @@ export async function transition(storage:DurableObjectStorage, env:Env, input:Ex
     }
     if (action !== "finish" || previous.withdrawal === "applied") return before;
   } else {
-    if (step!=="begin" || before.pending || before.revision !== expected_revision) throw new IdentityConflict("Stale revision or conflicting transfer");
+    // Cancellation supersedes an incomplete start with its own receipt and revision.
+    const cancelStart = action === "cancel" && before.pending === "start";
+    if (step!=="begin" || (before.pending && !cancelStart) || before.revision !== expected_revision) throw new IdentityConflict("Stale revision or conflicting transfer");
     const current = selectedShow(sql,"current")!;
     if (action==="start") {
       const url = new URL(input.destination);
@@ -79,7 +82,7 @@ export async function transition(storage:DurableObjectStorage, env:Env, input:Ex
           sql.exec("SELECT 1 FROM source_pins UNION ALL SELECT 1 FROM source_assets WHERE state='delete_claimed' LIMIT 1").toArray().length ||
           await storage.getAlarm() !== null)
         throw new IdentityConflict("Publish the Show and resolve scheduled Episodes, delivery, migration and cleanup before forwarding");
-    } else if (before.state!=="forwarding") throw new IdentityConflict("No active forwarding");
+    } else if (!cancelStart && before.state!=="forwarding") throw new IdentityConflict("No active forwarding");
     const stopped = action==="finish" ? await prepareVersion({...current.metadata,publish:false},current.asset) : null;
     storage.transactionSync(()=>{
       if (showState(sql,id)?.revision!==expected_revision) throw new IdentityConflict("Show changed");

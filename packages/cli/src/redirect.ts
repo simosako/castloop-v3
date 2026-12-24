@@ -88,7 +88,9 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
     const bases = [...new Set([workers,delivery])];
     const aliases = bases.map(base=>base+"/"+show+"/feed.xml");
     const paths = state.media_paths ?? [];
-    if (action!=="status" && state.pending && state.pending!==action) throw Error(state.next_action!);
+    const retry = state.pending === action;
+    const cancelStart = action === "cancel" && state.pending === "start";
+    if (action!=="status" && state.pending && !retry && !cancelStart) throw Error(state.next_action!);
     if (raw && !URL.canParse(raw)) throw new UsageError("Invalid destination");
     const destination = raw ? new URL(raw).href : state.destination;
     if (action==="start" && state.destination && state.destination!==destination) throw Error("A different transfer is active");
@@ -107,7 +109,7 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
       const {found} = await rule.inspect(action==="start");
       if (action==="start" && !state.pending && found) throw Error("An existing rule already uses this Show reference. Inspect the zone.");
     }
-    if (changing && !state.pending) {
+    if (changing && !retry) {
       const message = action==="start" ? `Forward ${aliases.join(", ")} to ${destination} and freeze edits` :
         action==="finish" ? `Retire ${aliases.join(", ")} and all ${paths.length} media URLs under ${bases.map(b=>b+"/"+show+"/").join(", ")}` :
         "Restore original feed delivery and resume edits";
@@ -115,8 +117,8 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
       if (opts.json && !opts.yes) throw new CancelledOperation([...warnings,message,"Pass --yes to confirm."].join(" "));
       await confirmAction(message,opts.yes);
     }
-    const transition = {action, operation_id:state.pending ? state.operation_id! : crypto.randomUUID(),
-      expected_revision:state.pending ? state.expected_revision : state.revision,
+    const transition = {action, operation_id:retry ? state.operation_id! : crypto.randomUUID(),
+      expected_revision:retry ? state.expected_revision : state.revision,
       ...(action==="start"?{destination}:{}),...(action==="finish"?{confirmed:true}:{})};
     if (changing) {
       op=transition.operation_id;

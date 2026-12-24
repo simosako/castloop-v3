@@ -86,3 +86,22 @@ test("finish retries a failed withdrawal with the same operation ID and stopped 
   expect(f.revision()).toBe(revision);
   expect(await feed()).toBeUndefined();
 }));
+
+test("cancel supersedes a pending start and keeps edits frozen until original routing is verified",()=>fixture(async f=>{
+  const original = await feed();
+  const start = {...base(f.revision()),show_id:id,action:"start",destination};
+  const staleCancel = {...base(f.revision()),show_id:id,action:"cancel"};
+  expect(await f.instance.transfer(id,start)).toMatchObject({data:{pending:"start"}});
+  expect(await f.instance.transfer(id,staleCancel)).toMatchObject({ok:false});
+  expect(await f.instance.transfer(id,{...base(f.revision()),show_id:id,action:"finish",confirmed:true})).toMatchObject({ok:false});
+  const cancel = {...base(f.revision()),show_id:id,action:"cancel"};
+  const pending = await f.instance.transfer(id,cancel);
+  expect(pending).toMatchObject({data:{pending:"cancel",operation_id:cancel.operation_id}});
+  expect(await f.instance.transfer(id,cancel)).toEqual(pending);
+  expect(await f.instance.transfer(id,{...start,step:"complete"})).toMatchObject({ok:false});
+  expect(await f.instance.publicRoute(id)).not.toHaveProperty("feed");
+  await expect(f.editShow(showText)).rejects.toThrow("frozen");
+  expect(await feed()).toEqual(original);
+  expect(await f.instance.transfer(id,{...cancel,step:"complete"})).toMatchObject({data:{state:"normal",pending:null}});
+  await f.editShow(showText.replace("Test","Resumed"));
+}));

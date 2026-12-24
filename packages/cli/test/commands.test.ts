@@ -1252,3 +1252,34 @@ test("failed retirement reports the persisted transition without repeating the w
     expect(JSON.parse(output)).toMatchObject({data:{pending:"finish",operation_id:operation,withdrawal:"failed"},next_action:"Repeat show redirect-finish"});
   } finally { server.stop(true); await rm(root, {recursive:true,force:true}); }
 });
+
+test("cancel during start requires consent and submits a fresh operation at the current revision", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-cancel-start-"));
+  const show = "s-01234567";
+  const start = crypto.randomUUID();
+  const writes: {action:string,operation_id:string,expected_revision:number}[] = [];
+  const server = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(request) {
+    if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:3});
+    const input = await request.json() as typeof writes[number];
+    if (input.action !== "status") {
+      writes.push(input);
+      return Response.json({issues:[{code:"transfer_conflict",message:"Simulated conflict"}]}, {status:409});
+    }
+    return Response.json({
+      protocol_version:3,show_id:show,workers_base:"https://old.example.org",delivery_base:"https://old.example.org",
+      state:"normal",revision:7,expected_revision:6,pending:"start",operation_id:start,
+      destination:"https://unreachable.invalid/feed.xml",rule_ref:null,withdrawal:null,next_action:"Retry start or cancel",
+    });
+  }});
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root,"management_url",server.url.origin);
+    const cancel = (...args:string[]) => runCli(root,adminEnv,"show","redirect-cancel",show,"--json",...args);
+    expect((await cancel()).code).toBe(4);
+    expect(writes).toHaveLength(0);
+    expect((await cancel("--yes")).code).toBe(3);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({action:"cancel",expected_revision:7});
+    expect(writes[0]!.operation_id).not.toBe(start);
+  } finally { server.stop(true); await rm(root,{recursive:true,force:true}); }
+});
