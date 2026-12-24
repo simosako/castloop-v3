@@ -46,13 +46,16 @@ test("PITR targets are exclusive and reset requires both consents and attempt id
 test("only imported creates accept opaque identities and fingerprint the permalink flag", async () => {
   const item = { mode: "create", episode_id: "e-00000000", toml, guid: "00001" };
   const op = (entry: object) => ({ ...request, payload: { episodes: [entry] } });
-  const imported = (is_permalink: boolean) => metadataV3Schema.parse(op({ ...item, imported: { is_permalink } }));
+  const identity = (is_permalink: boolean) => op({ ...item, imported: { is_permalink } });
+  const imported = (flag: boolean) => metadataV3Schema.parse({ ...identity(flag), import_only: true });
+  expect(mutationV3Schema.safeParse(identity(false)).success).toBe(false);
+  expect(previewV3Schema.safeParse({ protocol_version, payload: identity(true).payload }).success).toBe(false);
   expect(metadataV3Schema.safeParse(op(item)).success).toBe(false);
   expect(metadataV3Schema.safeParse({ ...request, protocol_version: 2 }).success).toBe(false);
   expect(await operationFingerprint("s-01234567", imported(true)))
     .not.toBe(await operationFingerprint("s-01234567", imported(false)));
   for (const guid of ["", "  ", "bad\u0000"])
-    expect(metadataV3Schema.safeParse(op({ ...item, guid, imported: { is_permalink: false } })).success).toBe(false);
+    expect(metadataV3Schema.safeParse({ ...op({ ...item, guid, imported: { is_permalink: false } }), import_only: true }).success).toBe(false);
   const update = { mode: "update", episode_id: item.episode_id, toml, intent: "edit", proposed_at_ms: null, original_sha256: "a".repeat(64) };
   expect(metadataV3Schema.safeParse(op(update)).success).toBe(true);
   for (const change of [{ guid: item.guid }, { imported: { is_permalink: true } }])

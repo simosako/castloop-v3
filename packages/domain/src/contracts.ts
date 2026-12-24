@@ -200,10 +200,17 @@ const inlineBatch = guardedBatch({ toml: inlineToml })
     /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(item.guid)),
     "New episode GUID must be a UUIDv4 URN");
 const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
-export const previewV3Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch }).refine(fitsEnvelope, "Preview exceeds 1 MiB");
+function ordinaryBatch(payload: z.infer<typeof inlineBatch>) {
+  return payload.episodes.every(item => item.mode !== "create" || !item.imported);
+}
+const importGuardMessage = "Imported identities require import_only=true";
+export const previewV3Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch })
+  .refine(data => ordinaryBatch(data.payload), importGuardMessage)
+  .refine(fitsEnvelope, "Preview exceeds 1 MiB");
 export const metadataV3Schema = z.strictObject({
   ...base, ...currentProtocol, rebuild: largePublication.optional(), import_only: z.literal(true).optional(), action: z.literal("metadata.batch"), payload: inlineBatch,
-}).refine(fitsEnvelope, "Mutation exceeds 1 MiB");
+}).refine(data => data.import_only || ordinaryBatch(data.payload), importGuardMessage)
+  .refine(fitsEnvelope, "Mutation exceeds 1 MiB");
 export type MetadataV3 = z.infer<typeof metadataV3Schema>;
 
 export const mutationV3Schema = z.union([metadataV3Schema, ...assetAndDeleteOperations(MANAGEMENT_PROTOCOL),

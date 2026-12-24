@@ -32,10 +32,15 @@ test("imported GUIDs retain exact text and permalink meaning across edits and re
     await expect(f.batch([item])).rejects.toThrow("UUIDv4");
     const imported = { ...item, imported: { is_permalink: true } };
     const duplicate = { ...imported, episode_id: "e-00000000", toml: text("e-00000000") };
-    await expect(f.batch([imported, duplicate])).rejects.toThrow("GUID");
-    await f.batch([imported]);
-    await expect(f.batch([duplicate])).rejects.toThrow("GUID");
+    const register = (episodes: object[]) => f.submit({action:"metadata.batch",import_only:true,payload:{episodes}});
+    await expect(f.batch([imported])).rejects.toThrow("import_only");
+    await expect(register([imported])).rejects.toThrow("unpublished");
+    await f.editShow(showText.replace("publish=true","publish=false"));
+    await expect(register([imported, duplicate])).rejects.toThrow("GUID");
+    await register([imported]);
+    await expect(register([duplicate])).rejects.toThrow("GUID");
     await f.audio();
+    await f.editShow(showText);
     await f.edit(text().replace("Episode", "Edited"));
     await f.recover();
     for (const version of ["current", "published"] as const)
