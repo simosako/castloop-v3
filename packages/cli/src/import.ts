@@ -108,7 +108,9 @@ export async function prepareImport(root: string, source: string | undefined, op
   if (options.delivery) throw new UsageError("--local cannot be combined with --delivery");
   const max = options.maxDownloadBytes ?? String(limits.total);
   if (!/^\d+$/.test(max) || !Number.isSafeInteger(+max) || +max <= 0) throw new UsageError("Expected positive --max-download-bytes");
-  const downloads = new Downloads(+max, request);
+  // Offline checks and upload only inspect existing files. An archive prepared
+  // with a larger download budget must remain verifiable without that option.
+  const downloads = new Downloads(preparing ? +max : Number.MAX_SAFE_INTEGER, request);
   const { plan, feed, save } = await snapshot(join(root, ".castloop", "import"), downloads, source, options.timezone);
   const showId = plan.show_id;
   if (options.show && options.show !== showId) throw new UsageError("Show ID differs from the import");

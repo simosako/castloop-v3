@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
-import { Downloads, publicResponse } from "../src/download";
+import { Downloads, limits, publicResponse } from "../src/download";
 import { prepareImport } from "../src/import";
 import { initWorkspace } from "../src/workspace";
 
@@ -107,4 +107,28 @@ test("decoded stream and retained bytes determine limits, with or without a corr
       expect(await readdir(root)).toEqual([]);
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a raised download budget is only needed when downloading, including retries", async () => {
+  const root = await temp();
+  const original = limits.total;
+  const audio = await readFile(join(import.meta.dir, "fixture.mp3"));
+  const total = Buffer.byteLength(xml) + cover.length + 2 * audio.length;
+  const request = async (url: string) => new Response(url === source ? xml :
+    new Uint8Array(url.endsWith("pic") ? cover : audio));
+  try {
+    // Scale down the default so a small fixture exercises the 64 GiB boundary.
+    limits.total = total - 1;
+    const prepared = await prepareImport(root, source, { ...zone, maxDownloadBytes: String(total) }, request);
+    expect(prepared.exit_code).toBe(0);
+    expect(prepared.total_bytes).toBe(total);
+    await expect(prepareImport(root, source, zone, request)).rejects.toThrow("--max-download-bytes");
+    const verified = await prepareImport(root, undefined, {});
+    expect(verified.exit_code).toBe(0);
+    expect(verified.total_bytes).toBe(total);
+    expect(verified.audioFiles.size).toBe(2);
+  } finally {
+    limits.total = original;
+    await rm(root, { recursive: true, force: true });
+  }
 });
