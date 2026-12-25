@@ -105,3 +105,21 @@ test("cancel supersedes a pending start and keeps edits frozen until original ro
   expect(await f.instance.transfer(id,{...cancel,step:"complete"})).toMatchObject({data:{state:"normal",pending:null}});
   await f.editShow(showText.replace("Test","Resumed"));
 }));
+
+test("drafts are counted but do not block forwarding once delivery is healthy",()=>fixture(async f=>{
+  await f.create();
+  await f.audio();
+  await f.edit(text().replace("publish=true","publish=false"));
+  const start=()=>({...base(f.revision()),show_id:id,action:"start",destination});
+  const original=await feed();
+  expect(original).toBeDefined();
+  await f.storage.setAlarm(Date.now()+60000);
+  expect(await f.instance.transfer(id,start())).toMatchObject({ok:false,status:409});
+  await f.storage.deleteAlarm();
+  f.sql.exec("UPDATE publication_outcomes SET state='failed' WHERE target='feed'");
+  expect(await f.instance.transfer(id,start())).toMatchObject({ok:false,status:409});
+  expect(await f.instance.publicRoute(id)).not.toHaveProperty("feed");
+  expect(await feed()).toBe(original);
+  f.sql.exec("UPDATE publication_outcomes SET state='applied' WHERE target='feed'");
+  expect(await f.instance.transfer(id,start())).toMatchObject({ok:true,data:{pending:"start",drafts:1}});
+}));

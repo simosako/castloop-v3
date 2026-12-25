@@ -312,6 +312,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
     ${Array.from({length:count},(_,i)=>`<item><title>Episode ${i}</title><guid>guid-${i}</guid><description>Notes</description>
     <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/${i}"/></item>`).join("")}</channel></rss>`;
   let lost = 0, checks = 0;
+  let afterPreview: (() => Promise<void>) | undefined;
   const audio = new Set<string>();
   const proxy = Bun.serve({hostname:"127.0.0.1", port:0, async fetch(request) {
     const url = new URL(request.url);
@@ -320,6 +321,11 @@ test("private import retries lost registrations and verifies mixed-format Episod
     if (op?.action === "audio.set") audio.add(op.operation_id);
     const response = await fetch(origin+url.pathname+url.search,{method:request.method,headers:request.headers,
       body:request.body ? await request.arrayBuffer() : undefined});
+    if (url.pathname.endsWith("/preview") && response.ok && afterPreview) {
+      const edit = afterPreview;
+      afterPreview = undefined;
+      await edit();
+    }
     if (response.ok && ((!lost && op?.payload.episodes?.length) || (lost === 1 && op?.action === "audio.set"))) {
       lost++;
       return new Response("interrupted",{status:503});
@@ -386,6 +392,15 @@ delivery_bucket = "test-delivery"`;
     if (count > 100) {
       const decline = await run("show","publish",show,"--json");
       expect(decline.code,decline.out).toBe(4);
+      // Change only an Episode after the Worker prepares the preview, leaving the Show hash unchanged.
+      let editResult = "preview not requested";
+      afterPreview = async () => {
+        const edit = await run("episode","update",show,input.plan.items[0]!.episode_id,"--title","Revised","--json");
+        editResult = edit.code === 0 ? "edited" : edit.out+edit.err;
+      };
+      const stale = await run("show","publish",show,"--json","--yes");
+      expect(editResult).toBe("edited");
+      expect(stale.code,stale.out+stale.err).toBe(3);
       expect((await fetch(feed)).status).toBe(404);
     }
     const published = await run("show","publish",show,"--json",...(count>100 ? ["--yes"] : []));
