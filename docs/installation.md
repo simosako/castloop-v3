@@ -38,7 +38,7 @@ bunx wrangler login
 bunx wrangler whoami
 ```
 
-Alternatively, use a Cloudflare API token with the required deployment and resource-provisioning permissions. Exact minimum deployment permissions remain to be verified; see [deployment permissions](deployment.md#credential-and-permission-inventory).
+Alternatively, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` on your computer. See the [Cloudflare API token permissions](deployment.md#cloudflare-api-tokens). The same token can manage outgoing feed redirects. Custom-domain delivery requires a separate `ZONE_PURGE_TOKEN` secret on the management Worker. Skip the zone grants and purge secret for workers.dev-only hosting. Castloop authentication and R2 S3 credentials are separate.
 
 Choose **new names** for this installation. Worker names must be distinct in your account; bucket names must follow R2 naming rules. Do not use names of existing Workers or buckets: deploying could replace an existing Worker. Replace the examples, including the account ID and workers.dev subdomain, and run these commands in the same shell:
 

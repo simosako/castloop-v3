@@ -38,7 +38,16 @@ bunx wrangler login
 bunx wrangler whoami
 ```
 
-代わりに、デプロイとリソース作成に必要な権限を持つCloudflare APIトークンを使うこともできます。デプロイに必要な最小権限の詳細はまだ検証が必要です。[デプロイ権限（英語）](deployment.md#credential-and-permission-inventory)を参照してください。
+代わりに管理者のPCで `CLOUDFLARE_ACCOUNT_ID` と `CLOUDFLARE_API_TOKEN` を設定できます。独自ドメインを使う場合も、Cloudflare APIトークンは以下の2つで運用できます。
+
+| トークン | 対象 | 権限と用途 |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN`（管理者PC） | 対象アカウント | Workers Scripts Write（デプロイ）、Workers R2 Storage Write（バケットの作成・設定時） |
+| 同じ管理者用トークン | 配信ゾーンのみ | Dynamic URL Redirects Write（独自ドメインから他社ホストへフィードを転送する場合） |
+| 同じ管理者用トークン | 配信ゾーンのみ | Cache Settings Write（APIでキャッシュルールを設定する場合のみ。ダッシュボードで設定する場合は不要） |
+| `ZONE_PURGE_TOKEN`（管理Workerのシークレット） | 配信ゾーンのみ | Cache Purge のみ（独自ドメインのキャッシュ削除） |
+
+管理者用トークンはWorkerに渡さないでください。`workers.dev` のみで配信する場合、ゾーン権限と `ZONE_PURGE_TOKEN` は不要です。Castloopの管理者シークレットとR2のS3互換API用キー2組は別途必要です。上記の権限だけでのデプロイ全体は未検証です。[権限一覧と設定方法（英語）](deployment.md#cloudflare-api-tokens)を参照してください。
 
 このインストール用に**新しい名前**を選んでください。Worker名はアカウント内で重複できず、バケット名はR2の命名規則に従う必要があります。既存のWorkerやバケットの名前は使わないでください。デプロイによって既存Workerが置き換わる可能性があります。アカウントIDとworkers.devサブドメインを含めて以下の例を置き換え、同じシェルでコマンドを実行します。
 

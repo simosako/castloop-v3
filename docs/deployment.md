@@ -26,6 +26,24 @@ Keep credential purposes separate:
 - For custom-domain cache purge, set `CUSTOM_DELIVERY_BASE` to the same HTTPS origin in both Workers, set `CUSTOM_ZONE_ID` in the management Worker, and store `ZONE_PURGE_TOKEN` as a Worker secret with the minimum applicable zone cache-purge permission. Do not give this token to the CLI.
 - Email is optional: configure `EMAIL_FROM` and `EMAIL_TO`. For the free-plan path, enable Email Routing on the sender domain and verify the administrator's destination address; sending to verified routing destinations is free. Configure the `EMAIL` binding with `destination_address` set to that single destination, replacing the unrestricted template. The sender must belong to the routing domain. Empty sender or destination leaves notifications unconfigured. Other recipient arrangements may require Email Sending and a paid plan. A send success indicates provider acceptance, not confirmed inbox delivery. See [routing destinations](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/) and [send binding restrictions](https://developers.cloudflare.com/email-service/configuration/send-bindings/).
 
+## Cloudflare API tokens
+
+Use one administrator token on your computer and a separate purge-only token in the management Worker for custom-domain delivery. A workers.dev-only installation needs no zone permissions or purge token. Interactive Wrangler login can replace the administrator token for manual deployment. Ordinary Show and Episode edits use Castloop authentication.
+
+| Token and location | Scope | Cloudflare permission | When needed |
+| --- | --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` on the administrator’s computer | Castloop account | [Workers Scripts Write](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/update/) | Deploy and update the Workers, bindings and secrets. |
+| Same administrator token | Castloop account | [Workers R2 Storage Write](https://developers.cloudflare.com/api/resources/r2/subresources/buckets/methods/create/) | Provision and configure R2 buckets, including lifecycle rules, or run disposable live tests. |
+| Same administrator token | Delivery zone only | [Dynamic URL Redirects Write](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-api/) | Manage Single Redirects when moving a custom-domain feed to another host. |
+| Same administrator token | Delivery zone only | [Cache Settings Write](https://developers.cloudflare.com/cache/how-to/cache-rules/create-api/) | Optional for creating or removing Cache Rules through the API, including the custom-domain rehearsal. Omit when configuring rules in the dashboard. |
+| `ZONE_PURGE_TOKEN` in the management Worker only | Delivery zone only | [Cache Purge](https://developers.cloudflare.com/cache/guides/invalidate-cache/) only | Invalidate custom-domain caches when publishing, replacing or withdrawing content. |
+
+[Create or edit API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with the account and zone policies above. The [permissions reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) also lists **Edit** for some write grants. Set `CLOUDFLARE_ACCOUNT_ID` explicitly. Use the same zone ID for the CLI’s `CASTLOOP_REDIRECT_ZONE_ID` and the management Worker’s `CUSTOM_ZONE_ID`. These IDs are identifiers, not credentials.
+
+Keep the administrator token off all Workers. The Worker can purge the entire selected zone, so restrict its token to that zone. For this setup the administrator token needs no Cache Purge permission. Configure DNS and Cache Rules before switching domains. On a dedicated delivery hostname, make the public paths eligible for caching, respect origin TTLs and disable caching for HTTP 300 and above. Verify an AAC range returns HTTP 206 and a cache HIT on repeat. Without a matching Cache Rule, AAC can return DYNAMIC and fail the migration check. The table lists grants for the relevant API operations. The full deployment with only these grants has not been verified. Keep existing deployment permissions until you have tested a narrower replacement.
+
+The Castloop administrator secret and both R2 S3 key pairs are separate from these Cloudflare API tokens. See the inventory below.
+
 ## Credential and permission inventory
 
 The following is the proposed least-privilege configuration for the current implementation. The isolated installation has so far been tested with broader credentials; the narrower grants and denied access must be verified before describing them as proven. Do not change an existing installation's credentials until replacements have been tested.
@@ -36,7 +54,7 @@ The following is the proposed least-privilege configuration for the current impl
 | CLI management credential (`CASTLOOP_ADMIN_TOKEN`) | Matching management Worker `ADMIN_TOKEN` | An application bearer secret, not a Cloudflare API token. It authorizes castloop management requests. |
 | Copier R2 S3 credential (`CASTLOOP_WORKER_R2_*`) | Management bucket **Object Read only**; delivery bucket **Object Read & Write** | The same S3 credential signs a server-side copy from management to delivery. Its intended policy grants only source read and destination write; R2's destination write permission also includes read and list. |
 | Custom-domain purge credential (`ZONE_PURGE_TOKEN`) | Zone **Cache Purge** | Only the zone containing the custom delivery domain; installed as a management Worker secret. Not needed for workers.dev-only delivery. The permission is zone-wide, not limited by this application to its hostname. |
-| Wrangler deployment credential (`CLOUDFLARE_API_TOKEN`) | Worker deployment and, when needed, resource provisioning | Used by the administrator for setup and updates, not by the running CLI or Workers. Exact permissions depend on whether resources already exist and remain to be verified with a restricted token. |
+| Administrator credential (`CLOUDFLARE_API_TOKEN`) | [Account and optional zone permissions](#cloudflare-api-tokens) | Deployment, provisioning and optional custom-domain feed transfers from the administrator’s computer. |
 
 R2's object-level permissions are for its S3-compatible API; they do not authorize the Cloudflare REST API used by Wrangler. Object Read & Write includes deletion, so the CLI key can delete any object in its scoped management bucket outside castloop's application-level cleanup checks. Bucket creation, deletion and configuration are administrative operations and are not required by either runtime S3 credential. See [R2 authentication and permission groups](https://developers.cloudflare.com/r2/api/tokens/).
 
@@ -61,6 +79,6 @@ After configuration, verify direct uploads of representative 50 MiB and 100 MiB 
 
 ## Optional outgoing feed redirects
 
-For an outgoing transfer on a custom delivery domain, set `CASTLOOP_REDIRECT_ZONE_ID` and `CASTLOOP_REDIRECT_API_TOKEN` only in the administrator's CLI environment. Grant **Dynamic URL Redirects Write** for that zone only. Keep this credential separate from the Worker cache purge secret. A workers.dev-only Show needs neither variable.
+For an outgoing transfer on a custom delivery domain, set `CASTLOOP_REDIRECT_ZONE_ID` and use the administrator’s `CLOUDFLARE_API_TOKEN` with **Dynamic URL Redirects Write** for that zone. No third token is required. If you prefer a separate credential, set `CASTLOOP_REDIRECT_API_TOKEN` with that zone permission instead of adding it to the administrator token. The override takes precedence. Unset it to use the administrator token. An empty or rejected override never triggers a fallback. A workers.dev-only transfer needs neither a zone ID nor a Cloudflare API token.
 
 Castloop checks the [Single Redirects](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-api/) entrypoint before freezing the Show. Reserve one rule slot. The CLI uses the [Free plan limit](https://developers.cloudflare.com/rules/url-forwarding/) of ten rules. Check for earlier rules that could intercept the same hostname and feed path. A read-only token may pass the initial read and fail during rule creation. In that case correct the permissions and retry the same command. Do not remove unrelated rules.

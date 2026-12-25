@@ -9,10 +9,10 @@ const phase = "http_request_dynamic_redirect";
 export class RedirectRule {
   private rule:Rule;
   constructor(show:string, host:string, destination:string,
-    private zone=process.env.CASTLOOP_REDIRECT_ZONE_ID, private token=process.env.CASTLOOP_REDIRECT_API_TOKEN,
+    private zone=process.env.CASTLOOP_REDIRECT_ZONE_ID, private token=process.env.CASTLOOP_REDIRECT_API_TOKEN ?? process.env.CLOUDFLARE_API_TOKEN,
     private request:(url:string,init:RequestInit)=>Promise<Response>=fetch) {
     if (!zone || !/^[a-f0-9]{32}$/.test(zone) || !token)
-      throw new UsageError("Set CASTLOOP_REDIRECT_ZONE_ID and CASTLOOP_REDIRECT_API_TOKEN for the delivery zone");
+      throw new UsageError("Set CASTLOOP_REDIRECT_ZONE_ID and CLOUDFLARE_API_TOKEN (or CASTLOOP_REDIRECT_API_TOKEN) for the delivery zone");
     this.rule = {ref:"castloop_"+show.replace("-","_"),description:"Castloop feed "+show,action:"redirect",enabled:true,
       expression:`(http.host eq "${host}" and http.request.uri.path eq "/${show}/feed.xml")`,
       action_parameters:{from_value:{status_code:301,target_url:{value:destination},preserve_query_string:false}}};
