@@ -32,7 +32,11 @@ export async function uploadImport(root: string, options: {json?: boolean; timez
   } catch (error) {
     report.exit_code = error instanceof Conflict || error instanceof RejectedOperationError && error.status === 409 ? 3 :
       error instanceof UsageError || error instanceof RejectedOperationError && [400,413].includes(error.status) ? 2 : 1;
-    report.issues.push({severity:"error", path:report.show_id, message:error instanceof Error ? error.message : String(error)});
+    report.issues.push({
+      severity: "error", path: report.show_id,
+      ...(error instanceof RejectedOperationError ? { code: error.code } : {}),
+      message: error instanceof Error ? error.message : String(error),
+    });
   }
   report.unresolved = report.total - report.completed - report.skipped;
   process.exitCode = report.exit_code;

@@ -1198,14 +1198,16 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
     await initWorkspace(root);
     for(const [key,value] of Object.entries({management_url:server.url.origin,r2_endpoint:server.url.origin,
       account_id:"a".repeat(32),management_bucket:"test-bucket"})) await setConfigValue(root,key,value);
-    const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(import.meta.dir,"fixture.mp3"),"--json");
-    expect(JSON.parse(upload.output)).toMatchObject({acceptance:"rejected",error:{code:"unsupported_worker"}});
+    for (const file of ["fixture.mp3", "fixture.aac"]) {
+      const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(import.meta.dir,file),"--json");
+      expect(JSON.parse(upload.output)).toMatchObject({acceptance:"rejected",error:{code:"unsupported_worker"}});
+    }
     const id=crypto.randomUUID();
     await savePendingOperation(root,"s-01234567",{protocol_version:3,operation_id:id,expected_revision:1,action:"show.delete",payload:{confirmed:true}});
     const retry=await runCli(root,adminEnv,"operation","retry",id,"--json");
     expect(JSON.parse(retry.output).receipt_retained).toBe(true);
     expect(await readdir(join(root,".castloop/pending"))).toContain(id+".json");
-    expect(calls).toEqual(["/v1/capabilities","/v1/capabilities"]);
+    expect(calls).toEqual(Array(3).fill("/v1/capabilities"));
   } finally {server.stop(true);await rm(root,{recursive:true,force:true});}
 });
 
@@ -1267,7 +1269,7 @@ test("cancel during start requires consent and submits a fresh operation at the 
     }
     return Response.json({
       protocol_version:3,show_id:show,workers_base:"https://old.example.org",delivery_base:"https://old.example.org",
-      state:"normal",revision:7,expected_revision:6,pending:"start",operation_id:start,
+      state:"normal",revision:7,expected_revision:6,pending:"start",operation_id:start,drafts:2,
       destination:"https://unreachable.invalid/feed.xml",rule_ref:null,withdrawal:null,next_action:"Retry start or cancel",
     });
   }});
@@ -1275,11 +1277,50 @@ test("cancel during start requires consent and submits a fresh operation at the 
     await initWorkspace(root);
     await setConfigValue(root,"management_url",server.url.origin);
     const cancel = (...args:string[]) => runCli(root,adminEnv,"show","redirect-cancel",show,"--json",...args);
-    expect((await cancel()).code).toBe(4);
+    const declined = await cancel();
+    expect(declined.code).toBe(4);
+    expect(JSON.parse(declined.output).issues[0].message).toContain("2 draft or unpublished Episodes");
     expect(writes).toHaveLength(0);
     expect((await cancel("--yes")).code).toBe(3);
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({action:"cancel",expected_revision:7});
     expect(writes[0]!.operation_id).not.toBe(start);
   } finally { server.stop(true); await rm(root,{recursive:true,force:true}); }
+});
+
+test("import upload reports unsupported_worker before writing to an old installation", async () => {
+  const { prepareImport } = await import("../src/import");
+  const root = await mkdtemp(join(tmpdir(), "castloop-import-protocol-"));
+  const calls: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    calls.push(new URL(request.url).pathname);
+    return Response.json({ protocol_version: 2 });
+  }});
+  try {
+    const rss = `<rss><channel><title>Demo</title><description>Notes</description><link>https://example.org/</link>
+      <itunes:category text="Technology"/><itunes:explicit>false</itunes:explicit><language>ja</language>
+      <itunes:image href="https://example.org/pic"/>
+      <item><title>One</title><guid>original</guid><description>Text</description>
+      <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+      <enclosure url="https://example.org/audio"/></item></channel></rss>`;
+    const source = "https://example.org/rss";
+    const input = await prepareImport(root, source, { timezone: "UTC" }, async url => {
+      if (url === source) return new Response(rss);
+      if (url.endsWith("/pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
+      return new Response(await readFile(join(import.meta.dir, "fixture.aac")));
+    });
+    expect(input.exit_code).toBe(0);
+    await initWorkspace(root);
+    for (const [key, value] of Object.entries({management_url:server.url.origin, r2_endpoint:server.url.origin,
+      account_id:"a".repeat(32), management_bucket:"test-bucket", delivery_bucket:"test-delivery"}))
+      await setConfigValue(root, key, value);
+    const result = await runCli(root, uploadEnv, "import", "upload", "--json");
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.output)).toMatchObject({ completed:0, unresolved:1,
+      issues:[{severity:"error", path:input.plan.show_id, code:"unsupported_worker"}] });
+    expect(calls).toEqual(["/v1/capabilities"]);
+  } finally {
+    server.stop(true);
+    await rm(root, {recursive:true, force:true});
+  }
 });

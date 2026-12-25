@@ -19,7 +19,7 @@ type Inventory = {
   version: 1; source: string; timezone: string; snapshot_sha256: string;
   show_id: string; toml: string; cover?: Asset; items: Item[];
 };
-type Issue = { severity: "warning" | "error"; path: string; message: string; episode_id?: string; position?: number };
+type Issue = { code?: string; severity: "warning" | "error"; path: string; message: string; episode_id?: string; position?: number };
 type Options = { timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
 type Feed = ReturnType<typeof readImportFeed>;
 
