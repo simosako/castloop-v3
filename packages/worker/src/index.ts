@@ -104,8 +104,13 @@ export class ShowDO extends DurableObject<Env> {
       if (request.action==="status") return {ok:true as const,data:transferStatus(this.ctx.storage.sql,this.env,id)};
       if ((await this.session(id)).held) throw new IdentityConflict("Restore hold active");
       const data = await transition(this.ctx.storage,this.env,request,()=>this.runPublication(id,"recover"));
-      // Start can replace a cached feed. Redirect responses are no-store and withdrawal
-      // already purges the whole prefix. Avoid duplicate purge requests on retirement.
+      // Custom-domain withdrawal only purges the zone. Clear any legacy workers.dev
+      // responses on begin and retry, even if withdrawal was already recorded.
+      if (request.action==="finish" && (request.step ?? "begin")==="begin" &&
+          data.pending==="finish" && data.delivery_base!==data.workers_base) {
+        try { await this.env.DELIVERY_SERVICE.purge(["/"+id+"/"]); }
+        catch { return {ok:false as const,status:503,message:"Legacy cache purge unconfirmed. Repeat show redirect-finish."}; }
+      }
       if (data.pending==="start" && request.action==="start") {
         try { await this.env.DELIVERY_SERVICE.purge(["/"+id+"/feed.xml"]); }
         catch { return {ok:false as const,status:503,message:"Feed purge unconfirmed. Repeat show redirect."}; }

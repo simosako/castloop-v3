@@ -209,8 +209,8 @@ export async function publish(
 ): Promise<Delivery> {
   const sql = storage.sql;
   const control = sql
-    .exec<{ revision: number; deleted: number; publish: number }>(
-      `SELECT c.revision,c.deleted,v.publish FROM show_control c
+    .exec<{ revision: number; deleted: number; publish: number; pending_base: string | null }>(
+      `SELECT c.revision,c.deleted,v.publish,c.pending_base FROM show_control c
     JOIN show_versions v ON v.revision=c.current_revision WHERE show_id=?`,
       id,
     )
@@ -293,7 +293,8 @@ export async function publish(
       stage = "write_feed";
       await writeFeed(env, c);
       stage = "feed_purge";
-      await purge(["/" + id + "/feed.xml"]);
+      // A domain change also reroutes cached media and artwork on the old origin.
+      await purge([control.pending_base ? "/" + id + "/" : "/" + id + "/feed.xml"]);
       if (retired.length) {
         stage = "retire_audio";
         await remove(bucket, retired);
