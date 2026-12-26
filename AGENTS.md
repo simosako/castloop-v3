@@ -32,6 +32,7 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Use the [approved CLI management design](docs/designs/cli-management.md) for the CLI extension for people and agents. It takes precedence over the MVP design where the extension changes behavior. Keep the [concepts brief](docs/designs/working-notes/cli-management/concepts_brief.md) as decision history.
 - See the [release notes](docs/release-notes.md) for fresh installation and the [recovery guide](docs/migration-and-restore.md) for operating instructions.
 - Use the [approved SQLite metadata design](docs/designs/metadata-storage.md) for schema 2, protocol 2, media verification, Show discovery and PITR. It supersedes conflicting storage and recovery rules in the MVP and CLI designs.
+- Use the [approved Episode metadata design](docs/designs/episode-metadata.md) for the planned v0.5.0 changes to credits, artwork, import diagnostics, protocol 4 and storage schema 4. See the [review decisions](docs/designs/reviews/episode-metadata/goldfish_review_report.md).
 - When moving or adding documentation, update relative Markdown links and this guide so agents can find the current source of truth.
 
 - Follow the [Castloop agent guide](skills/castloop/SKILL.md) when managing an installation through the CLI.
