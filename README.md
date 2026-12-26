@@ -6,7 +6,7 @@
 
 You manage Shows and Episodes from a standalone command-line tool. Edit metadata in TOML or with CLI commands. Each Show stores its metadata in SQLite on a Cloudflare Durable Object. Private R2 storage holds the original media. Castloop publishes the feed, cover art and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
 
-**Development branch.** Build the CLI and Workers from the same checkout for protocol 3. Show databases from v0.3.0 upgrade in place. Keep schema 1 deployments separate. Read the [upgrade notes](docs/release-notes.md).
+**Upgrading to v0.4.0?** Use the same release for the CLI and all Workers. Show databases from v0.3.0 upgrade in place on first access. Read the [upgrade notes](docs/release-notes.md) before deploying.
 
 ## What Castloop provides
 

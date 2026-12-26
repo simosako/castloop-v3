@@ -1,8 +1,24 @@
-# Podcast migration (development branch)
+# Castloop v0.4.0
 
-Use protocol 3 builds from the same checkout. Pause edits and resolve pending operations before upgrading from v0.3.0. Preserve the Show namespace, R2 buckets and workspace. Deploy the private copier, delivery Worker and management Worker, then switch the CLI. The Show database upgrades from schema 2 to schema 3 on access. Keep schema 1 installations separate. Do not roll an old Worker back onto upgraded data.
+Castloop can now [move a podcast between hosts](migration-and-restore.md) and serve AAC audio alongside existing MP3 episodes.
 
-Run `castloop show list` and `castloop check --show <show-id> --delivery` before resuming edits. Existing MP3 paths, GUIDs and editable TOML schema version 1 stay unchanged. Use [host migration](migration-and-restore.md) for an external podcast.
+## What's new
+
+- **Import from RSS.** Run `castloop import <rss-url> --timezone <zone>` in a fresh directory. Review the generated TOML and media with `castloop check --local`. Existing Episode GUIDs are preserved. If the source changes during import, start again in a fresh directory.
+- **Publish after verification.** Configure the workspace and run `castloop import upload` to register the archive privately. Retry in the same directory after an interruption. Use `castloop show publish <show-id>` only after verification succeeds. For more than 101 media copies including artwork, confirm a full rebuild and keep the CLI connected.
+- **Serve original audio.** MP3, AAC in M4A and ADTS AAC are delivered without transcoding.
+- **Move to another host.** Use `castloop show redirect` to forward the feed with HTTP 301 while keeping existing media available. The Show becomes read-only. Forwarding continues until you cancel it or retire the old URLs. Custom domains require [zone permissions](deployment.md#optional-outgoing-feed-redirects).
+
+## Upgrade from v0.3.0
+
+**Protocol 3 requires matching CLI and Worker versions.** Each Show upgrades from database schema 2 to schema 3 on first access. Do not roll an older Worker back onto upgraded data. Keep schema 1 installations separate.
+
+1. Pause edits and resolve pending operations. Keep the existing Show namespace, R2 buckets and workspace.
+2. Use the v0.4.0 source tag to [deploy](deployment.md) the private copier, delivery Worker and management Worker in that order.
+3. Switch to the v0.4.0 CLI and verify that `castloop --version` prints `0.4.0`. For a prebuilt CLI, verify the download against the release's `SHA256SUMS`.
+4. Run `castloop show list` and `castloop check --show <show-id> --delivery` for each Show before resuming edits.
+
+Existing MP3 URLs, Episode GUIDs and editable TOML schema version 1 stay unchanged. For a new installation, follow the [installation guide](installation.md). See [migration verification](verification.md#podcast-migration) for tested workloads and limitations.
 
 # Castloop v0.3.0
 
