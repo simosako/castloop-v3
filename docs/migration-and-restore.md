@@ -2,6 +2,12 @@
 
 ## Prepare a podcast from another host
 
+Start with a new directory for inventory version 2. Older inventories cannot be resumed. Castloop skips repeated Show artwork by URL or identical bytes. Distinct Episode images are checked locally and registered privately in batches of up to 20 alongside metadata. Audio uploads separately. A retry checks both roles.
+
+Show credits prefer `itunes:author`, Episode credits prefer `dc:creator`. Both try the other field and then a display name from `author`. The `author_email_removed` notice means an address was excluded. It becomes a warning when no safe name remains. Check the generated TOML. Keep the original RSS private.
+
+Import, local checks and private upload group repeated notices. Use `--verbose` for individual findings or `--json` for all `issues` and `summary.error`, `summary.warning` and `summary.info`. Warnings and notices alone allow exit 0. Fix errors before publishing. With a Show image and custom artwork on every Episode, 50 Episodes require 101 copies. At 51 Episodes the 103 copies require a confirmed rebuild.
+
 In a fresh directory, run the following with your public RSS URL and the IANA timezone you want to use.
 
 ```sh
@@ -62,7 +68,7 @@ Use `castloop check --show <show>` to inspect an incomplete migration and `castl
 
 Run `castloop check --show <show> --delivery` first. For a delivery failure, fix the cause and run `castloop recover <show>`. This retries publication without changing the database history.
 
-If publication exceeds 101 copies including artwork, inspect the accepted Show and run `castloop recover <show> --rebuild`. This pauses edits and alarms, verifies the selected R2 objects and asks for confirmation before clearing delivery. Review the Episode list. Expect downtime until copying finishes and the full feed is written. If you decline, inspect `castloop restore <show> --status` and use `castloop restore <show> --cancel` when allowed. After reset, repeat the rebuild from the beginning if interrupted.
+If publication exceeds 101 copies including artwork, inspect the accepted Show and run `castloop recover <show> --rebuild`. This pauses edits and alarms, verifies the selected R2 objects and asks for confirmation before clearing delivery. Review the Episode list. Expect downtime until copying finishes and the full feed is written. If you decline, inspect `castloop restore <show> --status` and use `castloop restore <show> --cancel` when allowed. After reset, repeat the rebuild from the beginning if interrupted. If a cache purge is unconfirmed during reset or finalization, pause before retrying. Check restore status first, then use the same recovery mode. For a current-data rebuild repeat `castloop recover <show> --rebuild`. For a completed rewind repeat `castloop restore-resume <show>`. Never repeat the rewind to retry a copy or purge.
 
 ## Rewind one existing Show
 

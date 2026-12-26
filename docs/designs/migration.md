@@ -1,5 +1,7 @@
 # Moving a podcast into or out of Castloop
 
+[Episode metadata](episode-metadata.md) supersedes this design for credits, artwork, import inventory and diagnostics, copy counts and storage compatibility.
+
 * **Author:** Akira Shimosako
 * **Status:** Approved
 * **Date:** 2026-12-14

@@ -306,10 +306,12 @@ test("private import retries lost registrations and verifies mixed-format Episod
   const source = "https://example.org/rss";
   const count = Number(process.env.CASTLOOP_LOCAL_ARCHIVE_SIZE ?? 36);
   if (![36,100,101,1000].includes(count)) throw Error("Unexpected test size");
+  const custom = PNG.sync.write(new PNG({width:1401,height:1401}),{colorType:2});
   const xml = `<rss><channel><title>Demo</title><description>About</description><link>https://example.org/</link>
     <itunes:category text="Technology"/><itunes:explicit>false</itunes:explicit><language>ja</language>
     <itunes:image href="https://example.org/pic"/>
-    ${Array.from({length:count},(_,i)=>`<item><title>Episode ${i}</title><guid>guid-${i}</guid><description>Notes</description>
+    ${Array.from({length:count},(_,i)=>`<item><title>Episode ${i}</title><dc:creator>Guest ${i}</dc:creator>
+    ${count === 36 ? '<itunes:image href="https://example.org/custom"/>' : ""}<guid>guid-${i}</guid><description>Notes</description>
     <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/${i}"/></item>`).join("")}</channel></rss>`;
   let lost = 0, checks = 0;
   let afterPreview: (() => Promise<void>) | undefined;
@@ -342,6 +344,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
   try {
     const input = await prepareImport(root,source,{timezone:"Asia/Tokyo"},async url => {
       if (url === source) return new Response(xml);
+      if (url.endsWith("custom")) return new Response(new Uint8Array(custom));
       if (url.endsWith("pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
       return new Response(await readFile(join(import.meta.dir,"../test/fixture."+["mp3","m4a","aac"][Number(url.split("/").pop())%3])));
     });
@@ -387,6 +390,10 @@ delivery_bucket = "test-delivery"`;
     expect(writes[0]!.split("/")[1]).toBe(writes[1]!.split("/")[1]);
     expect((await run("push")).code).toBe(0);
     const show = input.plan.show_id;
+    const firstItem = input.plan.items[0]!;
+    const imageUrl = origin+"/public/"+show+"/"+firstItem.episode_id+"/covers/"+firstItem.cover?.sha256+".png";
+    if (count === 36) expect((await fetch(imageUrl)).status).toBe(404);
+    expect((await fetch(origin+"/public/"+firstItem.audio!.path)).status).toBe(404);
     const feed = origin+"/public/"+show+"/feed.xml";
     expect((await fetch(feed)).status).toBe(404);
     if (count > 100) {
@@ -419,7 +426,22 @@ delivery_bucket = "test-delivery"`;
       const file = await fetch(origin+"/public/"+item.audio!.path);
       expect(Buffer.from(await file.arrayBuffer())).toEqual(await readFile(join(root,item.audio!.path)));
     }
-    const firstItem = input.plan.items[0]!;
+    expect(rss).toContain("<dc:creator>Guest 0</dc:creator>");
+    if (count === 36) {
+      expect(custom.equals(Buffer.from(await (await fetch(imageUrl)).arrayBuffer()))).toBe(true);
+      const episode = (verb:string, ...args:string[]) => run("episode",verb,show,firstItem.episode_id,...args,"--json");
+      const edit = await episode("update","--author","Revised","--clear-artwork");
+      expect(edit.code,edit.out+edit.err).toBe(0);
+      expect(await (await fetch(feed)).text()).toContain("<dc:creator>Revised</dc:creator>");
+      expect((await fetch(imageUrl)).status).toBe(404);
+      expect((await fetch(origin+"/public/"+firstItem.audio!.path)).status).toBe(200);
+      const hash = JSON.parse((await episode("info")).out).data.sha256;
+      const restored = await episode("upload-cover",join(root,firstItem.cover!.path),"--if-hash",hash);
+      expect(restored.code,restored.out+restored.err).toBe(0);
+      expect(custom.equals(Buffer.from(await (await fetch(imageUrl)).arrayBuffer()))).toBe(true);
+      expect((await episode("update","--clear-author")).code).toBe(0);
+      expect(await (await fetch(feed)).text()).not.toContain("<dc:creator>Revised</dc:creator>");
+    }
     const changed = await run("episode","upload-audio",show,firstItem.episode_id,join(import.meta.dir,"../test/fixture.m4a"),"--json");
     expect(changed.code,changed.out+changed.err).toBe(0);
     expect((await fetch(origin+"/public/"+firstItem.audio!.path)).status).toBe(404);

@@ -130,6 +130,7 @@ id = "${episode}"
 show_id = "${show}"
 publish = true
 title = "Scheduled episode"
+author = "Synthetic guest"
 description = "Temporary synthetic test"
 published_at = ${future}
 `,
@@ -140,6 +141,12 @@ published_at = ${future}
   const info = async () => (await json(op("info"))).data;
   const upload = await json([...op("upload-audio"), audio]);
   requireResult(upload.result.delivery === "scheduled", "Audio registration did not schedule release");
+  image.data.fill(128);
+  const artwork = PNG.sync.write(image, { colorType: 2 });
+  await writeFile(join(cwd, "episode.png"), artwork);
+  await json([...op("upload-cover"), "episode.png", "--if-hash", (await info()).sha256]);
+  const artworkUrl = run.deliveryUrl + "/" + show + "/" + episode + "/covers/" +
+    new Bun.CryptoHasher("sha256").update(artwork).digest("hex") + ".png";
   const scheduled = await json(["episode", "list", show, "--status", "scheduled", "--search", "SCHEDULED", "--limit", "1"]);
   requireResult(scheduled.data.episodes[0]?.episode_id === episode, "Reservation missing from list");
   const before = await info();
@@ -152,7 +159,7 @@ published_at = ${future}
     requireResult(response.ok, "Feed HTTP " + response.status);
     return response.text();
   };
-  const hidden = async () => !(await feed()).includes(guid) && (await get(audioUrl)).status === 404;
+  const hidden = async () => !(await feed()).includes(guid) && (await get(audioUrl)).status === 404 && (await get(artworkUrl)).status === 404;
   requireResult(await hidden(), "Episode accessible before scheduled release");
   const cover = (await feed()).match(/<itunes:image href="([^"]+)"/)?.[1];
   requireResult(cover?.startsWith(run.deliveryUrl + "/" + show + "/covers/"), "Missing cover URL");
@@ -181,6 +188,9 @@ published_at = ${future}
     const current = await info();
     requireResult(current.status === "published" && current.guid === guid, "Unexpected status or GUID");
     await verifyDelivered(run.deliveryUrl, show, episode, guid);
+    const xml = await feed();
+    requireResult(xml.includes("<dc:creator>Synthetic guest</dc:creator>") && xml.includes(artworkUrl), "Missing credit or image");
+    requireResult(artwork.equals(Buffer.from(await (await get(artworkUrl)).arrayBuffer())), "Episode image bytes differ");
     const mp3 = await get(audioUrl);
     requireResult(mp3.ok && Buffer.from(await mp3.arrayBuffer()).equals(await Bun.file(audio).bytes()), "MP3 bytes differ");
     await json(["check", "--show", show, "--delivery"]);
@@ -228,15 +238,27 @@ published_at = ${future}
     requireResult((await (await get(target)).text()).includes(guid),"Imported GUID missing");
     console.log("Verified private import, retry and manual publication");
     const start = ["show","redirect",show,target,"--yes"];
+    const startRedirect = async () => {
+      try {
+        await json(start);
+      } catch (error) {
+        if (!String(error).includes('"pending":"start"')) throw error;
+        const status = await json(["show","redirect-status",show]);
+        requireResult(status.data.pending === "start" && status.data.destination === target, "Unexpected pending redirect");
+        console.log("Retrying pending redirect from persisted state");
+        await Bun.sleep(39000);
+        await json(start);
+      }
+    };
     await Bun.sleep(13000);
-    await json(start);
+    await startRedirect();
     await json(["show","redirect-status",show]);
     requireResult((await get(audioUrl.replace(/mp3$/,"aac"))).ok,"Forwarding hid the original media");
     await json(["show","update",show,"--title","Frozen"],3);
     await json(["show","redirect-cancel",show,"--yes"]);
     requireResult((await feed()).includes(guid),"Cancel did not restore feed");
     await Bun.sleep(13000);
-    await json(start);
+    await startRedirect();
     console.log("Verified forwarding, cancellation and restart");
     // Separate the burst of feed changes from the prefix purge at retirement.
     await Bun.sleep(15000);
@@ -272,6 +294,8 @@ published_at = ${future}
     await delivered();
     console.log("PITR, undo and restored audio passed");
     await run.download(show);
+    await largeArchive(run, json, png, artwork);
+    await delivered();
   }
 }
 

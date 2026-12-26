@@ -125,6 +125,18 @@ castloop episode info <show-id> <episode-id>
 
 予約時刻は公開処理を開始できる最も早い時刻です。PCを閉じても処理は進みます。Showの公開停止中や復元保留中は配信されません。`publishing` の間は処理中です。`published` になってもアプリの更新には時間がかかります。遅い場合は予約を入れ直す前に `castloop check --show <show-id> --delivery` とフィードを確認してください。
 
+## Episodeごとに著者名とカバー画像を指定する
+
+指定がなければShowの著者名とカバー画像を使います。以下のIDは実際のものに置き換えてください。2行目でタイトルと著者名をまとめて変更し、3行目で画像を登録します。画像は一辺1400〜3000ピクセルの正方形で、透過のないRGB形式のPNGまたはJPEGを用意してください。差し替えも同じコマンドで行えます。
+
+```sh
+castloop episode info s-abcdefgh e-abcdefgh --json
+castloop episode update s-abcdefgh e-abcdefgh --title "On tour" --author "Alex"
+castloop episode upload-cover s-abcdefgh e-abcdefgh guest.png
+```
+
+Showの設定に戻すには、`episode update` に `--clear-author` または `--clear-artwork` を指定します。競合したら手元の編集を保存し、`castloop pull` で最新の内容を取得して差分を確認してからやり直してください。[操作ガイド（英語）](operations.md#episode-credits-and-images)では更新前に変更を検知する方法も説明しています。RSSからの移行時は `castloop check --local --json` で個別の指摘と件数を取得できます。
+
 ## 次に読むもの
 
 - `castloop episode new <show-id>` で次のEpisodeを追加できます。

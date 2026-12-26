@@ -1,3 +1,9 @@
+# Unreleased — Episode credits and artwork
+
+Use the CLI, management, delivery and copier Workers from the same commit. Protocol 4 requires SQLite schema 4. There is no in-place upgrade or restore from older schemas. Use a fresh installation with its own namespace, buckets and workspace. Keep the previous installation and its credentials separate. The v0.4.0 instructions below apply only to that release.
+
+Episode credits and covers now override Show defaults independently. See [operations](operations.md#episode-credits-and-images) and [RSS import](migration-and-restore.md). Start old imports again in a new directory. Inventory version 2 tracks individual covers.
+
 # Castloop v0.4.0
 
 Castloop can now [move a podcast between hosts](migration-and-restore.md) and serve AAC audio alongside existing MP3 episodes.

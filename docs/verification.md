@@ -2,6 +2,12 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
+## Episode metadata verification on 2026-12-26
+
+On the protocol 4 branch, the domain, CLI, management and delivery suites passed (43, 99, 83 and 7 tests). Type checking and all three Worker bundle checks passed. The local integration suite ran two scenarios with 261 assertions. Its 36-Episode import used distinct Episode and Show images, retried interrupted registration, checked private media before publication, then cleared and restored artwork while keeping audio accessible.
+
+An offline replay of the [Spotify trial](#spotify-import-and-playback-on-2026-12-26) used the saved RSS and media in a new directory with all external requests disabled. The 36 Episodes needed one Show image request and no Episode image requests. There were zero errors and zero warnings. Two informational notices reported HTML conversion for Episodes 20 and 19 at RSS positions 17 and 18. The original podcast was untouched.
+
 ## SQLite metadata verification
 
 Use a clean persistence directory with the [schema 2 implementation](designs/metadata-storage.md). The earlier schema 1 measurements and historical export tests below are retained for comparison. For current recovery instructions see [migration and restore](migration-and-restore.md).
@@ -54,9 +60,9 @@ bun install --frozen-lockfile
 bun run test:live
 ```
 
-For optional exercises, choose one invocation per deployment.
+Run one live test at a time per account. Separate installations can compete for the same cache purge quota. Allow several minutes between runs after a delivery failure. For optional exercises, choose one invocation per deployment.
 
-- `bun run test:live --recovery` adds bookmark rewind, undo, resume, media verification and a SQLite download.
+- `bun run test:live --recovery` adds bookmark rewind, undo, resume, media verification and a SQLite download. It also stages a second Show with up to 51 custom covers and checks both sides of the 101-copy boundary.
 - `bun run test:live --scale` adds a second Show with up to 1,000 synthetic Episodes. It exercises the ordinary copy boundary, unpublished staging, CLI rebuilds, incremental additions, a full check, an edit, withdrawal, PITR and a second-Show isolation check. Allow substantial time and quota for thousands of real R2 operations. Run this separately from routine checks.
 
 Supply these variables through the process environment. Keep values out of logs and version control.

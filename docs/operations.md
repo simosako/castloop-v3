@@ -25,6 +25,21 @@ If a large audio upload is interrupted, the CLI attempts to abort its multipart 
 
 The CLI uses exit code 2 for invalid command arguments and local validation errors, 1 for operational or transport failures and accepted operations whose delivery remains pending, 3 for revision or identity conflicts, and 4 for a cancelled or missing confirmation. Code 0 indicates success. A pending result means the intent was saved but publication or withdrawal has not finished. Run `castloop check --show <show> --delivery`, then `castloop recover <show>` if still pending. An explicitly empty `--show` is invalid; omit the option to target discovered shows.
 
+## Episode credits and images
+
+Omit `author` or `artwork` in Episode TOML to inherit the corresponding Show value. An explicit author remains fixed even if it matches the Show. RSS includes item-level `dc:creator` and `itunes:image` only for overrides. Inherited images need no extra copy.
+
+```sh
+castloop episode info <show> <episode> --json
+castloop episode update <show> <episode> --title "On tour" --author "Alex" --clear-artwork --if-hash <sha256> --dry-run
+castloop episode upload-cover <show> <episode> guest.png --if-hash <sha256>
+castloop episode update <show> <episode> --clear-author
+```
+
+Use the latest `data.sha256` for each change. Review the preview and repeat the update without `--dry-run` to apply it. On conflict, inspect the latest Episode and reconcile local edits before retrying. A clean local copy is refreshed after acceptance. Uploading uses the image basename and the Show image format rules. Use the upload command even for same-name replacements. A TOML push can retain the registered filename or omit it to clear the override.
+
+If the selected cover disappears, check the affected Episode. A first release waits for repair. A failed replacement preserves the working release. Upload a valid image or clear the selection, then check delivery and recover if needed. Clearing an image preserves the audio. Withdrawal removes both public files.
+
 ## Recover a local update
 
 An unchanged edit returns `unchanged`, an operation ID and the current revision with exit code 0. It does not trigger delivery.

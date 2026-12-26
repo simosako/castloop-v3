@@ -1,6 +1,6 @@
 # Install Castloop on Cloudflare
 
-For a new installation, use a clean workspace and build the protocol 3 CLI and Workers together. To upgrade from v0.3.0, keep your namespace and buckets and follow the [upgrade notes](release-notes.md). Schema 1 requires a separate deployment.
+Build the protocol 4 CLI and all Workers from the same commit. Use a fresh workspace, a new Durable Object namespace and two new R2 buckets. Keep older deployments separate. See the [compatibility notes](release-notes.md).
 
 [日本語](installation_ja.md)
 

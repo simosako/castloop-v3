@@ -33,6 +33,10 @@ The scheduled instant is the earliest start. Processing and podcast app refresh 
 
 ## Storage and recovery
 
-Use a protocol 3 CLI with a matching installation. SQLite is authoritative. Pull regenerates TOML. Preserve local edits and compare conflict backups before pushing. For failed delivery inspect `castloop check --show <show> --delivery --json` and retry with `recover` after fixing the cause.
+For Episode credits and images, inspect `data.author` and `data.artwork` in Episode info. Each has a `value` and a `source` of `show` or `episode`. Preserve inheritance unless explicitly asked to override it. Combine `--author` or `--clear-author` with other updates, including `--clear-artwork`. To add or replace an image use `castloop episode upload-cover <show> <episode> <file> --if-hash <sha256> --json` with a fresh hash. Upload has no dry run. On conflict inspect the selection again, including same-name replacements. Never retry blindly.
+
+For import diagnostics read individual `issues` and `summary` counts. Explain `author_email_removed` without quoting private contact data. Use a new directory for incompatible inventories. Count an extra copy per explicit Episode image when planning publication.
+
+Use a protocol 4 CLI with a matching installation. SQLite is authoritative. Pull regenerates TOML. Preserve local edits and compare conflict backups before pushing. For failed delivery inspect `castloop check --show <show> --delivery --json` and retry with `recover` after fixing the cause.
 
 Inspect `castloop restore <show> --status --json` after a disconnect. Follow `data.allowed_actions`. Never replay a rewind automatically. Only use `restore --undo` when available and authorized. Obtain explicit approval for downtime and potential republication before `recover <show> --rebuild` or `restore-resume <show>`. A new attempt verifies media and starts over. After release run `show redirect-status <show> --json` and `check --show <show> --delivery --json`. Stop on unexpected routing. Pull fresh metadata before editing. Database recovery cannot replace missing private R2 objects. See the [recovery guide](../../docs/migration-and-restore.md).

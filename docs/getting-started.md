@@ -125,6 +125,18 @@ Run `schedule` again to move the reservation. To cancel it, run `castloop episod
 
 The time is the earliest publication can start. Your computer can be offline. A stopped Show or restore hold prevents release. Processing takes time (`publishing`), and apps refresh independently after `published`. If it looks late, inspect the feed and run `castloop check --show <show-id> --delivery` before changing the reservation.
 
+## Optional Episode credits and cover
+
+An Episode uses the Show author and cover unless you override them. Substitute your IDs below. The update changes both fields together. Use a square RGB PNG or JPEG, 1400–3000 pixels wide, without transparency. Upload again to replace the image.
+
+```sh
+castloop episode info s-abcdefgh e-abcdefgh --json
+castloop episode update s-abcdefgh e-abcdefgh --title "On tour" --author "Alex"
+castloop episode upload-cover s-abcdefgh e-abcdefgh guest.png
+```
+
+Use `episode update` with `--clear-author` or `--clear-artwork` to inherit the corresponding Show value again. If an edit conflicts, save your local work, pull and compare changes before retrying. See [operations](operations.md#episode-credits-and-images) for guarded updates. During RSS import, use `castloop check --local --json` for individual findings and counts.
+
 ## Next steps
 
 - Add another Episode with `castloop episode new <show-id>`.
