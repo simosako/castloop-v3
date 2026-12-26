@@ -296,6 +296,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
   } finally { await rm(base, { recursive: true, force: true }); }
 }, 120000);
 
+import { collectSnapshot, fetchSnapshotPage } from "../src/api";
 import { prepareImport } from "../src/import";
 import { initWorkspace } from "../src/workspace";
 
@@ -314,11 +315,26 @@ test("private import retries lost registrations and verifies mixed-format Episod
     ${count === 36 ? '<itunes:image href="https://example.org/custom"/>' : ""}<guid>guid-${i}</guid><description>Notes</description>
     <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/${i}"/></item>`).join("")}</channel></rss>`;
   let lost = 0, checks = 0;
+  let rejectCover = false;
+  type Edit = { episode_id: string; artwork?: { cover: { etag: string } } };
+  const batches = new Map<string, Edit[]>();
   let afterPreview: (() => Promise<void>) | undefined;
   const audio = new Set<string>();
   const proxy = Bun.serve({hostname:"127.0.0.1", port:0, async fetch(request) {
     const url = new URL(request.url);
-    const op = url.pathname.endsWith("/operations") ? await request.clone().json() as {action:string;operation_id:string;payload:{episodes?:unknown[]}} : null;
+    const op = url.pathname.endsWith("/operations") ? await request.clone().json() as {action:string;operation_id:string;payload:{episodes?:Edit[]}} : null;
+    const edits = op?.payload.episodes;
+    if (op && edits?.length) {
+      batches.set(op.operation_id, edits);
+      if (rejectCover && batches.size === 2) {
+        // Invalidate only the final staged reference. The Worker still verifies every object.
+        rejectCover = false;
+        edits.at(-1)!.artwork!.cover.etag = '"stale"';
+        return fetch(origin + url.pathname + url.search, {
+          method: request.method, headers: request.headers, body: JSON.stringify(op),
+        });
+      }
+    }
     if (url.pathname.endsWith("/check") && !url.search) checks++;
     if (op?.action === "audio.set") audio.add(op.operation_id);
     const response = await fetch(origin+url.pathname+url.search,{method:request.method,headers:request.headers,
@@ -364,15 +380,44 @@ delivery_bucket = "test-delivery"`;
     expect((await upload()).code).toBe(2);
     expect(await Bun.file(join(root,".castloop/import/upload.json")).exists()).toBe(false);
     await writeFile(showFile,unpublished);
+    if (count === 36) {
+      // Four otherwise valid TOMLs exceed 900,000 UTF-8 bytes, but fit the 1 MiB request limit.
+      for (const item of input.plan.items.slice(0, 4)) {
+        const path = join(root, item.toml);
+        await writeFile(path, (await readFile(path, "utf8")) + "\n#" + "あ".repeat(75_000));
+      }
+    }
     const first = await upload();
     expect(lost,first.out+first.err).toBe(1);
     await writeFile(config,settings.replace("test-delivery","other-bucket"));
     expect((await upload()).code).toBe(3);
     await writeFile(config,settings);
+    if (count === 36) {
+      rejectCover = true;
+      const rejected = await upload();
+      expect(rejected.code, rejected.out + rejected.err).toBe(3);
+      expect(JSON.parse(rejected.out).issues).toContainEqual(expect.objectContaining({ code: "identity_conflict" }));
+      const [accepted, refused] = [...batches.values()];
+      expect(accepted).toHaveLength(3);
+      expect(refused).toHaveLength(20);
+      const bytes = (items: Edit[]) => Buffer.byteLength(JSON.stringify(items));
+      expect(bytes(accepted!)).toBeLessThanOrEqual(900_000);
+      expect(bytes([...accepted!, refused![0]!])).toBeGreaterThan(900_000);
+      const id = input.plan.show_id;
+      const snapshot = await collectSnapshot(id, cursor => fetchSnapshotPage(origin, "local-integration-token", id, cursor));
+      expect(snapshot.entries.slice(1).map(e => e.episode_id)).toEqual(accepted!.map(e => e.episode_id).sort());
+      expect((await fetch(origin + "/public/" + id + "/feed.xml")).status).toBe(404);
+      expect(audio.size).toBe(0);
+    }
     const writesUrl=origin+"/__local-fixture/interrupt-audio";
     await fetch(writesUrl,{method:"POST"});
     const interrupted = await upload();
-    expect(interrupted.code).toBe(1);
+    expect(interrupted.code, interrupted.out + interrupted.err).toBe(1);
+    if (count === 36) {
+      const attempts = [...batches.values()];
+      expect(attempts.map(batch => batch.length)).toEqual([3, 20, 20, 13]);
+      expect(attempts[2]!.map(e => e.episode_id)).toEqual(attempts[1]!.map(e => e.episode_id));
+    }
     expect(audio.size).toBe(0);
     expect(await (await fetch(writesUrl)).json()).toHaveLength(1);
     const second = await upload();

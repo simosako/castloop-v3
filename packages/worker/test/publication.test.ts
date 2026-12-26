@@ -162,9 +162,19 @@ test("one missing scheduled image blocks just that release",()=>fixture(async f=
   await f.artwork();
   const missing=await f.artwork(bad);
   await env.MANAGEMENT_BUCKET.delete(missing);
+  const instance = f.instance as unknown as { env: Env };
+  const bindings = instance.env;
+  const send = vi.fn(async () => "accepted" as const);
+  instance.env = Object.assign(Object.create(bindings), {
+    EMAIL_FROM: "sender@example.org", EMAIL_TO: "admin@example.org", NOTIFIER: { send },
+  });
   const clock=vi.spyOn(Date,"now").mockReturnValue(due);
   try {
     await f.instance.alarm();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      showId: id, target: bad, code: "episode_cover_missing", revision: f.revision(),
+    }));
     expect(await feed()).toContain(ep+"/covers/");
     expect(await feed()).toContain(inherited);
     expect(await feed()).not.toContain(bad);
@@ -173,7 +183,7 @@ test("one missing scheduled image blocks just that release",()=>fixture(async f=
     expect(f.sql.exec("SELECT record_json FROM publication_outcomes WHERE target=?",bad).one().record_json).toContain("episode_cover_missing");
     await f.edit(text(bad,new Date(due).toISOString()),bad);
     expect(await feed()).toContain(bad);
-  } finally { clock.mockRestore(); }
+  } finally { clock.mockRestore(); instance.env = bindings; }
 }));
 
 for (const operation of ["unpublish", "delete", "withdraw replacement", "withdraw with invalid Show", "retry purge"] as const)
@@ -231,3 +241,40 @@ for (const operation of ["unpublish", "delete", "withdraw replacement", "withdra
         instance.env = bindings;
       }
     }));
+
+test("withdrawal after a failed cover replacement removes both the live and uncommitted images", () =>
+  fixture(async f => {
+    await f.create();
+    await f.audio();
+    await f.artwork();
+    const prefix = id + "/" + ep + "/covers/";
+    const old = prefix + "c".repeat(64) + ".png";
+    const replacement = prefix + "d".repeat(64) + ".png";
+    const instance = f.instance as unknown as { env: Env };
+    const bindings = instance.env;
+    const bucket = bindings.DELIVERY_BUCKET;
+    const write = bucket.put.bind(bucket);
+    await write(old, "live");
+    expect(await feed()).toContain(old);
+    const coverRef = () => f.sql.exec("SELECT object_key FROM delivery_refs WHERE target=?", "cover/" + ep).one().object_key;
+    const previous = coverRef();
+    instance.env = Object.assign(Object.create(bindings), {
+      COPIER: { async copy(items: { path: string }[]) {
+        for (const item of items) await write(item.path, "replacement");
+      } },
+    });
+    const put = vi.spyOn(bucket, "put").mockRejectedValueOnce(Error("feed write failed"));
+    try {
+      await f.artwork(ep, "custom.png", "d".repeat(64));
+      expect(put.mock.calls[0]?.[0]).toBe(id + "/feed.xml");
+      expect(coverRef()).toBe(previous);
+      expect(await bucket.head(old)).toBeTruthy();
+      expect(await bucket.head(replacement)).toBeTruthy();
+    } finally {
+      put.mockRestore();
+      instance.env = bindings;
+    }
+    await f.edit(text().replace("publish=true", "publish=false") + '\nartwork="custom.png"');
+    expect(await feed()).not.toContain(ep);
+    expect((await bucket.list({ prefix })).objects).toEqual([]);
+  }));
