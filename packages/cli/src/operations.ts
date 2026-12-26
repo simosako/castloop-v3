@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV3 as Operation } from "@castloop/domain";
+import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV4 as Operation } from "@castloop/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";

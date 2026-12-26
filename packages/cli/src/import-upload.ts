@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { canonicalJson, MANAGEMENT_PROTOCOL, mutationV3Schema, operationFingerprint, type MetadataV3, type MutationV3 } from "@castloop/domain";
+import { canonicalJson, MANAGEMENT_PROTOCOL, mutationV4Schema, operationFingerprint, type MetadataV4, type MutationV4 } from "@castloop/domain";
 import { collectSnapshot, fetchCheck, fetchSnapshotPage, ManagementNotFoundError, RejectedOperationError, requireGuards, submitOperation } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { UsageError } from "./errors";
@@ -13,7 +13,7 @@ import { installPulledFile } from "./workspace";
 class Conflict extends Error {}
 type Entry = Extract<Awaited<ReturnType<typeof collectSnapshot>>["entries"][number], {deleted:false}>;
 type Prepared = Awaited<ReturnType<typeof prepareImport>>;
-type Journal = { target: object; revision: number; pending?: { operation: MutationV3; fingerprint: string; missing: string[] } };
+type Journal = { target: object; revision: number; pending?: { operation: MutationV4; fingerprint: string; missing: string[] } };
 
 export async function uploadImport(root: string, options: {json?: boolean; timezone?: string; maxDownloadBytes?: string}) {
   const report = { version: 1, stage: "import.upload", show_id: "", management_url: "", total: 0, total_bytes: 0,
@@ -70,8 +70,8 @@ async function register(root: string, input: Prepared,
   const client = createR2Client({ accountId:account_id, bucket, endpoint:config.r2_endpoint, accessKeyId:r2_access_key_id, secretAccessKey:r2_secret_access_key });
   const base = () => ({protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(), expected_revision:state.revision, import_only:true} as const);
 
-  async function submit(op: MutationV3, missing:string[] = [], retry=false) {
-    const operation = mutationV3Schema.parse(op);
+  async function submit(op: MutationV4, missing:string[] = [], retry=false) {
+    const operation = mutationV4Schema.parse(op);
     const fingerprint = await operationFingerprint(id,operation);
     if (!("import_only" in operation && operation.import_only) || operation.expected_revision !== state.revision ||
         retry && fingerprint !== state.pending?.fingerprint) throw new Conflict("Invalid pending import receipt");
@@ -144,7 +144,7 @@ async function register(root: string, input: Prepared,
       if (ref.sha256 !== cover!.sha256) throw Error("Cover changed during import");
       await submit({...op,action:"cover.set",payload:{logical_name:name,cover:{...ref,sha256:cover!.sha256},facts:{width,height,mime,color:"rgb",alpha:false}}});
     }
-    let episodes: MetadataV3["payload"]["episodes"] = [];
+    let episodes: MetadataV4["payload"]["episodes"] = [];
     async function flush() {
       if (!episodes.length) return;
       await submit({...base(),action:"metadata.batch",payload:{episodes}},episodes.filter(e=>!before.get(e.episode_id)?.media).map(e=>"episodes."+e.episode_id+".audio"));

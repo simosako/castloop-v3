@@ -1,11 +1,11 @@
-import { MANAGEMENT_PROTOCOL, MAX_MEDIA_PROBES, restoreV3Schema, rebuildV3Schema, showIdPattern } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_MEDIA_PROBES, restoreV4Schema, rebuildV4Schema, showIdPattern } from "@castloop/domain";
 import { selectedAsset } from "./assets";
 import type { CopyItem } from "./copy-contract";
 import { prepareCandidate } from "./candidate";
 import { clearPrefix, commitDelivery, copyMedia, purgeFor, schedule, verifyMedia, writeFeed } from "./publication";
 
-type Restore = ReturnType<typeof restoreV3Schema.parse>;
-type Step = ReturnType<typeof rebuildV3Schema.parse>;
+type Restore = ReturnType<typeof restoreV4Schema.parse>;
+type Step = ReturnType<typeof rebuildV4Schema.parse>;
 type Marker = {
   id: string;
   show: string;

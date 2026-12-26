@@ -8,7 +8,7 @@ export const id = "s-01234567",
 export const base = (expected_revision: number) => ({
   expected_revision,
   operation_id: crypto.randomUUID(),
-  protocol_version: 3 as const,
+  protocol_version: 4 as const,
 });
 export const showText = `schema_version=1
 id="${id}"

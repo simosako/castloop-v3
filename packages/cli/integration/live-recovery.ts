@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { newGuid, newId, type MutationV3 } from "@castloop/domain";
+import { newGuid, newId, type MutationV4 } from "@castloop/domain";
 import type { Installation } from "../../../scripts/live/cloud";
 import { UncertainOperationError, detail, submitOperation } from "../src/api";
 import { createR2Client, putR2Audio, putR2Cover } from "../src/r2";
@@ -39,8 +39,8 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer) {
     console.log("Verified", count, "GUIDs and final MP3", Buffer.byteLength(xml), "RSS bytes");
   };
   let revision = 0;
-  const op = () => ({ operation_id: crypto.randomUUID(), expected_revision: revision, protocol_version: 3 as const });
-  const submit = async (input: MutationV3) => {
+  const op = () => ({ operation_id: crypto.randomUUID(), expected_revision: revision, protocol_version: 4 as const });
+  const submit = async (input: MutationV4) => {
     run.check();
     const r = await submitOperation(origin, run.admin, show, input).catch(async (err) => {
       if (!(err instanceof UncertainOperationError)) throw err;

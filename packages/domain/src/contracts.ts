@@ -3,7 +3,7 @@ import { hasInvalidXmlCharacters } from "./xml-characters";
 import { z } from "zod";
 import { episodeIdPattern, showIdPattern } from "./identity";
 
-export const MANAGEMENT_PROTOCOL = 3;
+export const MANAGEMENT_PROTOCOL = 4;
 const id = z.string().regex(episodeIdPattern);
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const safeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -22,16 +22,18 @@ const episodeEdit = z.discriminatedUnion("mode", [
 ]);
 const base = { protocol_version: z.literal(1), operation_id: uuid, expected_revision: safeInteger };
 
+const image = z.strictObject({
+  logical_name: nonempty, cover: preparedRef,
+  facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
+});
+
 function assetAndDeleteOperations<T extends 1 | typeof MANAGEMENT_PROTOCOL>(version: T) {
   const base = { protocol_version: z.literal(version), operation_id: uuid, expected_revision: safeInteger };
   return [
     z.strictObject({ ...base, import_only: z.literal(true).optional(), action: z.literal("audio.set"), payload: z.strictObject({
       episode_id: id, audio: preparedRef.extend({ size: positive }), facts: z.strictObject({ mime: z.enum(audioTypes), duration_ms: positive }),
     }) }),
-    z.strictObject({ ...base, import_only: z.literal(true).optional(), action: z.literal("cover.set"), payload: z.strictObject({
-      logical_name: nonempty, cover: preparedRef,
-      facts: z.strictObject({ mime: z.enum(["image/jpeg", "image/png"]), width: positive, height: positive, color: z.literal("rgb"), alpha: z.literal(false) }),
-    }) }),
+    z.strictObject({ ...base, import_only: z.literal(true).optional(), action: z.literal("cover.set"), payload: image.extend({ episode_id: id.optional() }) }),
     z.strictObject({ ...base, action: z.literal("episode.delete"), payload: z.strictObject({ episode_id: id, confirmed: z.literal(true) }) }),
     z.strictObject({ ...base, action: z.literal("show.delete"), payload: z.strictObject({ confirmed: z.literal(true) }) }),
   ] as const;
@@ -76,7 +78,7 @@ export function canonicalJson(value: unknown): string {
   throw new Error("Value is not JSON");
 }
 
-export async function operationFingerprint(showId: string, operation: Operation | MutationV3): Promise<string> {
+export async function operationFingerprint(showId: string, operation: Operation | MutationV4): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson({ ...operation, show_id: showId }));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -131,12 +133,12 @@ function guardedBatch<T extends z.ZodRawShape>(source: T) {
   const update = { ...source, mode: z.literal("update"), original_sha256: digest };
   const create = { ...source, mode: z.literal("create") };
   const episode = z.union([
-    z.strictObject({ ...create, episode_id: id, guid: nonempty.refine(value => !!value.trim() && !hasInvalidXmlCharacters(value), "Invalid GUID"),
+    z.strictObject({ ...create, artwork: image.optional(), episode_id: id, guid: nonempty.refine(value => !!value.trim() && !hasInvalidXmlCharacters(value), "Invalid GUID"),
       imported: z.strictObject({ is_permalink: z.boolean() }).optional(),
     }),
-    z.strictObject({ ...update, episode_id: id, intent: z.enum(["edit", "unpublish"]), proposed_at_ms: z.null() }),
-    z.strictObject({ ...update, episode_id: id, intent: z.literal("publish"), proposed_at_ms: safeInteger }),
-    z.strictObject({ ...update, episode_id: id, intent: z.literal("schedule"), proposed_at_ms: safeInteger,
+    z.strictObject({ ...update, artwork: image.optional(), episode_id: id, intent: z.enum(["edit", "unpublish"]), proposed_at_ms: z.null() }),
+    z.strictObject({ ...update, artwork: image.optional(), episode_id: id, intent: z.literal("publish"), proposed_at_ms: safeInteger }),
+    z.strictObject({ ...update, artwork: image.optional(), episode_id: id, intent: z.literal("schedule"), proposed_at_ms: safeInteger,
       confirm_withdrawal: z.literal(true).optional() }),
   ]);
   return z.strictObject({
@@ -188,11 +190,11 @@ export function hasMetadataGuards(operation: Operation): boolean {
     guardedOperationSchema.safeParse(operation).success;
 }
 
-// Protocol 3 exchanges inline TOML. Only media operations carry private R2 refs.
+// Protocol 4 exchanges inline TOML. Only media operations carry private R2 refs.
 
 export const MAX_MEDIA_PROBES = 50;
 const currentProtocol = { protocol_version: z.literal(MANAGEMENT_PROTOCOL) };
-export const capabilitiesV3Schema = z.strictObject(currentProtocol);
+export const capabilitiesV4Schema = z.strictObject(currentProtocol);
 const inlineToml = nonempty.refine(text => !oversizedToml(text), "TOML exceeds 256 KiB");
 const inlineBatch = guardedBatch({ toml: inlineToml })
   .refine(validTargets, "Invalid or duplicate targets")
@@ -201,33 +203,34 @@ const inlineBatch = guardedBatch({ toml: inlineToml })
     "New episode GUID must be a UUIDv4 URN");
 const fitsEnvelope = (data: unknown) => new TextEncoder().encode(JSON.stringify(data)).length <= MAX_REQUEST_BYTES;
 function ordinaryBatch(payload: z.infer<typeof inlineBatch>) {
-  return payload.episodes.every(item => item.mode !== "create" || !item.imported);
+  return payload.episodes.every(item => !item.artwork && (item.mode !== "create" || !item.imported));
 }
 const importGuardMessage = "Imported identities require import_only=true";
-export const previewV3Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch })
+export const previewV4Schema = z.strictObject({ ...currentProtocol, payload: inlineBatch })
   .refine(data => ordinaryBatch(data.payload), importGuardMessage)
   .refine(fitsEnvelope, "Preview exceeds 1 MiB");
-export const metadataV3Schema = z.strictObject({
+export const metadataV4Schema = z.strictObject({
   ...base, ...currentProtocol, rebuild: largePublication.optional(), import_only: z.literal(true).optional(), action: z.literal("metadata.batch"), payload: inlineBatch,
-}).refine(data => data.import_only || ordinaryBatch(data.payload), importGuardMessage)
+}).refine(data => data.import_only ? data.payload.episodes.length <= 20 : ordinaryBatch(data.payload), importGuardMessage)
   .refine(fitsEnvelope, "Mutation exceeds 1 MiB");
-export type MetadataV3 = z.infer<typeof metadataV3Schema>;
+export type MetadataV4 = z.infer<typeof metadataV4Schema>;
 
-export const mutationV3Schema = z.union([metadataV3Schema, ...assetAndDeleteOperations(MANAGEMENT_PROTOCOL),
+export const mutationV4Schema = z.union([metadataV4Schema, ...assetAndDeleteOperations(MANAGEMENT_PROTOCOL),
   z.strictObject({...base,...currentProtocol,action:z.literal("delivery.set"),payload:z.strictObject({target_base:nonempty,confirmed:z.literal(true)})})]);
-export type MutationV3 = z.infer<typeof mutationV3Schema>;
+export type MutationV4 = z.infer<typeof mutationV4Schema>;
 
 const targetHash = z.strictObject({ episode_id: id.nullable(), sha256: digest });
-export const metadataResultV3Schema = z.strictObject({
+export const metadataResultV4Schema = z.strictObject({
   ...currentProtocol, operation_id: uuid, acceptance: z.enum(["accepted", "already_accepted", "unchanged"]),
   accepted_revision: positive, targets: z.array(targetHash), validation_issues: z.array(issue),
   delivery: z.enum(["applied", "scheduled", "pending", "blocked", "failed"]),
 });
-const pageV3 = { ...currentProtocol, show_id: showId, revision: positive, next_cursor: nonempty.nullable() };
-export const snapshotV3Schema = z.strictObject({
-  ...pageV3, entries: z.array(z.discriminatedUnion("deleted", [
+const pageV4 = { ...currentProtocol, show_id: showId, revision: positive, next_cursor: nonempty.nullable() };
+export const snapshotV4Schema = z.strictObject({
+  ...pageV4, entries: z.array(z.discriminatedUnion("deleted", [
     targetHash.extend({ deleted: z.literal(false), toml: inlineToml,
       guid: nonempty.optional(), is_permalink: z.boolean().optional(),
+      artwork: image.pick({logical_name:true, facts:true}).extend({ ref: objectRefSchema, kind: z.literal("cover") }).nullish(),
       media: z.discriminatedUnion("kind", [
         z.strictObject({ kind: z.literal("audio"), ref: objectRefSchema, facts: assetAndDeleteOperations(MANAGEMENT_PROTOCOL)[0].shape.payload.shape.facts }),
         z.strictObject({ kind: z.literal("cover"), ref: objectRefSchema, logical_name: nonempty, facts: assetAndDeleteOperations(MANAGEMENT_PROTOCOL)[1].shape.payload.shape.facts }),
@@ -235,38 +238,38 @@ export const snapshotV3Schema = z.strictObject({
     z.strictObject({ episode_id: id.nullable(), deleted: z.literal(true) }),
   ])),
 }).refine(fitsEnvelope, "Snapshot exceeds 1 MiB");
-export const checkV3Schema = z.strictObject({
+export const checkV4Schema = z.strictObject({
   delivery_base: nonempty.optional(), previous_delivery_base: nonempty.nullable().optional(),
   pending_delivery_base: nonempty.nullable().optional(), delivery_paths: z.array(nonempty).optional(),
   outcomes: z.array(z.looseObject({ target: nonempty, state: z.enum(["pending","applied","blocked","failed"]),
     notification: z.enum(["unconfigured","pending","accepted","failed"]).nullish(),
     error: z.looseObject({ code: nonempty, message: z.string() }).nullish() })).optional(),
   cleanup_claims: z.array(z.strictObject({ object_key: nonempty, claim_operation_id: nonempty.nullable() })).optional(),
-  ...pageV3, issues: z.array(issue), probes: safeInteger.max(MAX_MEDIA_PROBES), incomplete: z.boolean(),
+  ...pageV4, issues: z.array(issue), probes: safeInteger.max(MAX_MEDIA_PROBES), incomplete: z.boolean(),
 }).refine(fitsEnvelope, "Diagnostics exceed 1 MiB");
 
 const hold = { ...currentProtocol, hold_id: uuid };
 const start = { ...currentProtocol, action: z.literal("start"), confirmed: z.literal(true) };
-export const restoreV3Schema = z.union([
+export const restoreV4Schema = z.union([
   z.strictObject({ ...start, bookmark: nonempty }),
   z.strictObject({ ...start, time: z.iso.datetime({ offset: true }) }),
   z.strictObject({ ...currentProtocol, action: z.literal("status") }),
   z.strictObject({ ...hold, action: z.enum(["undo", "cancel"]), confirmed: z.literal(true) }),
 ]);
 const attempt = { ...hold, attempt_id: uuid, revision: positive, evaluation_time_ms: safeInteger };
-export const rebuildV3Schema = z.discriminatedUnion("action", [
+export const rebuildV4Schema = z.discriminatedUnion("action", [
   z.strictObject({ ...hold, action: z.literal("preview") }),
   z.strictObject({ ...attempt, action: z.enum(["verify", "copy"]), offset: safeInteger }),
   z.strictObject({ ...attempt, action: z.literal("reset"), confirm_publication: z.literal(true), confirm_downtime: z.literal(true) }),
   z.strictObject({ ...attempt, action: z.literal("finalize") }),
 ]);
 const recoveryAction = z.enum(["start", "status", "undo", "cancel", "preview", "verify", "reset", "copy", "finalize"]);
-export const holdV3Schema = z.strictObject({
+export const holdV4Schema = z.strictObject({
   ...hold, mode: z.enum(["pitr", "current"]), undo_available: z.boolean(),
   outcome: z.enum(["restart_pending", "unapplied", "applied", "unknown", "current"]),
   allowed_actions: z.array(recoveryAction),
 });
-export const recoveryErrorV3Schema = z.strictObject({
+export const recoveryErrorV4Schema = z.strictObject({
   ...currentProtocol, code: z.enum(["restart_pending", "unknown_outcome", "undo_unavailable", "stale_attempt", "verification_incomplete", "consent_required"]),
   message: nonempty, next_action: recoveryAction,
 });

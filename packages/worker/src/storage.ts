@@ -7,22 +7,7 @@ export class CreationCollision extends IdentityConflict {
 }
 export class SnapshotChanged extends Error {}
 export class SnapshotNotFound extends Error {}
-// Independent of the management protocol. Fresh databases use the same upgrade path.
-const STORAGE_SCHEMA = 3;
-
-function upgradeSchema2(sql: SqlStorage) {
-  // GUIDs belong to the immutable Episode identity shared by every version.
-  sql.exec("ALTER TABLE episodes ADD COLUMN guid_permalink INTEGER NOT NULL DEFAULT 0 CHECK(guid_permalink IN (0,1))");
-  sql.exec("UPDATE source_assets SET mime='audio/mpeg' WHERE kind='audio' AND registered_at_ms IS NOT NULL AND mime IS NULL");
-  sql.exec(`CREATE TABLE show_transfer (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    state TEXT NOT NULL CHECK(state IN ('normal','forwarding','finishing','stopped')),
-    destination TEXT, rule_ref TEXT, pending TEXT CHECK(pending IN ('start','cancel','finish')),
-    operation_id TEXT NOT NULL, expected_revision INTEGER NOT NULL,
-    withdrawal TEXT CHECK(withdrawal IN ('pending','applied','failed')), last_receipt TEXT
-  )`);
-  sql.exec("UPDATE schema_meta SET schema_version=? WHERE singleton=1", STORAGE_SCHEMA);
-}
+const STORAGE_SCHEMA = 4;
 
 export function initializeSchema(storage: DurableObjectStorage): void {
   storage.transactionSync(() => {
@@ -35,8 +20,7 @@ export function initializeSchema(storage: DurableObjectStorage): void {
         "SELECT schema_version FROM schema_meta WHERE singleton=1"
       ).toArray()[0]?.schema_version : undefined;
       if (version === STORAGE_SCHEMA) return;
-      if (version !== 2) throw new Error(`Unsupported storage schema ${version ?? "missing"}. Schema 1 requires a fresh deployment.`);
-      return upgradeSchema2(sql);
+      throw new Error(`Unsupported storage schema ${version ?? "missing"}. Schema 4 requires a fresh deployment.`);
     }
 
     sql.exec("CREATE TABLE schema_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1), schema_version INTEGER NOT NULL)");
@@ -74,12 +58,14 @@ export function initializeSchema(storage: DurableObjectStorage): void {
       episode_id TEXT NOT NULL, revision INTEGER NOT NULL, sha256 TEXT NOT NULL, accepted_at_ms INTEGER NOT NULL,
       publish INTEGER, title TEXT, description TEXT, published_at TEXT, timezone TEXT, instant_ms INTEGER,
       website TEXT, explicit INTEGER, episode_number INTEGER, season_number INTEGER, episode_type TEXT,
+      author TEXT, artwork TEXT, cover_object_key TEXT REFERENCES source_assets(object_key),
       audio_object_key TEXT REFERENCES source_assets(object_key), PRIMARY KEY(episode_id,revision)
     )`);
     sql.exec(`CREATE TABLE episodes (
       episode_id TEXT PRIMARY KEY, guid TEXT NOT NULL UNIQUE, current_revision INTEGER NOT NULL,
       published_revision INTEGER, deleted INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL CHECK(status IN ('draft','unpublished','scheduled','publishing','published','error')),
+      guid_permalink INTEGER NOT NULL DEFAULT 0 CHECK(guid_permalink IN (0,1)),
       FOREIGN KEY(episode_id,current_revision) REFERENCES episode_versions(episode_id,revision),
       FOREIGN KEY(episode_id,published_revision) REFERENCES episode_versions(episode_id,revision)
     )`);
@@ -96,7 +82,13 @@ export function initializeSchema(storage: DurableObjectStorage): void {
       verified_count INTEGER NOT NULL DEFAULT 0, confirmed_count INTEGER NOT NULL DEFAULT 0,
       CHECK(verified_count BETWEEN 0 AND expected_count), CHECK(confirmed_count BETWEEN 0 AND verified_count)
     )`);
-    sql.exec("INSERT INTO schema_meta VALUES (1,2)");
-    upgradeSchema2(sql);
+    sql.exec(`CREATE TABLE show_transfer (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+      state TEXT NOT NULL CHECK(state IN ('normal','forwarding','finishing','stopped')),
+      destination TEXT, rule_ref TEXT, pending TEXT CHECK(pending IN ('start','cancel','finish')),
+      operation_id TEXT NOT NULL, expected_revision INTEGER NOT NULL,
+      withdrawal TEXT CHECK(withdrawal IN ('pending','applied','failed')), last_receipt TEXT
+    )`);
+    sql.exec("INSERT INTO schema_meta VALUES (1,?)", STORAGE_SCHEMA);
   });
 }

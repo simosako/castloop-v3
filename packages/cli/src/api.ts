@@ -1,8 +1,8 @@
 import { UsageError } from "./errors";
-import { MANAGEMENT_PROTOCOL, episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV3Schema, metadataResultV3Schema, snapshotV3Schema, checkV3Schema, capabilitiesV3Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV3 as Operation, type RecoverRequest } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV4Schema, metadataResultV4Schema, snapshotV4Schema, checkV4Schema, capabilitiesV4Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV4 as Operation, type RecoverRequest } from "@castloop/domain";
 
-type SnapshotPage = ReturnType<typeof snapshotV3Schema.parse>;
-type Result = ReturnType<typeof metadataResultV3Schema.parse>;
+type SnapshotPage = ReturnType<typeof snapshotV4Schema.parse>;
+type Result = ReturnType<typeof metadataResultV4Schema.parse>;
 export type OperationResponse = Result & { acceptance: "accepted" | "already_accepted" };
 export class UncertainOperationError extends Error {}
 export class ManagementNotFoundError extends Error {}
@@ -45,7 +45,7 @@ export async function collectSnapshot(showId: string, getPage: (cursor?: string)
   let cursor: string | undefined, revision: number | undefined;
   let last = "";
   do {
-    const page = snapshotV3Schema.parse(await getPage(cursor));
+    const page = snapshotV4Schema.parse(await getPage(cursor));
     if (page.show_id !== showId || !page.entries.length) throw new Error("Invalid snapshot page");
     if (revision !== undefined && revision !== page.revision) throw new Error("Show changed during pull; run pull again");
     revision = page.revision;
@@ -92,7 +92,7 @@ export async function fetchCheck(origin: string, token: string, showId: string, 
     const response = await transport(url, {headers:{Authorization:`Bearer ${token}`, "Castloop-Protocol": String(MANAGEMENT_PROTOCOL)}, redirect:"error"});
     const raw = await boundedJson(response);
     if (!response.ok) throw new Error(response.status===409 ? "Show changed. Run check again." : "Check request failed (HTTP "+response.status+")");
-    const page = checkV3Schema.parse(raw);
+    const page = checkV4Schema.parse(raw);
     if (page.show_id!==showId || !page.delivery_base || !page.delivery_paths || !page.outcomes || !page.cleanup_claims ||
         !page.delivery_paths.every(p=>p.startsWith("/"+showId+"/"))) throw new Error("Invalid check page");
     result ??= {protocol_version:MANAGEMENT_PROTOCOL,show_id:showId,revision:page.revision,delivery_base:page.delivery_base,
@@ -273,7 +273,7 @@ export function submitOperation(origin: string, token: string, showId: string, i
 export function submitOperation(origin: string, token: string, showId: string, input: Operation, transport?: Transport, retry?: boolean): Promise<SubmissionResult>;
 /** Do not treat a connection failure or an invalid response as a rejected mutation. */
 export async function submitOperation(origin: string, token: string, showId: string, input: Operation, transport: Transport = (url, options) => fetch(url, options), retry = false): Promise<SubmissionResult> {
-  const operation = mutationV3Schema.parse(input);
+  const operation = mutationV4Schema.parse(input);
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
@@ -292,7 +292,7 @@ export async function submitOperation(origin: string, token: string, showId: str
     if (typeof issue?.code === "string" && typeof issue.message === "string") throw new RejectedOperationError(issue.message, response.status, issue.code, typeof issue.path === "string" ? issue.path : "", result.operation_id === operation.operation_id);
   }
   if (response.status === 409 && result.acceptance === "uncertain") throw new UncertainOperationError("Receipt displaced. Inspect the remote state and pull before editing.");
-  const parsed = metadataResultV3Schema.safeParse(result);
+  const parsed = metadataResultV4Schema.safeParse(result);
   const uncertain = () => new UncertainOperationError("Operation outcome is uncertain; retry the saved operation");
   if (!response.ok || !parsed.success || parsed.data.operation_id!==operation.operation_id) throw uncertain();
   const data = parsed.data;
@@ -328,12 +328,12 @@ export async function managementRequest(origin: string, token: string, show: str
 }
 
 function unsupportedWorker() {
-  return new RejectedOperationError("Use matching Castloop CLI and management Worker versions (protocol 3).", 501, "unsupported_worker");
+  return new RejectedOperationError("Use matching Castloop CLI and management Worker versions (protocol 4).", 501, "unsupported_worker");
 }
 
 export async function requireGuards(origin: string, token: string, show = "s-00000000") {
   const result = await managementRequest(origin, token, show, "capabilities");
-  if (!capabilitiesV3Schema.safeParse(result).success) throw unsupportedWorker();
+  if (!capabilitiesV4Schema.safeParse(result).success) throw unsupportedWorker();
 }
 
 export async function detail(origin: string, token: string, show: string, episode?: string) {

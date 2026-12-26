@@ -15,16 +15,16 @@ function inDatabase(run: (storage: DurableObjectStorage) => void | Promise<void>
   });
 }
 
-test("schema 3 initializes once and survives reopen", () => inDatabase(storage => {
+test("schema 4 initializes once and survives reopen", () => inDatabase(storage => {
   initializeSchema(storage);
   storage.sql.exec("INSERT INTO rebuild(singleton,hold_id,phase) VALUES (1,'active','pending')");
   initializeSchema(storage);
-  expect(storage.sql.exec("SELECT schema_version FROM schema_meta").one().schema_version).toBe(3);
+  expect(storage.sql.exec("SELECT schema_version FROM schema_meta").one().schema_version).toBe(4);
   expect(storage.sql.exec("SELECT hold_id FROM rebuild").one().hold_id).toBe("active");
 }));
 
 test("rejects schema 1, unknown and missing versions without writing", async () => {
-  for (const version of [1, 4, null]) await inDatabase(storage => {
+  for (const version of [1, 2, 3, 5, null]) await inDatabase(storage => {
     const sql = storage.sql;
     sql.exec("CREATE TABLE old_data(value TEXT)");
     sql.exec("INSERT INTO old_data VALUES ('preserve')");
@@ -120,37 +120,4 @@ test("snapshot counts UTF-8 and escaped bytes, preserving every entry across the
   expect(all).toHaveLength(8);
   expect(new Set(all.map(item => item.episode_id)).size).toBe(8);
   expect(all.at(-1)).toEqual({ episode_id: "e-00000006", deleted: true });
-}));
-
-test("upgrades populated v0.3.0 metadata in place and preserves it on reopen", () => inDatabase(async storage => {
-  initializeSchema(storage);
-  const sql = storage.sql;
-  // Recreate the v0.3.0 layout before inserting any records.
-  sql.exec("DROP TABLE show_transfer");
-  sql.exec("ALTER TABLE episodes DROP COLUMN guid_permalink");
-  sql.exec("UPDATE schema_meta SET schema_version=2");
-  const show = { schema_version: 1 as const, id: "s-01234567" };
-  const episode = { schema_version: 1 as const, id: "e-01234567", show_id: show.id };
-  const key = show.id + "/" + episode.id + "/_versions/" + crypto.randomUUID() + "/audio.mp3";
-  insertShowVersion(sql, { ...await prepareVersion(show, null), revision: 1, acceptedAt: 1 });
-  sql.exec(`INSERT INTO show_control(singleton,show_id,revision,current_revision,published_revision,delivery_base,last_receipt,accepted_at_ms)
-    VALUES(1,?,3,1,1,'https://example.org','{"response":{"protocol_version":2}}',3)`, show.id);
-  sql.exec(`INSERT INTO source_assets(object_key,kind,episode_id,size,etag,mime,duration_ms,registered_at_ms,stored_at_ms,state)
-    VALUES(?,'audio',?,100,'etag','audio/mpeg',500,2,2,'present')`, key, episode.id);
-  for (const revision of [2, 3])
-    insertEpisodeVersion(sql, { ...await prepareVersion({ ...episode, title: "Version " + revision }, key),
-      instantMs: null, revision, acceptedAt: revision });
-  sql.exec(`INSERT INTO episodes VALUES(?,'stable',3,2,0,'published')`, episode.id);
-  sql.exec("INSERT INTO delivery_refs VALUES(?,2,?,?)", episode.id, key, show.id + "/" + episode.id + "/audio.mp3");
-  const snapshot = () => ["show_control", "show_versions", "episode_versions", "source_assets", "delivery_refs"]
-    .map(table => sql.exec("SELECT * FROM " + table).toArray());
-  const before = snapshot();
-  for (let open = 0; open < 2; open++) {
-    initializeSchema(storage);
-    expect(snapshot()).toEqual(before);
-    expect(sql.exec("SELECT schema_version FROM schema_meta").one().schema_version).toBe(3);
-    expect(sql.exec("SELECT * FROM show_transfer").toArray()).toEqual([]);
-    expect(selectedEpisode(sql, episode.id, "published")).toMatchObject({ revision: 2, guid: "stable", isPermaLink: false, asset: key });
-    expect(selectedEpisode(sql, episode.id, "current")).toMatchObject({ revision: 3, guid: "stable", isPermaLink: false, asset: key });
-  }
 }));

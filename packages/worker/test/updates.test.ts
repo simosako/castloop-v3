@@ -23,7 +23,7 @@ for (const crossing of ["before", "overdue", "publishing", "published", "failed"
           ...(force ? { confirm_withdrawal: true as const } : {}),
         };
         const payload = { episodes: [edit] };
-        expect(await managementRead(f.storage, id, "preview", "", { protocol_version: 3, payload })).toMatchObject({
+        expect(await managementRead(f.storage, id, "preview", "", { protocol_version: 4, payload })).toMatchObject({
           changes: [{ consent: "none" }],
         });
         const op = { ...base(f.revision()), action: "metadata.batch" as const, payload };

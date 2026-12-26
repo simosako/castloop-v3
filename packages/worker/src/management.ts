@@ -2,7 +2,7 @@ import { largePublication } from "./candidate";
 import { audioFilename } from "@castloop/domain";
 import { checkBudget, RenderLimit } from "./candidate";
 import { MANAGEMENT_PROTOCOL, canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
-  previewV3Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
+  previewV4Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
   type EpisodeQuery, type EpisodeSummary } from "@castloop/domain";
 import { prepareMutation } from "./acceptance";
 import { selectedAsset } from "./assets";
@@ -112,7 +112,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
     return { ...base, observed_at_ms: observed, episodes: selected.slice(0, limit), next_cursor };
   }
   if (resource === "preview") {
-    const { payload } = previewV3Schema.parse(preview);
+    const { payload } = previewV4Schema.parse(preview);
     const plan = await prepareMutation(sql, showId, { protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(),
       expected_revision: control.revision, action: "metadata.batch", payload });
     if (showState(sql,showId)?.revision !== control.revision) throw new RevisionConflict("Show changed during preview");

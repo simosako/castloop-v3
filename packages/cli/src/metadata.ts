@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV3Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV3 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV4Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV4 as Operation } from "@castloop/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
@@ -265,7 +265,7 @@ export function prepareMetadataBatch(plan: ShowPushPlan,
     const paths = [plan.show?.path,...episodes.map(e=>e.file.path)].filter(Boolean);
     throw new UsageError("Metadata request exceeds 1 MiB. Reduce changed files: "+paths.join(", "));
   }
-  return metadataV3Schema.parse(operation);
+  return metadataV4Schema.parse(operation);
 }
 
 /** Preflight every targeted TOML before returning any upload plan. */

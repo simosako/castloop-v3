@@ -1,7 +1,7 @@
 import { frozen, feedRedirect, transferStatus, transition } from "./redirect";
 import { redirectRequestSchema } from "@castloop/domain";
 import { Recovery, RecoveryError } from "./restore";
-import { MANAGEMENT_PROTOCOL, restoreV3Schema, rebuildV3Schema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, restoreV4Schema, rebuildV4Schema } from "@castloop/domain";
 import { publish, preflightMigration, type Delivery } from "./publication";
 import { notifyFailures } from "./notification";
 import { recoverRequestSchema, type RecoverRequest } from "@castloop/domain";
@@ -17,7 +17,7 @@ import {
   cleanupClaimSchema,
   cleanupCompleteSchema,
   inventoryRegisterSchema,
-  mutationV3Schema,
+  mutationV4Schema,
   showIdPattern,
   type CleanupClaim,
   type CleanupComplete,
@@ -141,7 +141,7 @@ export class ShowDO extends DurableObject<Env> {
       return {
         ok: false as const,
         code: "unsupported_data_version",
-        message: "Unsupported Show data. Expected storage schema 2 or 3.",
+        message: "Unsupported Show data. Expected storage schema 4. Use a fresh deployment.",
       };
     const control = showState(this.ctx.storage.sql, showId);
     if (!control) return null;
@@ -163,7 +163,7 @@ export class ShowDO extends DurableObject<Env> {
         ok: false as const,
         status: 409,
         code: "unsupported_data_version",
-        message: "Unsupported Show data. Expected storage schema 2 or 3.",
+        message: "Unsupported Show data. Expected storage schema 4. Use a fresh deployment.",
       };
     try {
       return { ok: true as const, data: versionSnapshot(this.ctx.storage, showId, cursor) };
@@ -290,11 +290,11 @@ export class ShowDO extends DurableObject<Env> {
       if (frozen(this.ctx.storage.sql) && !(resource==="restore" && ["status","undo"].includes(String((body as {action:string}).action)) && session.held))
         throw new RecoveryError("Show frozen for transfer. If restored into a transfer, inspect restore status and undo.");
       if (resource === "restore" || (resource === "recover" && (body as { action: string })?.action === "current")) {
-        const input = resource === "restore" ? restoreV3Schema.parse(body) : { action: "current" as const };
+        const input = resource === "restore" ? restoreV4Schema.parse(body) : { action: "current" as const };
         const data = await session.control(input, () => this.ctx.abort("PITR requested"));
         return { ok: true as const, data };
       }
-      const data = await session.step(rebuildV3Schema.parse(body), resource === "recover" ? "current" : "pitr");
+      const data = await session.step(rebuildV4Schema.parse(body), resource === "recover" ? "current" : "pitr");
       return { ok: true as const, data };
     } catch (e) {
       if (e instanceof RecoveryError) return { ok: false as const, code: e.code, next: e.next, message: e.message };
@@ -347,7 +347,7 @@ export class ShowDO extends DurableObject<Env> {
     try {
       if ((await this.session(showId)).held) throw new IdentityConflict("Restore hold. Inspect restore status.");
       if (frozen(this.ctx.storage.sql)) throw new IdentityConflict("Show frozen for transfer");
-      const request = mutationV3Schema.parse(raw);
+      const request = mutationV4Schema.parse(raw);
       const data = await acceptMutation(
         this.ctx.storage,
         this.env.MANAGEMENT_BUCKET,
@@ -486,26 +486,26 @@ export default {
       return Response.json({ protocol_version: MANAGEMENT_PROTOCOL }, { headers: { "Cache-Control": "no-store" } });
     }
     if (request.headers.get("Castloop-Protocol") !== String(MANAGEMENT_PROTOCOL))
-      return issue(409, "unsupported_client", "Use a matching Castloop CLI and Worker (protocol 3).");
+      return issue(409, "unsupported_client", "Use a matching Castloop CLI and Worker (protocol 4).");
     const scoped = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/(.+)$/.exec(url.pathname);
     if (scoped) {
       const [, showId, resource] = scoped;
       const stub = env.SHOWS.getByName(showId);
       try {
         if (!(await stub.compatible()))
-          return issue(409, "unsupported_data_version", "Unsupported Show data. Expected storage schema 2 or 3.");
+          return issue(409, "unsupported_data_version", "Unsupported Show data. Expected storage schema 4. Use a fresh deployment.");
         if (request.method==="POST" && resource==="redirect" && !url.search) {
           const result = await stub.transfer(showId,await readBoundedJson(request).catch(()=>null));
           return result.ok ? success(result.data) : issue(result.status,"transfer_conflict",result.message);
         }
         if (request.method === "POST" && ["recover", "restore", "restore-resume"].includes(resource) && !url.search) {
           const body = (await readBoundedJson(request).catch(() => null)) as Record<string, unknown> | null;
-          if (!body || body.protocol_version !== MANAGEMENT_PROTOCOL) return issue(400, "malformed_input", "Expected protocol 3");
+          if (!body || body.protocol_version !== MANAGEMENT_PROTOCOL) return issue(400, "malformed_input", "Expected protocol 4");
           if (resource !== "recover" || body.action) {
             const simple =
               Object.keys(body).length === 2 &&
               ((resource === "restore" && body.action === "bookmark") || (resource === "recover" && body.action === "current"));
-            if (!simple && !(resource === "restore" ? restoreV3Schema : rebuildV3Schema).safeParse(body).success)
+            if (!simple && !(resource === "restore" ? restoreV4Schema : rebuildV4Schema).safeParse(body).success)
               return issue(
                 400,
                 body.action === "reset" ? "consent_required" : "malformed_input",
@@ -679,7 +679,7 @@ export default {
           null,
         );
       }
-      const parsed = mutationV3Schema.safeParse(body);
+      const parsed = mutationV4Schema.safeParse(body);
       if (!parsed.success) return rejected(400, "malformed_input", "Invalid operation", null);
       try {
         const result = await env.SHOWS.getByName(mutation[1]!).operation(mutation[1]!, parsed.data, url.search === "?retry=1");

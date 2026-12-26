@@ -1,7 +1,7 @@
 import { largePublication } from "./candidate";
-import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV3Schema,
-  mutationV3Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
-  type Episode, type EpisodeStatus, type MutationV3, type ReadinessIssue, type Show } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV4Schema,
+  mutationV4Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
+  type Episode, type EpisodeStatus, type MutationV4, type ReadinessIssue, type Show } from "@castloop/domain";
 import { inspectUpload, registerUpload, selectedAsset } from "./assets";
 import { ensureShowPlaceholder } from "./objects";
 import { checkEpisodeCreations, checkSerialTransition, MissingConsent, releaseDecision, selectTarget,
@@ -9,7 +9,7 @@ import { checkEpisodeCreations, checkSerialTransition, MissingConsent, releaseDe
 import { CreationCollision, IdentityConflict, RevisionConflict, type MutationIssue } from "./storage";
 import { insertEpisodeVersion, insertShowVersion, prepareVersion, selectedEpisode, selectedShow } from "./versions";
 
-type Result = ReturnType<typeof metadataResultV3Schema.parse>;
+type Result = ReturnType<typeof metadataResultV4Schema.parse>;
 type Receipt = { fingerprint: string; response: Result };
 type Control = { show_id: string; revision: number; deleted: number; last_receipt: string | null };
 type Previous = NonNullable<ReturnType<typeof selectedEpisode>>;
@@ -23,7 +23,7 @@ function control(sql: SqlStorage, showId: string) {
   return row;
 }
 
-function lookup(row: Control | undefined, request: MutationV3, fingerprint: string): Result | null {
+function lookup(row: Control | undefined, request: MutationV4, fingerprint: string): Result | null {
   if (!row?.last_receipt) return null;
   const receipt: Receipt = JSON.parse(row.last_receipt);
   if (receipt.response.operation_id !== request.operation_id) return null;
@@ -60,7 +60,7 @@ function parseInput(text:string, target: Parameters<typeof parseMetadata>[1]) {
 }
 
 /** Parse and hash outside the write transaction. Only new media needs R2 inspection. */
-export async function prepareMutation(sql: SqlStorage, showId: string, op: MutationV3) {
+export async function prepareMutation(sql: SqlStorage, showId: string, op: MutationV4) {
   const batch = op.action === "metadata.batch" ? op.payload : null;
   const edit = batch?.show;
   const before = selectedShow(sql, "current");
@@ -122,7 +122,7 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
 
 type Plan = Awaited<ReturnType<typeof prepareMutation>>;
 
-function apply(sql: SqlStorage, op: MutationV3, plan: Plan, initialBase: string, object: R2Object | null,
+function apply(sql: SqlStorage, op: MutationV4, plan: Plan, initialBase: string, object: R2Object | null,
   revision: number, acceptedAt: number): Result {
   const { show, before, version, stop, items, issues } = plan;
   const batch = op.action === "metadata.batch" ? op.payload : null;
@@ -203,9 +203,9 @@ function apply(sql: SqlStorage, op: MutationV3, plan: Plan, initialBase: string,
 /** A revision change during preparation invalidates the whole plan, including carried-forward media.
  * Reprepare guarded text once against the latest selection. Media and deletions require the exact revision. */
 export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bucket, initialBase: string,
-  showId: string, input: MutationV3, replay = false, migrate?: (base:string)=>Promise<void>): Promise<Result> {
+  showId: string, input: MutationV4, replay = false, migrate?: (base:string)=>Promise<void>): Promise<Result> {
   if (!showIdPattern.test(showId)) throw new IdentityConflict("Invalid Show ID");
-  const op = mutationV3Schema.parse(input);
+  const op = mutationV4Schema.parse(input);
 
   const rebuilding = op.action === "metadata.batch" && op.rebuild;
   const importing = "import_only" in op && op.import_only;

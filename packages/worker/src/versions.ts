@@ -1,5 +1,5 @@
 import { selectedAsset } from "./assets";
-import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV3Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
+import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV4Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
   type Episode, type Show } from "@castloop/domain";
 
 import { IdentityConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
@@ -32,15 +32,15 @@ export function insertShowVersion(sql: SqlStorage, v: Stamp & { metadata: Show }
     v.revision, index, item.name, item.subcategory ?? null));
 }
 
-export function insertEpisodeVersion(sql: SqlStorage, v: Stamp & { metadata: Episode; instantMs: number | null }) {
+export function insertEpisodeVersion(sql: SqlStorage, v: Stamp & { metadata: Episode; instantMs: number | null; cover?: string | null }) {
   const m = v.metadata;
   sql.exec(`INSERT INTO episode_versions (
     episode_id, revision, sha256, accepted_at_ms, publish, title, description, published_at, timezone,
-    instant_ms, website, explicit, episode_number, season_number, episode_type, audio_object_key
-  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    instant_ms, website, explicit, episode_number, season_number, episode_type, audio_object_key, author, artwork, cover_object_key
+  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     m.id, v.revision, v.sha256, v.acceptedAt, bit(m.publish), m.title ?? null, m.description ?? null,
     publicationText(m.published_at), m.timezone ?? null, v.instantMs, m.website ?? null, bit(m.explicit),
-    m.episode_number ?? null, m.season_number ?? null, m.episode_type ?? null, v.asset);
+    m.episode_number ?? null, m.season_number ?? null, m.episode_type ?? null, v.asset, m.author ?? null, m.artwork ?? null, v.cover ?? null);
 }
 
 // SQL NULL means omitted. Preserve explicit false, zero-length text and empty containers.
@@ -67,7 +67,7 @@ export function selectedShow(sql: SqlStorage, selection: Selection): Version<Sho
 }
 
 export function selectedEpisode(sql: SqlStorage, episodeId: string, selection: Selection):
-  (Version<Episode> & { instantMs: number | null; guid: string; isPermaLink: boolean }) | null {
+  (Version<Episode> & { cover: string | null; instantMs: number | null; guid: string; isPermaLink: boolean }) | null {
   const pointer = selection === "current" ? "current_revision" : "published_revision";
   const row = sql.exec(`SELECT c.show_id, e.guid, e.guid_permalink, v.* FROM episodes e
     JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.${pointer}
@@ -78,15 +78,15 @@ export function selectedEpisode(sql: SqlStorage, episodeId: string, selection: S
 
 export function episodeFromRow(row: Row) {
   const episodeId = row.episode_id;
-  const data = fields(row, ["title", "description", "timezone", "website", "episode_number", "season_number", "episode_type"],
+  const data = fields(row, ["title", "description", "author", "artwork", "timezone", "website", "episode_number", "season_number", "episode_type"],
     ["publish", "explicit"]);
   if (typeof row.published_at === "string") data.published_at = publicationValue(row.published_at);
   const metadata = episodeSchema.parse({ schema_version: 1, id: episodeId, show_id: row.show_id, ...data });
-  return { metadata, revision: Number(row.revision), sha256: String(row.sha256), asset: row.audio_object_key as string | null,
+  return { metadata, revision: Number(row.revision), sha256: String(row.sha256), cover: row.cover_object_key as string | null, asset: row.audio_object_key as string | null,
     instantMs: row.instant_ms as number | null, guid: String(row.guid), isPermaLink: !!row.guid_permalink };
 }
 
-type Snapshot = ReturnType<typeof snapshotV3Schema.parse>;
+type Snapshot = ReturnType<typeof snapshotV4Schema.parse>;
 type Entry = Snapshot["entries"][number];
 
 export const episodePageSql = `SELECT c.show_id,e.deleted,e.guid,e.guid_permalink,v.* FROM episodes e
@@ -158,7 +158,9 @@ export function versionSnapshot(storage: DurableObjectStorage, showId: string, c
         if (!append({ episode_id: id, deleted: true }, !row.done)) break;
       } else {
         const episode = episodeFromRow(current);
-        if (!append({ episode_id: id, deleted: false, sha256: episode.sha256, toml: canonicalToml(episode.metadata),
+        const artwork = media(episode.cover);
+        if (artwork && artwork.kind !== "cover") throw new IdentityConflict("Invalid Episode cover");
+        if (!append({ artwork, episode_id: id, deleted: false, sha256: episode.sha256, toml: canonicalToml(episode.metadata),
           guid: episode.guid, is_permalink: episode.isPermaLink, media: media(episode.asset) }, !row.done)) break;
       }
     }

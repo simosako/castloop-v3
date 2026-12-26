@@ -8,7 +8,7 @@ import { inspectUpload, registerUpload, selectedAsset } from "../src/assets";
 import { readInventory, registerInventory } from "../src/inventory";
 import { claimMedia, completeMedia } from "../src/media-cleanup";
 import { ensureShowPlaceholder } from "../src/objects";
-import { canonicalToml, newGuid, publicationValue, type MetadataV3, type MutationV3 } from "@castloop/domain";
+import { canonicalToml, newGuid, publicationValue, type MetadataV4, type MutationV4 } from "@castloop/domain";
 import { acceptMutation } from "../src/acceptance";
 import { selectedEpisode, selectedShow } from "../src/versions";
 
@@ -33,7 +33,7 @@ async function put(key: string, data = "media") {
 async function audio(expected_revision: number) {
   const operation_id = crypto.randomUUID();
   const ref = await put(`${showId}/${episodeId}/_versions/${operation_id}/audio.mp3`);
-  return { action: "audio.set", operation_id, protocol_version: 3, expected_revision,
+  return { action: "audio.set", operation_id, protocol_version: 4, expected_revision,
     payload: { audio: ref, episode_id: episodeId, facts: { mime: "audio/mpeg", duration_ms: 1000 } } } as const;
 }
 
@@ -87,17 +87,17 @@ const show = { schema_version: 1, id: showId, title: "番組", description: "des
 const episode = { schema_version: 1 as const, show_id: showId, id: episodeId, title: "episode",
   description: "description", publish: true, published_at: publicationValue("2026-12-01T12:00:00") };
 const showToml = canonicalToml({ ...show, categories: [...show.categories] });
-const batch = (expected_revision: number, payload: MetadataV3["payload"]): MetadataV3 => ({
-  protocol_version: 3, operation_id: crypto.randomUUID(), expected_revision, action: "metadata.batch", payload
+const batch = (expected_revision: number, payload: MetadataV4["payload"]): MetadataV4 => ({
+  protocol_version: 4, operation_id: crypto.randomUUID(), expected_revision, action: "metadata.batch", payload
 });
 const create = () => batch(0, { show: { mode: "create", toml: showToml }, episodes: [] });
-function submit(storage: DurableObjectStorage, op: MutationV3, replay = false) {
+function submit(storage: DurableObjectStorage, op: MutationV4, replay = false) {
   return acceptMutation(storage, bucket, "https://example.test/", showId, op, replay);
 }
 async function artwork(expected_revision: number) {
   const operation_id = crypto.randomUUID();
   const cover = await put(`${showId}/_versions/${operation_id}/cover.png`);
-  return { protocol_version: 3, operation_id, expected_revision, action: "cover.set", payload: {
+  return { protocol_version: 4, operation_id, expected_revision, action: "cover.set", payload: {
     cover, logical_name: "cover.png", facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false }
   } } as const;
 }
@@ -191,7 +191,7 @@ test("logical deletion reserves identities, keeping assets until withdrawal succ
   const upload = await audio(3);
   await submit(storage, upload);
   const claim = () => claimMedia(storage, showId, crypto.randomUUID(), [upload.payload.audio, cover], 1, later);
-  await submit(storage, { protocol_version: 3, operation_id: crypto.randomUUID(), expected_revision: 4,
+  await submit(storage, { protocol_version: 4, operation_id: crypto.randomUUID(), expected_revision: 4,
     action: "episode.delete", payload: { episode_id: episodeId, confirmed: true } });
   expect(claim().claimed).toEqual([]);
   await expect(submit(storage, batch(5, add.payload))).rejects.toThrow("already in use");
@@ -199,7 +199,7 @@ test("logical deletion reserves identities, keeping assets until withdrawal succ
     toml: canonicalToml({ ...episode, id: "e-12345678" }) }] }))).rejects.toThrow("GUID");
   sql.exec("UPDATE publication_outcomes SET state='applied' WHERE target=?", episodeId);
   expect(claim().claimed).toEqual([upload.payload.audio]);
-  await submit(storage, { protocol_version: 3, operation_id: crypto.randomUUID(), expected_revision: 5,
+  await submit(storage, { protocol_version: 4, operation_id: crypto.randomUUID(), expected_revision: 5,
     action: "show.delete", payload: { confirmed: true } });
   expect(claim().claimed).toEqual([]);
   sql.exec("UPDATE publication_outcomes SET state='applied' WHERE target='show-withdrawal'");

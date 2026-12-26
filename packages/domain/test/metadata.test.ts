@@ -28,3 +28,10 @@ describe("metadata acceptance", () => {
     expect(newGuid()).toMatch(/^urn:uuid:/);
   });
 });
+
+test("Episode overrides are optional with safe names and XML text", () => {
+  const episode = {schema_version:1 as const, id:"e-01234567", show_id:"s-01234567"};
+  expect(episodeSchema.parse(episode)).toEqual(episode);
+  for (const author of ["  ","bad\x01"]) expect(episodeSchema.safeParse({...episode,author}).success).toBe(false);
+  for (const artwork of ["../pic.jpg","pic.gif","/pic.png"]) expect(episodeSchema.safeParse({...episode,artwork}).success).toBe(false);
+});

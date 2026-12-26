@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { episodeIdPattern, showIdPattern } from "./identity";
+import { hasInvalidXmlCharacters } from "./xml-characters";
 import { Temporal } from "./toml";
 
 const showId = z.string().regex(showIdPattern);
@@ -24,6 +25,8 @@ export const showSchema = z.strictObject({
 export const episodeSchema = z.strictObject({
   schema_version: z.literal(1), id: episodeId, show_id: showId,
   publish: z.boolean().optional(), title: text, description: text,
+  author: z.string().refine(value => !!value.trim() && !hasInvalidXmlCharacters(value), "Invalid Episode author").optional(),
+  artwork: z.string().regex(/^[^/\\\x00-\x1f]+\.(?:jpe?g|png)$/i).refine(value => !hasInvalidXmlCharacters(value)).optional(),
   published_at: dateTime.optional(), timezone: text, website: text,
   explicit: z.boolean().optional(), episode_number: positiveInteger.optional(),
   season_number: positiveInteger.optional(), episode_type: z.enum(["full", "bonus", "trailer"]).optional(),

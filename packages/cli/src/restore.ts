@@ -1,4 +1,4 @@
-import { MANAGEMENT_PROTOCOL, showIdPattern, holdV3Schema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, showIdPattern, holdV4Schema } from "@castloop/domain";
 import { managementRequest, requireGuards } from "./api";
 import { readConfig, readSecrets, credentialsDirectory } from "./config";
 import { confirmAction, CancelledOperation } from "./operations";
@@ -45,7 +45,7 @@ export async function recoveryCommand(show: string, mode: "restore" | "restore-r
     if (options.status) return report(before);
     const action = cancel ? "cancel" : undo ? "undo" : "start";
     await confirm(`${action} recovery of ${show} ${time ?? bookmark ?? ""}? Updates and alarms pause during recovery.`);
-    const body = undo || cancel ? { hold_id: holdV3Schema.parse(before).hold_id } : { time, bookmark };
+    const body = undo || cancel ? { hold_id: holdV4Schema.parse(before).hold_id } : { time, bookmark };
     try {
       return report(await post("restore", { action, confirmed: true, ...body }));
     } catch (error) {
@@ -56,7 +56,7 @@ export async function recoveryCommand(show: string, mode: "restore" | "restore-r
       throw Error(`Rewind unconfirmed. Run castloop restore ${show} --status before retrying. ${String(error)}`);
     }
   }
-  const hold = holdV3Schema.parse(mode === "recover" ? await post(mode, { action: "current" }) : await status());
+  const hold = holdV4Schema.parse(mode === "recover" ? await post(mode, { action: "current" }) : await status());
   if (!hold.allowed_actions.includes("preview")) throw Error("Check restore status before proceeding");
   const preview = await post(mode, { action: "preview", hold_id: hold.hold_id });
   const { hold_id, attempt_id, revision, evaluation_time_ms, expected_count } = preview;

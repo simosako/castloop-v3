@@ -428,8 +428,8 @@ delivery_bucket = "test-delivery"`;
     expect(updated).toContain(firstItem.episode_id+"/audio.m4a");
     const transfer = async (body:object) => {
       const response = await fetch(origin+"/v1/shows/"+show+"/redirect",{method:"POST",headers:{
-        Authorization:"Bearer local-integration-token","Castloop-Protocol":"3","Content-Type":"application/json"},
-        body:JSON.stringify({show_id:show,protocol_version:3,...body})});
+        Authorization:"Bearer local-integration-token","Castloop-Protocol":"4","Content-Type":"application/json"},
+        body:JSON.stringify({show_id:show,protocol_version:4,...body})});
       expect(response.status).toBe(200);
       return await response.json() as {revision:number};
     };

@@ -1,9 +1,9 @@
-import { isAudioMime, audioFilename, canonicalJson, objectRefSchema, type MutationV3, type ObjectRef } from "@castloop/domain";
+import { isAudioMime, audioFilename, canonicalJson, objectRefSchema, type MutationV4, type ObjectRef } from "@castloop/domain";
 import { mediaOwner } from "./source-ownership";
 import { verifySourceRef } from "./objects";
 import { IdentityConflict } from "./storage";
 
-type Upload = Extract<MutationV3, { action: "audio.set" | "cover.set" }>;
+type Upload = Extract<MutationV4, { action: "audio.set" | "cover.set" }>;
 export type AssetRow = {
   object_key: string; kind: "audio" | "cover"; episode_id: string | null; operation_id: string;
   size: number; etag: string; sha256: string | null; mime: string | null; duration_ms: number | null;
