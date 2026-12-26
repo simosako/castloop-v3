@@ -8,6 +8,18 @@ On the protocol 4 branch, the domain, CLI, management and delivery suites passed
 
 An offline replay of the [Spotify trial](#spotify-import-and-playback-on-2026-12-26) used the saved RSS and media in a new directory with all external requests disabled. The 36 Episodes needed one Show image request and no Episode image requests. There were zero errors and zero warnings. Two informational notices reported HTML conversion for Episodes 20 and 19 at RSS positions 17 and 18. The original podcast was untouched.
 
+Both disposable Cloudflare runs passed. The smoke run observed the scheduled item after 1.848 seconds. It verified the credit and image bytes, withdrawal, republication, audio changes, private import and feed forwarding through retirement. An accepted audio change needed one recovery. The isolated recovery run on `aa933b1` observed the item after 2.041 seconds. It verified bookmark rewind, undo, restored credits, image and audio bytes, and a 114,688-byte SQLite download.
+
+| Free account exercise with synthetic assets | Observed wall time |
+| --- | --- |
+| Stage and register 20 Episode covers, two batches | 1.142 s and 1.076 s |
+| Publish 50 Episodes with 101 media objects | 27.228 s |
+| Decline then confirm a rebuild for 51 Episodes with 103 media objects | 24.846 s |
+
+The last measurement excludes a 39-second pause after stopping the archive and staging Episode 51. Both feeds contained all expected GUIDs. The test compared the last Episode's audio, credit and artwork and ran a full check after the rebuild.
+
+Earlier overlapping runs encountered an unconfirmed feed purge during redirect, an interrupted rebuild and failed delivery after audio acceptance. Shared purge pressure is plausible. The exact cause of the first rebuild interruption was unavailable. The Worker now identifies unconfirmed purges during reset and finalization. All attempts verified removal of test Workers, namespaces and buckets.
+
 ## SQLite metadata verification
 
 Use a clean persistence directory with the [schema 2 implementation](designs/metadata-storage.md). The earlier schema 1 measurements and historical export tests below are retained for comparison. For current recovery instructions see [migration and restore](migration-and-restore.md).
