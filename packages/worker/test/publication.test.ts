@@ -175,3 +175,59 @@ test("one missing scheduled image blocks just that release",()=>fixture(async f=
     expect(await feed()).toContain(bad);
   } finally { clock.mockRestore(); }
 }));
+
+for (const operation of ["unpublish", "delete", "withdraw replacement", "withdraw with invalid Show", "retry purge"] as const)
+  test(operation + " clears uncommitted public copies after a hard interruption", () =>
+    fixture(async (f) => {
+      await f.create();
+      await f.audio();
+      const source = await f.artwork();
+      const prefix = id + "/" + ep + "/";
+      const audio = prefix + "audio.mp3";
+      const cover = prefix + "covers/" + "c".repeat(64) + ".png";
+      const bucket = env.DELIVERY_BUCKET;
+      await bucket.put(audio, "audio");
+      await bucket.put(cover, "image");
+      // Simulate termination after copying but before committing references or recording failure.
+      f.sql.exec("DELETE FROM delivery_refs WHERE target=?", "cover/" + ep);
+      if (operation !== "withdraw replacement") {
+        f.sql.exec("DELETE FROM delivery_refs WHERE target=?", ep);
+        f.sql.exec("UPDATE episodes SET status='publishing',published_revision=NULL");
+      } else {
+        f.sql.exec("UPDATE episodes SET published_revision=current_revision-1");
+      }
+      f.sql.exec("UPDATE publication_outcomes SET state='pending',record_json=json_set(record_json,'$.state','pending') WHERE target=?", ep);
+      if (operation === "withdraw with invalid Show") {
+        expect((await f.editShow(showText.replace("Test", ""))).delivery).toBe("blocked");
+      }
+      const instance = f.instance as unknown as { env: Env };
+      const bindings = instance.env;
+      const purged: string[] = [];
+      instance.env = Object.assign(Object.create(bindings), {
+        DELIVERY_SERVICE: { async purge(paths: string[]) {
+          purged.push(...paths);
+          if (operation === "retry purge" && purged.length === 1) throw Error("purge unavailable");
+        } },
+      });
+      try {
+        const result = operation === "delete"
+          ? await f.submit({ action: "episode.delete", payload: { episode_id: ep, confirmed: true } })
+          : await f.edit(text().replace("publish=true", "publish=false") + '\nartwork="custom.png"');
+        if (operation === "retry purge") {
+          expect(result.delivery).toBe("failed");
+          expect(await bucket.head(cover)).toBeNull();
+          expect(await f.recover(ep)).toMatchObject({ data: { delivery: "applied" } });
+          expect(purged.filter(path => path === "/" + prefix)).toHaveLength(2);
+        } else {
+          expect(result.delivery).toBe("applied");
+        }
+        for (const key of [audio, cover]) {
+          expect(await bucket.head(key)).toBeNull();
+          expect(purged).toContain("/" + prefix);
+        }
+        expect(await feed()).not.toContain(ep);
+        expect(await env.MANAGEMENT_BUCKET.head(source)).toBeTruthy();
+      } finally {
+        instance.env = bindings;
+      }
+    }));

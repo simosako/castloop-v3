@@ -238,7 +238,7 @@ export async function publish(
   if (prior?.state === "failed" && trigger === "acceptance" && !stopped) {
     const pending = sql
       .exec(
-        "SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision JOIN publication_outcomes o ON o.target=e.episode_id WHERE (e.published_revision IS NOT NULL OR o.state='failed') AND (e.deleted OR v.publish IS NOT 1)",
+        "SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision JOIN publication_outcomes o ON o.target=e.episode_id WHERE (e.published_revision IS NOT NULL OR o.state IN ('failed','pending')) AND (e.deleted OR v.publish IS NOT 1)",
       )
       .toArray();
     if (!pending.length) return "failed";
@@ -261,6 +261,7 @@ export async function publish(
       enabled = !c.historical;
       const copies: CopyItem[] = [];
       const removePaths: string[] = [];
+      const withdrawn: string[] = [];
       const retired: string[] = [];
       const previous = sql
         .exec<{ object_key: string; public_path: string }>("SELECT object_key,public_path FROM delivery_refs WHERE target='cover'")
@@ -310,12 +311,19 @@ export async function publish(
             touched.add(d.id);
           }
           if (d.prior !== d.revision || d.status !== "published") touched.add(d.id);
+        } else if (d.state === "withdraw") {
+          // A copy may have finished before delivery_refs were committed. Pending
+          // withdrawals need one sweep, even when the first release never completed.
+          if (refs.has(d.id) || old || d.outcome === "pending" || d.outcome === "failed" || d.status === "error") {
+            withdrawn.push(id + "/" + d.id);
+            touched.add(d.id);
+          }
         } else if (refs.has(d.id) || d.outcome === "failed" || d.status === "error" || trigger === "recover") {
-          if (old || d.outcome==="failed" || (d.status==="error" && d.state==="withdraw")) {
-            const prefix = id+"/"+d.id+"/covers/";
-            let cursor:string|undefined;
+          if (old || d.outcome === "failed") {
+            const prefix = id + "/" + d.id + "/covers/";
+            let cursor: string | undefined;
             do {
-              const page:R2Objects = await bucket.list({prefix,cursor});
+              const page: R2Objects = await bucket.list({ prefix, cursor });
               for (const obj of page.objects) if (obj.key.startsWith(prefix)) removePaths.push(obj.key);
               cursor = page.truncated ? page.cursor : undefined;
             } while (cursor);
@@ -333,11 +341,14 @@ export async function publish(
       await verifyMedia(env,id,copies.filter(item=>item.path.split("/").length===3));
       removePaths.push(...copies.map((i) => i.path));
       stage = "remove";
+      for (const prefix of withdrawn) await clearPrefix(bucket, prefix);
       await remove(bucket, removePaths);
       stage = "copy";
       await copyMedia(env, copies);
       stage = "media_purge";
-      if (removePaths.length) await purge(removePaths.length > 25 ? ["/" + id + "/"] : removePaths.map((p) => "/" + p));
+      // Purge the entire Episode even on retry after a successful delete and failed purge.
+      const mediaPaths = [...removePaths, ...withdrawn.map(prefix => prefix + "/")];
+      if (mediaPaths.length) await purge(mediaPaths.length > 25 ? ["/" + id + "/"] : mediaPaths.map((p) => "/" + p));
       stage = "write_feed";
       await writeFeed(env, c);
       stage = "feed_purge";

@@ -1,6 +1,6 @@
 import { publicAudioMime, configuredHttpsOrigin } from "@castloop/domain";
 
-const pathPattern = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/(?:e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.(?:mp3|aac|m4a)|e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/covers\/[0-9a-f]{64}\.(?:jpg|png)|covers\/[A-Za-z0-9_-]+\.(?:jpg|png)|feed\.xml)?$/;
+const pathPattern = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/(?:e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/|e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.(?:mp3|aac|m4a)|e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/covers\/[0-9a-f]{64}\.(?:jpg|png)|covers\/[A-Za-z0-9_-]+\.(?:jpg|png)|feed\.xml)?$/;
 
 /** A restored active show may use only origins configured in this installation. */
 export function configuredRestoreOrigins(current: string, pending: string | null, workersOrigin: string, customOrigin: string): boolean {

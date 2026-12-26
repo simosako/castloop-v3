@@ -3,7 +3,7 @@ const id = "[0-9abcdefghjkmnpqrstvwxyz]{8}";
 const showPath = `s-${id}`;
 const episodePath = `e-${id}`;
 const filePath = new RegExp(`^/(${showPath})/(?:feed\\.xml|${episodePath}/audio\\.(?:mp3|m4a|aac)|${episodePath}/covers/[0-9a-f]{64}\\.(?:jpg|png)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
-const purgePath = new RegExp(`^/${showPath}/(?:${episodePath}/audio\\.(?:mp3|m4a|aac)|${episodePath}/covers/[0-9a-f]{64}\\.(?:jpg|png)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png)|feed\\.xml)?$`);
+const purgePath = new RegExp(`^/${showPath}/(?:${episodePath}/|${episodePath}/audio\\.(?:mp3|m4a|aac)|${episodePath}/covers/[0-9a-f]{64}\\.(?:jpg|png)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png)|feed\\.xml)?$`);
 const cacheControl = "public, max-age=0, s-maxage=2592000, must-revalidate";
 
 export function isAllowedPurgePrefix(path: string): boolean {

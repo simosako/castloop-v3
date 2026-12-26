@@ -50,8 +50,8 @@ test("rejects private or invalid paths and prevents caching error responses", as
 });
 
 test("restricts internal cache purge to permitted show and media prefixes", () => {
-  for (const path of ["/s-01234567/", "/s-01234567/feed.xml", `/${key}`, "/s-01234567/covers/42.jpg"]) expect(isAllowedPurgePrefix(path)).toBe(true);
-  for (const path of ["/", "/s-01234567", "/s-01234567/_versions/", "https://example.test/s-01234567/", "/s-01234567/feed.xml?x=1"]) expect(isAllowedPurgePrefix(path)).toBe(false);
+  for (const path of ["/s-01234567/", "/s-01234567/e-01234567/", "/s-01234567/feed.xml", `/${key}`, "/s-01234567/covers/42.jpg"]) expect(isAllowedPurgePrefix(path)).toBe(true);
+  for (const path of ["/", "/s-01234567", "/s-01234567/e-01234567", "/s-01234567/_versions/", "https://example.test/s-01234567/", "/s-01234567/feed.xml?x=1"]) expect(isAllowedPurgePrefix(path)).toBe(false);
 });
 
 test("redirects only committed, configured show destinations and fails closed for missing or unavailable routing", async () => {

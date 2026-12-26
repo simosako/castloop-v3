@@ -94,7 +94,8 @@ export function prepareCandidate(
     !sql
       .exec(
         `SELECT 1 FROM episodes e JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
-    WHERE (e.deleted OR v.publish IS NOT 1) AND (e.published_revision IS NOT NULL OR e.status='error') AND (? IS NULL OR e.episode_id=?) LIMIT 1`,
+    LEFT JOIN publication_outcomes o ON o.target=e.episode_id
+    WHERE (e.deleted OR v.publish IS NOT 1) AND (e.published_revision IS NOT NULL OR e.status='error' OR o.state='pending') AND (? IS NULL OR e.episode_id=?) LIMIT 1`,
         target ?? null,
         target ?? null,
       )

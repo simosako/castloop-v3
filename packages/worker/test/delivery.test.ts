@@ -23,11 +23,12 @@ test("zone purge sends only allowed prefixes in batches without query strings", 
     calls.push({ url: String(input), headers: new Headers(init?.headers), prefixes: (JSON.parse(String(init?.body)) as { prefixes: string[] }).prefixes });
     return Response.json({ success: true, errors: [] });
   };
-  const paths = [feed, ...Array.from({ length: 100 }, (_, i) => `/s-01234567/covers/${i}.jpg`)];
+  const paths = [feed, "/s-01234567/e-01234567/", ...Array.from({ length: 99 }, (_, i) => `/s-01234567/covers/${i}.jpg`)];
   await purgeZonePaths(config, paths, transport);
   expect(calls.map(call => call.prefixes.length)).toEqual([100, 1]);
   expect(calls[0]!.url).toBe(`https://api.cloudflare.com/client/v4/zones/${config.zoneId}/purge_cache`);
   expect(calls[0]!.headers.get("authorization")).toBe("Bearer private-token");
+  expect(calls[0]!.prefixes[1]).toBe("podcasts.example.com/s-01234567/e-01234567/");
   expect(calls[0]!.prefixes[0]).toBe("podcasts.example.com/s-01234567/feed.xml");
 });
 
