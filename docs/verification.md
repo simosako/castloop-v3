@@ -475,3 +475,14 @@ The first run exposed stale workers.dev audio after retirement. R2 no longer con
 In a fresh deployment, both cached media URLs redirected to their custom equivalents after migration. The AAC-only feed retained the GUID and audio/aac type. One-byte range requests returned 206 with MISS then HIT. Both feed aliases returned 301 with the exact destination while audio and cover remained available. The trial verified blocked edits, missing-rule repair, interrupted cancellation and interrupted retirement. Immediately after restarting forwarding, one status probe saw HTTP 200 on the custom feed. A later status check confirmed the correct 301 without changing any state. On retirement both aliases returned 404 for feed, audio and cover.
 
 The second deployment started while the first was being removed, so its intermediate Cache Rule snapshot included the first temporary rule. Final verification compared the entire rule list with the original pre-test snapshot and found no changes. Both installations, DNS records, temporary rules and the newly created empty redirect ruleset were removed. The zone had no pre-existing Single Redirects, so coexistence with unrelated redirects remains covered by simulated tests.
+
+### Spotify import and playback on 2026-12-26
+
+We used the v0.4.0 Linux CLI and a disposable workers.dev installation to rehearse a migration from a real Spotify-hosted feed. The original host and subscriber routing stayed unchanged.
+
+- Local import and `check --local` succeeded for 36 MP3s and a 3000 × 3000 JPEG. The 75 warnings covered 37 author fields, 36 copies of the Show artwork URL and HTML link attributes in Episodes 19 and 20. Description text and link destinations survived conversion.
+- Private upload registered all 36 Episodes. A repeat skipped all 36 with zero unresolved items. Public requests returned 404 before publication. The first SQLite export lagged behind the live revision. A later export matched it. See the [recovery guide](migration-and-restore.md).
+- After Show publication, `check --delivery` passed. All 36 feed items retained their GUIDs, publication times, season and Episode numbers and audio lengths. The cover matched the local file. Some first range requests returned the entire file. On repeat, all 36 returned the requested 1 KiB and the bytes matched the local audio.
+- The administrator confirmed cover display, Show notes, playback and seeking in a podcast app. This rehearsal did not test switching existing subscribers to the new feed.
+
+After playback testing, we verified removal of the three Workers, Durable Object namespaces and both R2 buckets. The test feed returned HTTP 404.
