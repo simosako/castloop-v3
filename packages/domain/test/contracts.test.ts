@@ -79,5 +79,5 @@ test("management reads require explicit state and enforce page bounds", () => {
   const counts = { draft: 1, unpublished: 0, scheduled: 0, publishing: 0, published: 0, error: 0 };
   expect(showInfoSchema.safeParse({ ...common, counts, next_reservation: null }).success).toBe(true);
   expect(episodeInfoSchema.safeParse({ ...common, episode_id: episode.episode_id, status: "draft", guid: "test",
-    title: null, episode_number: null, published_at_ms: null, audio: null, audio_url: null }).success).toBe(true);
+    title: null, episode_number: null, published_at_ms: null, audio: null, author:{value:null,source:"show"}, artwork:{value:null,source:"show"}, audio_url: null }).success).toBe(true);
 });

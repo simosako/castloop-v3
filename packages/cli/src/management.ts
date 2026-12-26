@@ -15,6 +15,7 @@ import { UsageError } from "./errors";
 
 interface Options {
   json?: boolean; dryRun?: boolean; force?: boolean; yes?: boolean; ifHash?: string;
+  author?: string; clearAuthor?: boolean; clearArtwork?: boolean;
   title?: string; description?: string; descriptionFile?: string; at?: string;
   episodeId?: string; episodeNumber?: string; limit?: string; sort?: string; status?: string;
   search?: string; before?: string; after?: string;
@@ -23,8 +24,10 @@ interface Options {
 async function refreshDirect(root: string, origin: string, token: string, receipt: PendingOperation, result: SubmissionResult) {
   const { operation, show_id, local_hash } = receipt;
   if (local_hash === null) return "absent";
-  if (operation.action !== "metadata.batch" || !local_hash) return "skipped";
-  const episode = operation.payload.episodes[0];
+  if (!local_hash) return "skipped";
+  const episode = operation.action === "metadata.batch" ? operation.payload.episodes[0] :
+    operation.action === "cover.set" && operation.payload.episode_id ? operation.payload : undefined;
+  if (!episode && operation.action !== "metadata.batch") return "skipped";
   const revision = result.accepted_revision, ref = result.targets[0]!;
   const current = await detail(origin, token, show_id, episode?.episode_id);
   const path = join(root, show_id, episode ? episode.episode_id + "/episode.toml" : "show.toml");
@@ -176,7 +179,10 @@ async function manage(action: string, show: string, episode: string | undefined,
     if (!observed) {
       if (!opts.json) {
         printShow(current);
-        if ("episode_id" in current) console.log(current.status, episodeTime(current), current.episode_id);
+        if ("episode_id" in current) {
+          console.log(current.status, episodeTime(current), current.episode_id);
+          for (const field of ["author","artwork"] as const) console.log(field, current[field].value ?? "-", "("+current[field].source+")");
+        }
         else {
           const next = current.next_reservation;
           console.log("Next scheduled episode:", next ? [next.episode_id, episodeTime(next), next.title].join(" ") : "none");
@@ -197,7 +203,14 @@ async function manage(action: string, show: string, episode: string | undefined,
     let proposed_at_ms: number | null = null;
     if (action === "update") {
       const desc = await description(opts);
-      if (opts.title === undefined && desc === undefined) throw new UsageError("Supply a title or description");
+      if (opts.title === undefined && desc === undefined && opts.author === undefined && !opts.clearAuthor && !opts.clearArtwork)
+        throw new UsageError("Supply at least one update");
+      if (opts.author !== undefined) {
+        if (opts.clearAuthor || !opts.author.trim()) throw new UsageError("Specify a nonblank --author or --clear-author");
+        raw.author = opts.author.trim();
+      }
+      if (opts.clearAuthor) delete raw.author;
+      if (opts.clearArtwork) delete raw.artwork;
       if (opts.title !== undefined) raw.title = opts.title;
       if (desc !== undefined) raw.description = desc;
     } else {
@@ -239,7 +252,7 @@ async function manage(action: string, show: string, episode: string | undefined,
     const proposed_at = proposed_at_ms === null ? null : formatTime(proposed_at_ms);
     if (opts.dryRun) {
       if (!opts.json && proposed_at) console.log("Publication time:", proposed_at);
-      if (!opts.json) for (const c of preview.changes) console.log(c.fields.join(", "), "feed:", c.feed, "audio:", c.audio, "consent:", c.consent);
+      if (!opts.json) for (const c of preview.changes) console.log(c.fields.join(", "), "feed:", c.feed, "audio:", c.audio, "artwork:",c.artwork ?? "none", "consent:", c.consent);
       if (!opts.json) for (const issue of preview.validation_issues ?? []) console.error(issue.path,issue.message);
       return output({ ...preview, proposed_at_ms, proposed_at, toml },0,null,preview.validation_issues ?? []);
     }
@@ -300,6 +313,7 @@ export function registerManagement(shows: Command, episodes: Command) {
       if (action !== "info") cmd.option("--if-hash <sha256>").option("--dry-run");
       if (action === "schedule") cmd.requiredOption("--at <datetime>").option("--force");
       if (action === "update") cmd.option("--title <title>").option("--description <text>").option("--description-file <path>");
+      if (group === episodes && action === "update") cmd.option("--author <name>").option("--clear-author").option("--clear-artwork");
       if (group === shows && (action === "unpublish" || action === "publish")) cmd.option("--yes");
       if (group === shows) cmd.action((show: string, opts: Options) => manage(action, show, undefined, opts));
       else cmd.action((show: string, episode: string, opts: Options) => manage(action, show, episode, opts));

@@ -123,9 +123,11 @@ export const showInfoSchema = z.strictObject({
   next_reservation: episodeSummarySchema.extend({ status: z.literal("scheduled"), published_at_ms: safeInteger }).nullable(),
   issues: z.array(issue),
 });
+const effectiveField = z.strictObject({value:z.string().nullable(), source:z.enum(["show","episode"])});
 export const episodeInfoSchema = z.strictObject({
   protocol_version: z.literal(MANAGEMENT_PROTOCOL), ...showState, ...episodeSummarySchema.shape, toml: nonempty, guid: nonempty,
   audio: z.strictObject({ mime: z.enum(audioTypes), size: positive, duration_ms: positive }).nullable(),
+  author: effectiveField, artwork: effectiveField,
   audio_url: nonempty.nullable(), feed_url: nonempty.nullable(), issues: z.array(issue),
 });
 
@@ -168,7 +170,7 @@ const effect = z.enum(["none", "write", "remove"]);
 const largePublication = z.strictObject({ episodes: z.array(id), copies: positive });
 export const previewResponseSchema = z.strictObject({
   protocol_version: z.literal(MANAGEMENT_PROTOCOL), observed_at_ms: safeInteger, rebuild: largePublication.optional(), changes: z.array(z.strictObject({
-    episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect,
+    episode_id: id.nullable(), fields: z.array(nonempty), feed: effect, audio: effect, artwork: effect.optional(),
     consent: z.enum(["none", "yes", "force"]),
   })), validation_issues: z.array(issue).optional(),
 });

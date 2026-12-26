@@ -380,7 +380,7 @@ export async function pullShow(root: string, showId: string, deps: PullDependenc
 
 /** Advance the local baseline only after a structurally valid acceptance response. */
 export async function recordAcceptedOperation(root: string, showId: string, operation: Operation, acceptedRevision: number, targets: {episode_id:string|null;sha256:string}[] = [], refreshed=false): Promise<boolean> {
-  const guarded = operation.action==="metadata.batch";
+  const guarded = operation.action==="metadata.batch" || !!(operation.action==="cover.set" && operation.payload.episode_id);
   if (!showIdPattern.test(showId) || !Number.isSafeInteger(acceptedRevision) ||
     (guarded ? acceptedRevision < operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
 
@@ -403,6 +403,10 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
     };
     if (edits.show) record(null,edits.show.toml);
     for (const item of edits.episodes) record(item.episode_id,item.toml);
+  } else if (operation.action === "cover.set" && operation.payload.episode_id && refreshed) {
+    const sha256 = targets.find(t=>t.episode_id===operation.payload.episode_id)?.sha256;
+    if (!sha256) throw Error("Missing confirmed Episode hash");
+    files[operation.payload.episode_id+"/episode.toml"] = {sha256,local_sha256:sha256,deleted:false};
   } else if (operation.action === "episode.delete") {
     const key = `${operation.payload.episode_id}/episode.toml`;
     if (files[key]) files[key] = { ...files[key], deleted: true };

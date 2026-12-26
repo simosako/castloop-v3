@@ -361,8 +361,8 @@ export class ShowDO extends DurableObject<Env> {
         const targets =
           request.action === "metadata.batch" && !request.payload.show
             ? new Set(request.payload.episodes.map((e) => e.episode_id))
-            : request.action === "audio.set" || request.action === "episode.delete"
-              ? new Set([request.payload.episode_id])
+            : request.action === "audio.set" || request.action === "episode.delete" || (request.action === "cover.set" && request.payload.episode_id)
+              ? new Set([request.payload.episode_id!])
               : undefined;
         try {
           const delivery = await this.runPublication(showId, "acceptance", undefined, targets);

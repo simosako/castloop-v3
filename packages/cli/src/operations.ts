@@ -1,3 +1,7 @@
+import { basename } from "node:path";
+import { episodeSchema } from "@castloop/domain";
+import { localObservation } from "./metadata";
+import { assertNoPendingOperations } from "./workspace";
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -174,10 +178,11 @@ export async function deleteEntity(root: string, showId: string, episodeId: stri
   }
 }
 
-export async function uploadCover(root: string, showId: string, path: string, json = false): Promise<void> {
+export async function uploadCover(root: string, showId: string, path: string, json = false, episodeId?:string, ifHash?:string): Promise<void> {
   let operationId: string | undefined, result: OperationResponse | undefined, receiptSaved = false;
   try {
   if (!showIdPattern.test(showId)) throw new UsageError("Invalid show ID");
+  if (episodeId !== undefined && !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid Episode ID");
   const inspected = await inspectCover(path);
   const bytes = await readFile(path);
   if (bytes.length !== inspected.size || createHash("sha256").update(bytes).digest("hex") !== inspected.sha256) throw new Error("Cover changed after inspection; retry");
@@ -187,15 +192,20 @@ export async function uploadCover(root: string, showId: string, path: string, js
   await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   try {
-    const snapshot = await detail(config.management_url,secrets.admin_token,showId);
-    const show = showSchema.parse(parseToml(snapshot.toml));
-    const name = show.artwork;
-    if (!name || !/^[^/\\]+\.(?:jpe?g|png)$/i.test(name) || (inspected.mime === "image/png") !== /\.png$/i.test(name)) throw new UsageError("Show artwork must specify a matching JPEG or PNG filename; push show.toml first");
+    await assertNoPendingOperations(root,[showId]);
+    const observed = episodeId ? await localObservation(root,showId,episodeId+"/episode.toml") : undefined;
+    const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
+    if (observed && observed.local !== null && observed.local !== (observed.baseline ?? snapshot.sha256))
+      throw new RejectedOperationError("Unpushed changes. Push or discard your edits first.",409,"local_changes");
+    if (ifHash !== undefined && ifHash !== snapshot.sha256) throw new RejectedOperationError("Metadata changed. Read again.",409,"hash_conflict");
+    const name = episodeId ? basename(path) : showSchema.parse(parseToml(snapshot.toml)).artwork;
+    if (episodeId) episodeSchema.parse({...parseToml(snapshot.toml),artwork:name});
+    if (!name || !/^[^/\\]+\.(?:jpe?g|png)$/i.test(name) || (inspected.mime === "image/png") !== /\.png$/i.test(name)) throw new UsageError("Artwork must specify a matching JPEG or PNG filename");
     operationId = crypto.randomUUID();
-    const ref = await putR2Cover(client, config.management_bucket, `${showId}/_versions/${operationId}/${name}`, bytes, inspected.mime);
+    const ref = await putR2Cover(client, config.management_bucket, `${showId}${episodeId ? "/"+episodeId : ""}/_versions/${operationId}/${name}`, bytes, inspected.mime);
     const operation: Operation = { protocol_version: MANAGEMENT_PROTOCOL, operation_id: operationId, expected_revision: snapshot.revision, action: "cover.set",
-      payload: { logical_name: name, cover: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, width: inspected.width, height: inspected.height, color: "rgb", alpha: false } } };
-    await savePendingOperation(root, showId, operation);
+      payload: { ...(episodeId ? {episode_id:episodeId}:{}), logical_name: name, cover: { ...ref, sha256: ref.sha256! }, facts: { mime: inspected.mime, width: inspected.width, height: inspected.height, color: "rgb", alpha: false } } };
+    const receipt = await savePendingOperation(root, showId, operation, observed?.local);
     receiptSaved = true;
     try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
     catch (error) {
@@ -203,12 +213,20 @@ export async function uploadCover(root: string, showId: string, path: string, js
       else if (!json) console.error(`Retained operation ${operationId}; use castloop operation retry ${operationId}.`);
       throw error;
     }
+    if (episodeId) {
+      const {finishSubmission} = await import("./management");
+      const local = await finishSubmission(root,config.management_url,secrets.admin_token,receipt,result);
+      receiptSaved = local.receipt_retained;
+      if (local.issue) throw Error(local.issue.message);
+      if (!json && local.local_refresh === "skipped") console.error("Local file changed. Run castloop pull before editing.");
+      return mutationSuccess(json,"Cover",showId,episodeId,result,local.baseline_updated);
+    }
     const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);
     await removePendingOperation(root, operationId);
     receiptSaved = false;
     mutationSuccess(json, "Cover", showId, undefined, result, baselineUpdated);
   } finally { client.destroy(); }
-  } catch (error) { if (!json) { reportAcceptedLocalFailure(result, receiptSaved); throw error; } mutationFailure(error, showId, undefined, operationId, result, receiptSaved); }
+  } catch (error) { if (!json) { reportAcceptedLocalFailure(result, receiptSaved); throw error; } mutationFailure(error, showId, episodeId, operationId, result, receiptSaved); }
 }
 
 async function probeDelivery(result: CheckResult, log: (message: string) => void = console.log): Promise<{ path: string; method: string; status: number; content_range?: string }[]> {

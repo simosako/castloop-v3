@@ -54,7 +54,12 @@ export function checkShowReadiness(show: Show, cover?: CoverFacts): ReadinessIss
   return issues;
 }
 
-export function checkEpisodeReadiness(episode: Episode, show: Show, audio?: AudioFacts, options: { acceptedTimeMatches?: boolean } = {}): ReadinessIssue[] {
+export function validCover(cover?: CoverFacts) {
+  return !!cover && cover.width === cover.height && cover.width >= 1400 && cover.width <= 3000 &&
+    cover.color === "rgb" && !cover.alpha && ["image/jpeg","image/png"].includes(cover.mime);
+}
+
+export function checkEpisodeReadiness(episode: Episode, show: Show, audio?: AudioFacts, options: { acceptedTimeMatches?: boolean; cover?: CoverFacts } = {}): ReadinessIssue[] {
   const issues: ReadinessIssue[] = [];
   required(issues, "title", episode.title);
   xmlText(issues, "title", episode.title);
@@ -69,6 +74,10 @@ export function checkEpisodeReadiness(episode: Episode, show: Show, audio?: Audi
   else if (timezone && !options.acceptedTimeMatches && validZone(timezone)) {
     try { resolvePublicationTime(episode.published_at, timezone); }
     catch (error) { issues.push({ path: "published_at", message: error instanceof Error ? error.message : String(error) }); }
+  }
+  if (episode.artwork && (!validCover(options.cover) ||
+      (options.cover?.mime === "image/png") !== /\.png$/i.test(episode.artwork))) {
+    issues.push({path:"artwork", message:`Invalid or missing ${episode.artwork}. Use episode upload-cover or episode update --clear-artwork.`});
   }
   if (!audio) {
     issues.push({ path: "audio", message: "Missing audio reference" });

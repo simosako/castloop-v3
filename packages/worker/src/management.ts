@@ -145,10 +145,12 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
         publish:!!previous.metadata.publish, time:previous.instantMs===null ? null : {instant_ms:previous.instantMs}
       },instantMs,!!m.publish,edit,failed,observed_at_ms);
       const delivered = sql.exec("SELECT object_key FROM delivery_refs WHERE target=?",m.id).toArray()[0];
+      const image = sql.exec("SELECT object_key FROM delivery_refs WHERE target=?","cover/"+m.id).toArray()[0];
       const live = !!delivered || status==="published" || status==="publishing";
       const eligible = active && m.publish && item.ready && instantMs!==null && instantMs<=observed_at_ms && !failed;
       const remove = live && !eligible && (active || !m.publish);
       changes.push({episode_id:m.id,fields:fields(previous?.metadata ?? {},m),consent:force ? "force":"none",
+        artwork:image && (remove || !item.cover) ? "remove" : eligible && item.cover && image?.object_key!==item.cover ? "write":"none",
         feed:remove || eligible ? "write":"none",audio:remove ? "remove":eligible && delivered?.object_key!==item.asset ? "write":"none"});
     }
     const rebuild = active && !show.publish && !plan.items.length && !plan.issues.length
@@ -161,8 +163,12 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
   const record = selectedEpisode(sql,id,"current")!;
   const source = selectedAsset(sql,showId,record.asset);
   const audio = source?.kind==="audio" ? { ...source.facts,size:source.ref.size } : null;
-  return { ...base,...row,toml:canonicalToml(record.metadata),guid:record.guid,audio,feed_url,
+  const art = selectedAsset(sql,showId,record.cover);
+  const effective = (key:"author"|"artwork") => ({
+    value:record.metadata[key] ?? show[key] ?? null, source:record.metadata[key] === undefined ? "show" : "episode"
+  });
+  return { author:effective("author"), artwork:effective("artwork"), ...base,...row,toml:canonicalToml(record.metadata),guid:record.guid,audio,feed_url,
     audio_url: audio ? root+"/"+id+"/"+audioFilename(audio.mime) : null,
     issues:issues(checkEpisodeReadiness(record.metadata,show,audio ? {...audio,durationMs:audio.duration_ms}:undefined,
-      {acceptedTimeMatches:record.instantMs!==null})) };
+      {cover:art?.kind==="cover"?art.facts:undefined,acceptedTimeMatches:record.instantMs!==null})) };
 }

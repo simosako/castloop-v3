@@ -53,7 +53,7 @@ export async function inspectUpload(bucket: R2Bucket, showId: string, operation:
   if (!cover.key.endsWith("/" + logical_name) || !cover.size || cover.size > 20 * 1024 ** 2 ||
       facts.width !== facts.height || facts.width < 1400 || facts.width > 3000 ||
       (facts.mime === "image/png") !== /\.png$/i.test(logical_name)) throw new IdentityConflict("Invalid artwork");
-  return verifySourceRef(bucket, cover, { showId, operationId, kind: "cover" });
+  return verifySourceRef(bucket, cover, { showId, operationId, episodeId: operation.payload.episode_id, kind: "cover" });
 }
 
 /** An inventory discovery may later acquire facts. Never revive or replace a retired identity. */

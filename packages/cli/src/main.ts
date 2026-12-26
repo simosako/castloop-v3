@@ -80,6 +80,9 @@ episodes.command("new <show>").description("Create a local episode draft").optio
   if (options.json) console.log(JSON.stringify({ version: 1, command: "episode.new", data: {show_id: show, episode_id: id}, issues: [], next_action: null, exit_code: 0 }));
   else console.log(`Created ${show}/${id}/episode.toml`);
 });
+episodes.command("upload-cover <show> <episode> <path>").option("--if-hash <sha256>").option("--json")
+  .action(async (show:string,episode:string,path:string,opts:{json?:boolean;ifHash?:string}) =>
+    uploadCover(process.cwd(),show,path,opts.json,episode,opts.ifHash));
 episodes.command("upload-audio <show> <episode> <path>").description("Inspect and upload episode audio").option("--json", "output a machine-readable result").action(async (show: string, episode: string, path: string, options: { json?: boolean }) => {
   await uploadAudio(process.cwd(), show, episode, path, options.json);
 });

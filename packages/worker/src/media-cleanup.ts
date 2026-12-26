@@ -16,13 +16,16 @@ function protectedSources(sql: SqlStorage, showId: string) {
     UNION ALL SELECT object_key FROM delivery_refs
     UNION ALL SELECT v.cover_object_key FROM show_control c JOIN show_versions v
       ON v.revision=c.published_revision OR (c.deleted=0 AND v.revision=c.current_revision)
-    UNION ALL SELECT v.audio_object_key FROM episodes e
-      JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.published_revision
-    UNION ALL SELECT v.audio_object_key FROM episodes e
-      JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
-      LEFT JOIN publication_outcomes o ON o.target=e.episode_id
-      WHERE ?=0 AND (e.deleted=0 OR o.state IS NOT 'applied')
-  `, control?.deleted ?? 0)) if (row.key) keys.add(row.key);
+  `)) if (row.key) keys.add(row.key);
+  for (const row of sql.exec<{ audio_object_key:string|null; cover_object_key:string|null }>(`
+    SELECT v.audio_object_key,v.cover_object_key FROM episodes e
+    JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision IN (e.current_revision,e.published_revision)
+    LEFT JOIN publication_outcomes o ON o.target=e.episode_id
+    WHERE v.revision=e.published_revision OR (?=0 AND (e.deleted=0 OR o.state IS NOT 'applied'))
+  `, control?.deleted ?? 0)) {
+    if (row.audio_object_key) keys.add(row.audio_object_key);
+    if (row.cover_object_key) keys.add(row.cover_object_key);
+  }
   return keys;
 }
 

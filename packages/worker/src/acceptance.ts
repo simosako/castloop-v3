@@ -14,6 +14,7 @@ type Receipt = { fingerprint: string; response: Result };
 type Control = { show_id: string; revision: number; deleted: number; last_receipt: string | null };
 type Previous = NonNullable<ReturnType<typeof selectedEpisode>>;
 type EpisodeChange = Awaited<ReturnType<typeof prepareVersion<Episode>>> & {
+  cover: string | null;
   previous: Previous | null; instantMs: number | null; guid: string; isPermaLink: boolean;
 };
 
@@ -69,15 +70,16 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
   if (edit?.mode === "update") guard(before, edit.original_sha256, showId);
   const show = edit ? parseInput(edit.toml, { show_id: showId }) as Show : before!.metadata;
   const cover = selectedAsset(sql, showId, before?.asset ?? null);
-  if (op.action === "cover.set" && op.payload.logical_name !== show.artwork)
+  const showCover = op.action === "cover.set" && !op.payload.episode_id;
+  if (showCover && op.payload.logical_name !== show.artwork)
     throw new ValidationFailure("Cover name must match the selected show artwork");
-  const artwork = op.action === "cover.set" ? op.payload.facts :
+  const artwork = showCover ? op.payload.facts :
     cover?.kind === "cover" && cover.logical_name === show.artwork ? cover.facts : undefined;
   const issues = op.action === "episode.delete" || op.action === "show.delete" ? [] :
     issuesFor("show.", checkShowReadiness(show, artwork));
   const stop = !!before?.metadata.publish && !show.publish;
-  const version = edit || op.action === "cover.set" ? await prepareInput(show,
-    op.action === "cover.set" ? op.payload.cover.key : before?.asset ?? null) : null;
+  const version = edit || showCover ? await prepareInput(show,
+    showCover ? op.payload.cover.key : before?.asset ?? null) : null;
   const episodes: EpisodeChange[] = [];
   const changes = batch?.episodes ?? [];
   checkEpisodeCreations(sql, changes);
@@ -96,24 +98,40 @@ export async function prepareMutation(sql: SqlStorage, showId: string, op: Mutat
       if (!(error instanceof Error)) throw error;
     }
     const prepared = await prepareInput(data, previous?.asset ?? null);
-    episodes.push({ ...prepared, previous, instantMs, guid: item.mode === "create" ? item.guid : previous!.guid,
+    const selected = data.artwork ? item.artwork?.cover.key ?? previous?.cover ?? null : null;
+    if (item.artwork && item.artwork.logical_name !== data.artwork)
+      throw new ValidationFailure("Imported cover must match Episode artwork");
+    if (data.artwork && !item.artwork) {
+      const art = selectedAsset(sql,showId,selected);
+      if (art?.kind !== "cover" || art.episode_id !== id || art.state !== "present" || art.logical_name !== data.artwork)
+        throw new ValidationFailure("Unknown Episode artwork. Use episode upload-cover or episode update --clear-artwork.");
+    }
+    episodes.push({ ...prepared, cover:selected, previous, instantMs, guid: item.mode === "create" ? item.guid : previous!.guid,
       isPermaLink: item.mode === "create" ? !!item.imported?.is_permalink : previous!.isPermaLink });
   }
   if (op.action === "audio.set") {
     const previous = currentEpisode(sql, op.payload.episode_id);
     episodes.push({ ...previous, previous, asset: op.payload.audio.key });
   }
+  if (op.action === "cover.set" && op.payload.episode_id) {
+    const previous = currentEpisode(sql,op.payload.episode_id);
+    const prepared = await prepareInput({...previous.metadata,artwork:op.payload.logical_name},previous.asset);
+    episodes.push({...previous,...prepared,previous,cover:op.payload.cover.key});
+  }
   const withdrawalOnly = episodes.length > 0 && episodes.every(item => item.previous?.metadata.publish && !item.metadata.publish);
   if (episodes.length && !withdrawalOnly && (issues.length || (edit && before && checkShowReadiness(before.metadata,
     cover?.kind === "cover" && cover.logical_name === before.metadata.artwork ? cover.facts : undefined).length)))
     throw new ValidationFailure("Repair the Show before updating Episodes");
   const showBlocked = !!show.publish && issues.length > 0 && !withdrawalOnly;
-  const items = episodes.map(item => {
+  const items = episodes.map((item,index) => {
+    const staged = op.action === "cover.set" && op.payload.episode_id ? op.payload : changes[index]?.artwork;
+    const art = staged ?? selectedAsset(sql,showId,item.cover);
+    const facts = art?.facts.width !== undefined ? art.facts : undefined;
     const audio = op.action === "audio.set" ? { facts: op.payload.facts, ref: op.payload.audio, kind: "audio" } as const :
       selectedAsset(sql, showId, item.asset);
     const errors = checkEpisodeReadiness(item.metadata, show, audio?.kind === "audio" ?
       { size: audio.ref.size, mime: audio.facts.mime, durationMs: audio.facts.duration_ms } : undefined,
-      { acceptedTimeMatches: item.instantMs !== null });
+      { cover:facts, acceptedTimeMatches: item.instantMs !== null });
     issues.push(...issuesFor(`episodes.${item.metadata.id}.`, errors));
     return { ...item, ready: !errors.length && item.instantMs !== null };
   });
@@ -162,7 +180,7 @@ function apply(sql: SqlStorage, op: MutationV4, plan: Plan, initialBase: string,
   for (const [i, item] of items.entries()) {
     const { previous, metadata: m } = item;
     targets.push({ episode_id: m.id, sha256: item.sha256 });
-    if (previous?.sha256 === item.sha256 && previous.asset === item.asset) continue;
+    if (previous?.sha256 === item.sha256 && previous.asset === item.asset && previous.cover === item.cover) continue;
     changed = true;
     const edit = batch?.episodes[i];
     const prior = sql.exec<{ status: EpisodeStatus; failed: number }>(`SELECT e.status,o.state IS 'failed' AS failed
@@ -228,6 +246,13 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
     const plan = await prepareMutation(sql, showId, op);
     if (!row) await ensureShowPlaceholder(bucket, showId);
     const object = op.action === "audio.set" || op.action === "cover.set" ? await inspectUpload(bucket, showId, op) : null;
+    const images: {upload:Parameters<typeof inspectUpload>[2]; object:R2Object}[] = [];
+    if (op.action === "metadata.batch") for (const item of op.payload.episodes) {
+      if (!item.artwork) continue;
+      const upload = {protocol_version: MANAGEMENT_PROTOCOL, action:"cover.set", operation_id:op.operation_id,
+        expected_revision:observed, payload:{...item.artwork,episode_id:item.episode_id}} as const;
+      images.push({upload,object:await inspectUpload(bucket,showId,upload)});
+    }
     const result = storage.transactionSync(() => {
       const latest = control(sql, showId);
       const duplicate = lookup(latest, op, fingerprint);
@@ -246,6 +271,7 @@ export async function acceptMutation(storage: DurableObjectStorage, bucket: R2Bu
         if (!needed || needed.copies !== rebuilding.copies || needed.episodes.join() !== rebuilding.episodes.join())
           throw new RevisionConflict("Publication set changed. Review and confirm again.");
       }
+      for (const image of images) registerUpload(sql,showId,image.upload,image.object,acceptedAt);
       const response = apply(sql, op, plan, initialBase, object, observed + 1, acceptedAt);
       if (new TextEncoder().encode(JSON.stringify(response)).length > MAX_REQUEST_BYTES)
         throw new ValidationFailure("Operation response exceeds 1 MiB. Reduce the batch.");

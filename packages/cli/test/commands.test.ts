@@ -19,7 +19,7 @@ function hashes(input:unknown) {
 function info(show_id:string,revision:number,episode_id?:string,toml="source",invalid=false) {
   const base={protocol_version:4,show_id,revision,publish:false,restore_hold:false,withdrawal:null,toml,
     sha256:createHash("sha256").update(toml).digest("hex"),feed_url:null,issues:invalid?[{code:"publication_invalid",path:"show.title",message:"Required",severity:"error"}]:[]};
-  return Response.json(episode_id?{...base,episode_id,title:null,episode_number:null,published_at_ms:null,status:"draft",guid:"opaque",audio:null,audio_url:null}:
+  return Response.json(episode_id?{...base,episode_id,title:null,episode_number:null,published_at_ms:null,status:"draft",guid:"opaque",audio:null,author:{value:null,source:"show"}, artwork:{value:null,source:"show"}, audio_url: null}:
     {...base,next_reservation:null,counts:{draft:0,unpublished:0,scheduled:0,publishing:0,published:0,error:0}});
 }
 
@@ -967,7 +967,7 @@ test("management CLI reads without a local copy, rejects dirty files and preview
     if (path === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
     if (path.endsWith("/" + episode)) return Response.json({ ...state, ...row, guid: "guid", audio: null, issues: [],
-      audio_url: null, feed_url: null, toml: `schema_version=1\nid="${episode}"\nshow_id="${show}"\ntimezone="UTC"\ntitle="日本語"\n` });
+      author:{value:null,source:"show"}, artwork:{value:null,source:"show"}, audio_url: null, feed_url: null, toml: `schema_version=1\nid="${episode}"\nshow_id="${show}"\ntimezone="UTC"\ntitle="日本語"\n` });
     if (path.endsWith("/preview")) {
       preview++;
       return Response.json({ protocol_version: 4, observed_at_ms: 1, changes: [
@@ -1164,7 +1164,7 @@ test("Episode text and JSON keep the same order and limit across pages and only 
         next_cursor: cursor ? "third" : "second" });
     }
     const row = rows.find(item => url.pathname.endsWith("/" + item.episode_id));
-    if (row) return Response.json({ ...state, ...row, audio: null, guid: "guid", issues: [], audio_url: null, feed_url: null, toml: "schema_version=1" });
+    if (row) return Response.json({ ...state, ...row, audio: null, guid: "guid", issues: [], author:{value:null,source:"show"}, artwork:{value:null,source:"show"}, audio_url: null, feed_url: null, toml: "schema_version=1" });
     return new Response(null, { status: 404 });
   } });
   try {
