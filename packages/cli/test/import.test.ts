@@ -177,3 +177,29 @@ test("grouping preserves occurrences and temporary exemptions use exact paths an
   expect(awaitingMedia({path,code:"episode_audio_invalid"},[path])).toBeFalse();
   expect(awaitingMedia({path,code:"episode_audio_missing"},[])).toBeFalse();
 });
+
+test("a failed Show cover download cannot pin identical Episode artwork on retry", async () => {
+  const root = await temp();
+  const rss = xml.replace("<item>", '<item><itunes:image href="/same"/>');
+  let offline = true;
+  const request = async (url: string) => {
+    if (url === source) return new Response(rss);
+    if (offline && url.endsWith("/pic")) throw Error("Show cover unavailable");
+    return new Response(url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover));
+  };
+  try {
+    const first = await prepareImport(root, source, zone, request);
+    expect(first.exit_code).toBe(1);
+    const path = join(root, first.plan.items[0].toml);
+    const edited = (await readFile(path, "utf8")).replace("First", "Edited");
+    await writeFile(path, edited);
+    offline = false;
+    const retry = await prepareImport(root, source, zone, request);
+    expect(retry.exit_code).toBe(0);
+    expect(retry.coverFiles.size).toBe(0);
+    expect(retry.plan.items[0].same_cover).toBe(retry.cover!.sha256);
+    expect(await readFile(path, "utf8")).toBe(edited);
+    expect(edited).not.toContain("artwork");
+    expect((await prepareImport(root, undefined, {})).exit_code).toBe(0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

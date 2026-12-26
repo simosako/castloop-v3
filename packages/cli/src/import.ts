@@ -223,7 +223,8 @@ export async function prepareImport(root: string, source: string | undefined, op
     const path = join(root, item.toml);
     if (preparing) await mkdir(join(showDir, item.episode_id), { recursive: true });
     const image = absolute(original.cover);
-    const custom = image && image !== absolute(feed.cover) && !(item.same_cover && item.same_cover===plan.cover?.sha256)
+    // Wait for the Show digest before assigning an override, including across retries.
+    const custom = plan.cover && image && image !== absolute(feed.cover) && !(item.same_cover && item.same_cover===plan.cover?.sha256)
       ? await media(item,image,inspectCover,f=>f.mime==="image/png"?"cover.png":"cover.jpg","cover") : undefined;
     if (custom) coverFiles.set(item.episode_id,custom);
     const artwork = item.cover?.path.split("/").at(-1);
