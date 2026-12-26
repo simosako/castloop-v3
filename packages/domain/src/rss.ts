@@ -8,6 +8,7 @@ export interface FeedEpisode {
   metadata: Episode;
   guid: string;
   isPermaLink?: boolean;
+  artworkUrl?: string;
   audioMime?: AudioMime;
   publishedAt: number;
   audioBytes: number;
@@ -83,12 +84,15 @@ export function renderFeed(input: FeedInput): string {
       `<enclosure url="${xml(`${base}/${publicAudioKey(show.id, ep.id, mime)}`)}" length="${item.audioBytes}" type="${mime}"/>`,
       tag("itunes:duration", Math.max(1, Math.round(item.durationMs / 1000))), tag("itunes:explicit", (ep.explicit ?? show.explicit) ? "true" : "false"),
       tag("itunes:episodeType", ep.episode_type ?? "full")];
+    if (ep.author) entry.push(tag("dc:creator",ep.author));
+    if (item.artworkUrl) entry.push(`<itunes:image href="${xml(https(item.artworkUrl,"episode.artwork"))}"/>`);
     if (ep.website) entry.push(tag("link", https(ep.website, "episode.website")));
     if (ep.episode_number) entry.push(tag("itunes:episode", ep.episode_number));
     if (ep.season_number) entry.push(tag("itunes:season", ep.season_number));
     channel.push(`<item>${entry.join("")}</item>`);
   }
-  const output = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom"><channel>${channel.join("")}</channel></rss>`;
+  const dc = input.episodes.some(item=>item.metadata.author) ? ' xmlns:dc="http://purl.org/dc/elements/1.1/"' : "";
+  const output = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"${dc} xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom"><channel>${channel.join("")}</channel></rss>`;
   const result = XMLValidator.validate(output);
   if (result !== true) throw new Error(`Generated XML is invalid: ${result.err.msg}`);
   return output;

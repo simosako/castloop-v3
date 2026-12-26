@@ -5,6 +5,7 @@ test("migration preflights before committing the new origin, preserves audio and
   fixture(async (f) => {
     await f.create();
     await f.audio();
+    await f.artwork();
     await copier.reset();
     const target_base = "https://podcasts.example.test";
     const operation = { ...base(f.revision()), action: "delivery.set", payload: { target_base, confirmed: true } };
@@ -21,6 +22,7 @@ test("migration preflights before committing the new origin, preserves audio and
       expect(await f.instance.publicRoute(id)).toEqual({ state: "redirect", base: target_base });
       expect(await feed()).toContain(target_base + "/" + id + "/" + ep + "/audio.mp3");
       expect(await feed()).toContain("<itunes:new-feed-url>");
+      expect(await feed()).toContain(target_base+"/"+id+"/"+ep+"/covers/");
       expect(await copier.history()).toEqual([]);
       expect(await f.instance.operation(id, operation)).toMatchObject({ data: { acceptance: "already_accepted" } });
       expect((await delivery.history()).slice(offset)).toContainEqual(prefix);

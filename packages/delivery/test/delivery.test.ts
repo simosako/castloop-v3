@@ -80,3 +80,14 @@ test.each([["m4a","audio/mp4"],["aac","audio/aac"]])("serves the complete %s rep
   expect(range.headers.get("content-type")).toBe(type);
   expect(new TextDecoder().decode(await range.arrayBuffer())).toBe("012345");
 });
+
+test("only digest-addressed Episode images may be served and purged",async()=>{
+  const prefix="/s-01234567/e-01234567/covers/";
+  for (const name of ["a".repeat(64)+".jpg","short.jpg","private.png","A".repeat(64)+".png"]) {
+    const path=prefix+name;
+    await env.DELIVERY_BUCKET.put(path.slice(1),"image");
+    const valid=name.startsWith("aa");
+    expect(isAllowedPurgePrefix(path)).toBe(valid);
+    expect((await request(path)).status).toBe(valid?200:404);
+  }
+});

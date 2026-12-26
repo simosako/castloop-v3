@@ -232,7 +232,7 @@ export class Recovery {
         action: "verify",
         offset: 0,
         publish: candidate.state === "ready",
-        episodes: media.slice(1).map((i) => i.path.split("/")[1]),
+        episodes: [...new Set(media.slice(1).map(i=>i.path.split("/")[1]!))],
       };
     }
     const count = row.expected_count;

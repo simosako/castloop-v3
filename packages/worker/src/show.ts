@@ -5,9 +5,9 @@ export class ValidationFailure extends Error {}
 export function selectTarget(sql: SqlStorage, target: string, desiredIdentity: string): boolean {
   const row = sql.exec<{ record_json: string }>("SELECT record_json FROM publication_outcomes WHERE target = ?", target).toArray()[0];
   const previous = row
-    ? (JSON.parse(row.record_json) as { state: string; desired_identity: string; applied_identity: string | null })
+    ? (JSON.parse(row.record_json) as { error?:{code:string}; state: string; desired_identity: string; applied_identity: string | null })
     : null;
-  if (previous?.state === "failed" && target !== "show-withdrawal") {
+  if (previous?.state === "failed" && previous.error?.code!=="episode_cover_missing" && target !== "show-withdrawal") {
     // Select the new source without discarding the failed attempt or its notification.
     previous.desired_identity = desiredIdentity;
     sql.exec("UPDATE publication_outcomes SET record_json = ? WHERE target = ?", JSON.stringify(previous), target);

@@ -129,3 +129,49 @@ for (const failure of ["feed write", "feed purge", "withdraw after failed purge"
       }
     } finally { instance.env = bindings; }
   }));
+
+test("custom artwork is independent of audio and a same-digest rename does not copy",()=>fixture(async f=>{
+  await f.create();
+  await f.audio();
+  await f.edit(text()+'\nauthor="A & B"');
+  await f.artwork();
+  const key = id+"/"+ep+"/covers/"+"c".repeat(64)+".png";
+  expect(await feed()).toContain(key);
+  expect(await feed()).toContain("<dc:creator>A &amp; B</dc:creator>");
+  await copier.reset();
+  await f.artwork(ep,"renamed.png");
+  expect(await copier.history()).toEqual([]);
+  await env.DELIVERY_BUCKET.delete(key);
+  await f.recover(ep);
+  expect(await copier.history()).toContain("/"+key);
+  // The test copier records calls. Seed its outputs to verify retirement.
+  await env.DELIVERY_BUCKET.put(key,"image");
+  await env.DELIVERY_BUCKET.put(id+"/"+ep+"/audio.mp3","audio");
+  await f.edit(text());
+  expect(await env.DELIVERY_BUCKET.head(key)).toBeNull();
+  expect(await feed()).not.toContain("xmlns:dc");
+  expect(await env.DELIVERY_BUCKET.head(id+"/"+ep+"/audio.mp3")).toBeTruthy();
+}));
+
+test("one missing scheduled image blocks just that release",()=>fixture(async f=>{
+  const due=Date.UTC(2090,0,1), bad="e-11111111", inherited="e-22222222";
+  for(const eid of [ep,bad,inherited]) {
+    await f.create(eid,new Date(due).toISOString());
+    await f.audio(eid);
+  }
+  await f.artwork();
+  const missing=await f.artwork(bad);
+  await env.MANAGEMENT_BUCKET.delete(missing);
+  const clock=vi.spyOn(Date,"now").mockReturnValue(due);
+  try {
+    await f.instance.alarm();
+    expect(await feed()).toContain(ep+"/covers/");
+    expect(await feed()).toContain(inherited);
+    expect(await feed()).not.toContain(bad);
+    expect(await env.DELIVERY_BUCKET.head(id+"/"+bad+"/audio.mp3")).toBeNull();
+    expect(f.sql.exec("SELECT status FROM episodes WHERE episode_id=?",bad).one().status).toBe("error");
+    expect(f.sql.exec("SELECT record_json FROM publication_outcomes WHERE target=?",bad).one().record_json).toContain("episode_cover_missing");
+    await f.edit(text(bad,new Date(due).toISOString()),bad);
+    expect(await feed()).toContain(bad);
+  } finally { clock.mockRestore(); }
+}));

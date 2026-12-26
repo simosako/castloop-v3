@@ -1,11 +1,12 @@
 import { canonicalJson } from "./contracts";
-import { checkEpisodeReadiness, type AudioFacts, type ReadinessIssue } from "./readiness";
+import { checkEpisodeReadiness, type CoverFacts, type AudioFacts, type ReadinessIssue } from "./readiness";
 import type { Episode, Show } from "./validation";
 
 export interface SelectionEpisode {
   metadata: Episode;
   deleted: boolean;
   audio?: AudioFacts;
+  cover?: CoverFacts;
   time: { timezone: string; input_signature: string; instant_ms: number } | null;
   /** True only for a failed outcome with the same current target identity. */
   failed: boolean;
@@ -27,7 +28,7 @@ export function selectEpisode(show: Show, episode: SelectionEpisode, now: number
   const signature = episode.metadata.published_at && timezone
     ? canonicalJson({ published_at: String(episode.metadata.published_at), timezone }) : null;
   const matches = !!time && !!signature && time.input_signature === signature && time.timezone === timezone && Number.isSafeInteger(time.instant_ms) && time.instant_ms >= 0;
-  const issues = checkEpisodeReadiness({ ...episode.metadata, ...(timezone ? { timezone } : {}) }, show, episode.audio, { acceptedTimeMatches: matches });
+  const issues = checkEpisodeReadiness({ ...episode.metadata, ...(timezone ? { timezone } : {}) }, show, episode.audio, { acceptedTimeMatches: matches, cover:episode.cover });
   if (!matches && !issues.some(issue => issue.path === "published_at")) issues.push({ path: "published_at", message: "Accepted publication time is missing or inconsistent" });
   if (issues.length) return { state: "invalid", issues };
   // Failed targets are retried only by an explicit recovery, including when

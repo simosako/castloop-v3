@@ -14,8 +14,14 @@ export async function copyMediaObject(config: CopyConfiguration, source: ObjectR
   if (!/^[a-f0-9]{32}$/.test(config.accountId) || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.sourceBucket) ||
     !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.deliveryBucket) || !config.accessKeyId || !config.secretAccessKey) throw new Error("R2 copy credentials or bucket configuration are invalid");
   const parts = targetKey.split("/");
-  if (parts.length !== 3 || !showIdPattern.test(parts[0]!)) throw new Error("Invalid public media path");
-  if (episodeIdPattern.test(parts[1]!) && publicAudioMime(targetKey) === mime && source.key.endsWith("/" + parts[2])) {
+  if (![3,4].includes(parts.length) || !showIdPattern.test(parts[0]!)) throw new Error("Invalid public media path");
+  if (parts.length===4) {
+    const ext = mime==="image/png" ? "png" : mime==="image/jpeg" ? "jpg" : null;
+    if (!ext || !episodeIdPattern.test(parts[1]!) || parts[2]!=="covers" || !source.sha256 ||
+        parts[3]!==source.sha256+"."+ext || (ext==="png")!==/\.png$/i.test(source.key))
+      throw Error("Invalid public Episode cover");
+    assertSourceOwnership(source.key,{kind:"cover",showId:parts[0]!,episodeId:parts[1]!,operationId:source.key.split("/")[3] ?? ""});
+  } else if (episodeIdPattern.test(parts[1]!) && publicAudioMime(targetKey) === mime && source.key.endsWith("/" + parts[2])) {
     const sourceParts = source.key.split("/");
     assertSourceOwnership(source.key, { kind: "audio", showId: parts[0]!, episodeId: parts[1]!, operationId: sourceParts[3] ?? "" });
   } else if (parts[1] === "covers" && /^[A-Za-z0-9_-]+\.(?:jpg|png)$/.test(parts[2]!) &&

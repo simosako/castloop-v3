@@ -105,3 +105,31 @@ test(
     }),
   30000,
 );
+
+test("publication counts two copies per custom Episode but confirms each ID once",()=>fixture(async f=>{
+  await f.create();
+  await f.audio();
+  await f.artwork();
+  const {largePublication}=await import("../src/candidate");
+  for(let n=2;n<=51;n++){
+    const eid="e-"+String(n).padStart(8,"0");
+    for(const kind of ["audio","cover"]) {
+      const key=f.sql.exec("SELECT object_key FROM source_assets WHERE episode_id=? AND kind=?",ep,kind).one().object_key as string;
+      f.sql.exec(`INSERT INTO source_assets SELECT ?,kind,?,size,etag,sha256,mime,duration_ms,width,height,color,alpha,logical_name,
+        operation_id,stored_at_ms,registered_at_ms,state,claim_operation_id FROM source_assets WHERE object_key=?`,key.replace(ep,eid),eid,key);
+    }
+    f.sql.exec(`INSERT INTO episode_versions SELECT ?,revision,sha256,accepted_at_ms,publish,title,description,published_at,timezone,instant_ms,
+      website,explicit,episode_number,season_number,episode_type,author,artwork,replace(cover_object_key,?,?),replace(audio_object_key,?,?)
+      FROM episode_versions WHERE episode_id=? AND revision=5`,eid,ep,eid,ep,eid,ep);
+    f.sql.exec("INSERT INTO episodes(episode_id,guid,current_revision,status) VALUES(?,?,5,'scheduled')",eid,newGuid());
+    if(n===50){
+      const c=prepareCandidate(f.sql,id,Date.now());
+      expect(c).toMatchObject({state:"ready",media:{length:101}});
+      expect(largePublication(f.sql,selectedShow(f.sql,"current")!.metadata,Date.now())).toBeUndefined();
+    }
+  }
+  const plan=largePublication(f.sql,selectedShow(f.sql,"current")!.metadata,Date.now())!;
+  expect(plan.copies).toBe(103);
+  expect(new Set(plan.episodes).size).toBe(51);
+  expect(plan.episodes).toHaveLength(51);
+}));

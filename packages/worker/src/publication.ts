@@ -3,7 +3,7 @@ import { prepareCandidate, RenderLimit, type Candidate } from "./candidate";
 import { audioTypes, publicAudioKey } from "@castloop/domain";
 import { COPY_GROUP_SIZE, MAX_PUBLICATION_COPIES, type CopyItem } from "./copy-contract";
 import { configuredRestoreOrigins, probeCustomDelivery, purgeZonePaths } from "./delivery";
-import { verifySourceRef } from "./objects";
+import { SourceIdentityError, verifySourceRef } from "./objects";
 import { mediaOwner } from "./source-ownership";
 import { IdentityConflict } from "./storage";
 import { ValidationFailure } from "./show";
@@ -123,6 +123,7 @@ function outcome(
   trigger: Trigger,
   state: "applied" | "failed" | "blocked",
   message?: string,
+  code = "delivery_failed",
 ) {
   const old = sql.exec<{ record_json: string }>("SELECT record_json FROM publication_outcomes WHERE target=?", target).toArray()[0];
   const prev = old && JSON.parse(old.record_json);
@@ -136,10 +137,10 @@ function outcome(
     state,
     trigger,
     // One feed notice covers this attempt, even if hundreds of Episodes were affected.
-    notification: message && !target.startsWith("e-") ? "unconfigured" : null,
+    notification: message && (!target.startsWith("e-") || code==="episode_cover_missing") ? "unconfigured" : null,
     error: message
       ? {
-          code: "delivery_failed",
+          code,
           message,
           at: Date.now(),
           operation_id: sql.exec("SELECT json_extract(last_receipt,'$.response.operation_id') id FROM show_control").one().id,
@@ -170,6 +171,12 @@ export function commitDelivery(sql: SqlStorage, c: Candidate, trigger: Trigger, 
   }
   sql.exec("DELETE FROM publication_outcomes WHERE target='show-withdrawal'");
   for (const d of c.decisions) {
+    if (d.coverFailure) {
+      sql.exec("UPDATE episodes SET status='error' WHERE episode_id=?",d.id);
+      if (d.outcome!=="failed" || trigger==="recover")
+        outcome(sql,d.id,c.revision,trigger,"failed","Use episode upload-cover or episode update --clear-artwork.","episode_cover_missing");
+      continue;
+    }
     const published = d.media ? d.revision : null;
     const status = d.media
       ? "published"
@@ -182,6 +189,8 @@ export function commitDelivery(sql: SqlStorage, c: Candidate, trigger: Trigger, 
           : "error";
     const result = d.state === "invalid" ? "blocked" : "applied";
     if (!reset && d.prior === published && d.status === status && d.outcome === result) continue;
+    if (d.artwork) ref(sql,"cover/"+d.id,d.revision,d.artwork.path,d.artwork.source.key);
+    else sql.exec("DELETE FROM delivery_refs WHERE target=?","cover/"+d.id);
     if (d.media) ref(sql, d.id, d.revision, d.media.path, d.media.source.key);
     else sql.exec("DELETE FROM delivery_refs WHERE target=?", d.id);
     sql.exec("UPDATE episodes SET published_revision=?,status=? WHERE episode_id=?", published, status, d.id);
@@ -243,7 +252,7 @@ export async function publish(
   const now = Date.now();
   try {
     const purge = purgeFor(sql, env);
-    const c = prepareCandidate(sql, id, now, episode ?? trigger === "recover");
+    let c = prepareCandidate(sql, id, now, episode ?? trigger === "recover");
     if (c.state === "withdraw") {
       stage = "withdraw";
       await clearPrefix(bucket, id);
@@ -263,7 +272,36 @@ export async function publish(
           .toArray()
           .map((r) => [r.target, r.object_key]),
       );
+      const paths = new Map(sql.exec<{target:string;public_path:string}>(
+        "SELECT target,public_path FROM delivery_refs WHERE target LIKE 'cover/%'").toArray().map(r=>[r.target.slice(6),r.public_path.slice(1)]));
+      const missing = new Set<string>();
+      const images = new Set<string>();
+      stage = "verify_artwork";
       for (const d of c.decisions) {
+        if (!d.artwork) continue;
+        const art = d.artwork;
+        const unchanged = paths.get(d.id)===art.path;
+        if (unchanged && (trigger!=="recover" || (episode && episode!==d.id))) continue;
+        if (unchanged && await bucket.head(art.path)) continue;
+        touched.add(d.id);
+        try {
+          await verifySourceRef(env.MANAGEMENT_BUCKET,art.source,mediaOwner(art.source.key,id));
+          images.add(d.id);
+        } catch (error) {
+          if (!(error instanceof SourceIdentityError)) throw error;
+          missing.add(d.id);
+        }
+      }
+      if (missing.size) {
+        const revised = prepareCandidate(sql,id,now,episode ?? trigger==="recover",false,true,undefined,missing);
+        if (revised.state!=="ready" || revised.revision!==revision) throw Error("Selection changed");
+        c = revised;
+      }
+      for (const d of c.decisions) {
+        if (d.coverFailure) continue;
+        const old = paths.get(d.id);
+        if (d.artwork && images.has(d.id)) copies.push(d.artwork);
+        if (d.media && old && old!==d.artwork?.path) retired.push(old);
         if (d.media) {
           if (refs.get(d.id) !== d.media.source.key || episode === d.id || (trigger === "recover" && d.outcome === "failed")) {
             copies.push(d.media);
@@ -273,6 +311,16 @@ export async function publish(
           }
           if (d.prior !== d.revision || d.status !== "published") touched.add(d.id);
         } else if (refs.has(d.id) || d.outcome === "failed" || d.status === "error" || trigger === "recover") {
+          if (old || d.outcome==="failed" || (d.status==="error" && d.state==="withdraw")) {
+            const prefix = id+"/"+d.id+"/covers/";
+            let cursor:string|undefined;
+            do {
+              const page:R2Objects = await bucket.list({prefix,cursor});
+              for (const obj of page.objects) if (obj.key.startsWith(prefix)) removePaths.push(obj.key);
+              cursor = page.truncated ? page.cursor : undefined;
+            } while (cursor);
+            if (old && !removePaths.includes(old)) removePaths.push(old);
+          }
           removePaths.push(...audioTypes.map(mime => publicAudioKey(id,d.id,mime)));
           if (d.state !== "scheduled" && d.state !== "failed") touched.add(d.id);
         }
@@ -282,7 +330,7 @@ export async function publish(
       for (const d of c.decisions)
         if (d.media && d.status !== "published") sql.exec("UPDATE episodes SET status='publishing' WHERE episode_id=?", d.id);
       stage = "verify";
-      await verifyMedia(env, id, copies);
+      await verifyMedia(env,id,copies.filter(item=>item.path.split("/").length===3));
       removePaths.push(...copies.map((i) => i.path));
       stage = "remove";
       await remove(bucket, removePaths);
@@ -310,6 +358,7 @@ export async function publish(
     await schedule(storage, enabled || (c.state === "ready" && !!episode));
     if (c.state === "hold") return "blocked";
     if (c.state === "ready") {
+      if (c.decisions.some(d=>d.coverFailure && d.outcome!=="failed")) return "failed";
       const relevant = c.decisions.filter((d) => !targets || targets.has(d.id));
       if (relevant.some((d) => d.state === "failed")) return "failed";
       if (relevant.some((d) => d.state === "invalid")) return "blocked";

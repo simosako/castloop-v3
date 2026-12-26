@@ -1,6 +1,6 @@
 import { publicAudioKey, canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@castloop/domain";
 import { selectedAsset } from "./assets";
-import { episodeFromRow, selectedShow } from "./versions";
+import { episodeFromRow, selectedEpisode, selectedShow } from "./versions";
 import { IdentityConflict } from "./storage";
 import type { CopyItem } from "./copy-contract";
 
@@ -8,7 +8,7 @@ export class RenderLimit extends Error {}
 // Estimate peak working bytes, allowing for XML expansion, intermediate strings and output.
 export const renderBudget = 64 * 1024 ** 2;
 function cost(item: Episode | Show) {
-  return 4096 + 24 * new TextEncoder().encode([item.title, item.description, item.website].join("")).length;
+  return 4096 + 24 * new TextEncoder().encode([item.title, item.description, item.website, item.author].join("")).length;
 }
 export function checkBudget(sql: SqlStorage, show: Show, edits: Episode[] = [], published = false, target?: string) {
   const overrides = new Map(edits.map((m) => [m.id, m]));
@@ -21,7 +21,7 @@ export function checkBudget(sql: SqlStorage, show: Show, edits: Episode[] = [], 
   for (const row of sql.exec<{ id: string; size: number }>(
     `SELECT v.episode_id id,
     length(CAST(coalesce(v.title,'') AS BLOB))+length(CAST(coalesce(v.description,'') AS BLOB))+
-    length(CAST(coalesce(v.website,'') AS BLOB)) size FROM episodes e JOIN episode_versions v
+    length(CAST(coalesce(v.author,'') AS BLOB))+length(CAST(coalesce(v.website,'') AS BLOB)) size FROM episodes e JOIN episode_versions v
     ON v.episode_id=e.episode_id AND v.revision=${pointer} WHERE e.deleted=0`,
     ...(published && target ? [target] : []),
   ))
@@ -39,6 +39,7 @@ export function prepareCandidate(
   rebuild = false,
   render = true,
   proposedShow?: Show,
+  missing = new Set<string>(),
 ) {
   const control = sql
     .exec<{
@@ -82,6 +83,8 @@ export function prepareCandidate(
     revision: number;
     state: "withdraw" | "scheduled" | "eligible" | "invalid" | "failed";
     media?: CopyItem;
+    artwork?: CopyItem;
+    coverFailure?: boolean;
     status: string;
     prior: number | null;
     outcome: string | null;
@@ -126,7 +129,24 @@ export function prepareCandidate(
       continue;
     }
     if (!frozen && invalid) continue;
-    const { metadata, instantMs, guid, isPermaLink, asset: key } = episodeFromRow({ ...row, show_id: id });
+    const currentVersion = episodeFromRow({ ...row, show_id:id });
+    const selected = selectedAsset(sql,id,currentVersion.cover);
+    const image = selected?.kind==="cover" && selected.episode_id===eid && selected.state==="present" &&
+      selected.logical_name===currentVersion.metadata.artwork && selected.ref.sha256 ? selected : undefined;
+    const failedCover = !frozen && !!currentVersion.metadata.artwork &&
+      (missing.has(eid) || !image || (!retry && row.outcome==="failed" &&
+        sql.exec("SELECT json_extract(record_json,'$.error.code') code FROM publication_outcomes WHERE target=?",eid).one().code==="episode_cover_missing"));
+    if (failedCover) {
+      decisions.push({...info,state:"failed",coverFailure:true});
+      if (rebuild || !info.prior) continue;
+    }
+    // A failed replacement leaves the last delivered item and both of its paths intact.
+    const chosen = failedCover ? selectedEpisode(sql,eid,"published")! : currentVersion;
+    const {metadata,instantMs,guid,isPermaLink,asset:key} = chosen;
+    const art = failedCover ? selectedAsset(sql,id,chosen.cover) : image;
+    const artwork:CopyItem|undefined = art?.kind==="cover" && art.ref.sha256 ? {
+      source:art.ref,mime:art.facts.mime,path:id+"/"+eid+"/covers/"+art.ref.sha256+(art.facts.mime==="image/png"?".png":".jpg")
+    } : undefined;
     const audio = selectedAsset(sql, id, key);
     if (audio && (audio.kind !== "audio" || audio.episode_id !== eid || audio.state !== "present"))
       throw new IdentityConflict("Audio ownership or state changed");
@@ -145,20 +165,22 @@ export function prepareCandidate(
                 timezone,
                 input_signature: canonicalJson({ timezone, published_at: String(metadata.published_at) }),
               },
+        cover: art?.kind==="cover" ? art.facts : undefined,
         audio: audio ? { mime: audio.facts.mime, size: audio.ref.size, durationMs: audio.facts.duration_ms } : undefined,
       },
       now,
       !!retry,
     );
-    if (!frozen && selection.state !== "eligible") {
+    if (!failedCover && !frozen && selection.state !== "eligible") {
       decisions.push({ ...info, state: selection.state });
       continue;
     }
     if (!audio || instantMs === null) throw new IdentityConflict("Missing delivered audio");
     const item: CopyItem = { source: audio.ref, path: publicAudioKey(id,eid,audio.facts.mime), mime: audio.facts.mime };
     media.push(item);
-    if (!frozen) decisions.push({ ...info, state: "eligible", media: item });
-    entries.push({ metadata, guid, isPermaLink, audioMime: audio.facts.mime, publishedAt: instantMs, audioBytes: audio.ref.size, durationMs: audio.facts.duration_ms });
+    if (artwork) media.push(artwork);
+    if (!failedCover && !frozen) decisions.push({ ...info, state: "eligible", media: item, artwork });
+    entries.push({ artworkUrl:artwork ? base+"/"+artwork.path : undefined, metadata, guid, isPermaLink, audioMime: audio.facts.mime, publishedAt: instantMs, audioBytes: audio.ref.size, durationMs: audio.facts.duration_ms });
   }
   const migration = base !== control.delivery_base || control.migration_operation_id;
   const feed = render
@@ -181,5 +203,5 @@ import { MAX_PUBLICATION_COPIES } from "./copy-contract";
 export function largePublication(sql: SqlStorage, show: Show, now: number) {
   const candidate = prepareCandidate(sql,show.id,now,true,true,false,show);
   if (candidate.state !== "ready" || candidate.media.length <= MAX_PUBLICATION_COPIES) return;
-  return {copies:candidate.media.length, episodes:candidate.media.slice(1).map(item=>item.path.split("/")[1]!)};
+  return {copies:candidate.media.length, episodes:[...new Set(candidate.media.slice(1).map(item=>item.path.split("/")[1]!))]};
 }

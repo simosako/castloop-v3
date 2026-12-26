@@ -79,6 +79,14 @@ async function setup(instance: ShowDO, storage: DurableObjectStorage) {
       },
     });
   };
+  const artwork = async (eid=ep,name="custom.png",hash="c".repeat(64)) => {
+    const op=base(revision());
+    const key=[id,eid,"_versions",op.operation_id,name].join("/");
+    const obj=await env.MANAGEMENT_BUCKET.put(key,"image",{customMetadata:{sha256:hash}});
+    await submit({...op,action:"cover.set",payload:{episode_id:eid,logical_name:name,
+      cover:{key,etag:obj!.httpEtag,size:5,sha256:hash},facts:{mime:"image/png",width:1400,height:1400,color:"rgb",alpha:false}}});
+    return key;
+  };
   const recover = (episode_id?: string) => instance.recover(id, { ...base(revision()), episode_id });
   await copier.reset();
   await batch([], { mode: "create", toml: showText });
@@ -92,7 +100,7 @@ async function setup(instance: ShowDO, storage: DurableObjectStorage) {
       facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false },
     },
   });
-  return { sql, revision, submit, batch, editShow, edit, create, audio, recover, storage, instance };
+  return { sql, revision, submit, batch, editShow, edit, create, audio, artwork, recover, storage, instance };
 }
 export function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   return runInDurableObject(env.SHOWS.get(env.SHOWS.newUniqueId()), async (instance: ShowDO, state) =>

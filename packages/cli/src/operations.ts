@@ -233,7 +233,7 @@ async function probeDelivery(result: CheckResult, log: (message: string) => void
   const origin = new URL(result.delivery_base);
   if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
     (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)))) throw new Error("Invalid delivery origin in check response");
-  const safePath = new RegExp(`^/${result.show_id}/(?:feed\\.xml|e-[0-9abcdefghjkmnpqrstvwxyz]{8}/audio\\.(?:mp3|m4a|aac)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
+  const safePath = new RegExp(`^/${result.show_id}/(?:feed\\.xml|e-[0-9abcdefghjkmnpqrstvwxyz]{8}/audio\\.(?:mp3|m4a|aac)|e-[0-9abcdefghjkmnpqrstvwxyz]{8}/covers/[0-9a-f]{64}\\.(?:jpg|png)|covers/[A-Za-z0-9_-]+\\.(?:jpg|png))$`);
   if (result.delivery_paths.some(path => !safePath.test(path))) throw new Error("Invalid public path in check response");
   const feed = result.delivery_paths.find(path => path.endsWith("/feed.xml"));
   const audio = result.delivery_paths.find(path => publicAudioMime(path.slice(1)));
