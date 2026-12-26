@@ -4,6 +4,7 @@ import { fixture, feed, copier, id, ep } from "./publication-fixture";
 import { prepareCandidate, checkBudget, renderBudget } from "../src/candidate";
 import { publish } from "../src/publication";
 import { selectedShow } from "../src/versions";
+import { diagnostics } from "../src/diagnostics";
 import { newGuid } from "@castloop/domain";
 
 test(
@@ -132,4 +133,24 @@ test("publication counts two copies per custom Episode but confirms each ID once
   expect(plan.copies).toBe(103);
   expect(new Set(plan.episodes).size).toBe(51);
   expect(plan.episodes).toHaveLength(51);
+
+  // The cloned SQL rows deliberately have no matching private R2 objects.
+  const missing: string[] = [];
+  const paths: string[] = [];
+  let cursor: string | undefined;
+  let probes = 0;
+  do {
+    const page = await diagnostics(f.storage, env, id, cursor);
+    expect(page.probes).toBeLessThanOrEqual(50);
+    probes += page.probes;
+    paths.push(...page.delivery_paths);
+    missing.push(...page.issues.filter(i => i.code === "source_missing").map(i => i.path));
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  expect(probes).toBe(103 + paths.length);
+  expect(new Set(paths).size).toBe(paths.length);
+  expect(missing).toHaveLength(100);
+  expect(new Set(missing).size).toBe(100);
+  expect(missing).toContain("episodes.e-00000025.artwork");
+  expect(missing).toContain("episodes.e-00000025.audio");
 }));

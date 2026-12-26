@@ -149,8 +149,13 @@ test("same URL and equal bytes inherit Show artwork, distinct covers survive off
     expect(result.issues.filter(i=>i.severity==="error")).toEqual([]);
     expect(calls.filter(u=>u.endsWith("pic"))).toHaveLength(1);
     expect(result.coverFiles.size).toBe(1);
-    expect(result.plan.items[2].cover?.path).toEndWith("/cover.png");
+    const custom = result.plan.items[2];
+    expect(custom.cover?.path).toEndWith("/cover.png");
     expect((await prepareImport(root,undefined,{})).exit_code).toBe(0);
+    const toml = join(root,custom.toml);
+    await writeFile(toml,(await readFile(toml,"utf8")).replace("cover.png","other.png"));
+    const mismatch = await prepareImport(root,undefined,{});
+    expect(mismatch.issues.filter(i=>i.message==="Restore the imported artwork selection")).toHaveLength(1);
     const file = join(root,".castloop/import/inventory.json");
     await writeFile(file,JSON.stringify({...result.plan,version:1}));
     await expect(prepareImport(root,undefined,{})).rejects.toThrow("fresh directory");

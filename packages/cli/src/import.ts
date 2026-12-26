@@ -244,9 +244,6 @@ export async function prepareImport(root: string, source: string | undefined, op
       if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
       for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }, {cover:custom}))
         issue(item.toml + ":" + problem.path, problem.message, item,"error",problem.code);
-      records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
-      if (audio) audioFiles.set(item.episode_id, audio);
-      if (episode.artwork !== artwork) issue(item.toml+":artwork","Restore the imported artwork selection",item);
       if (episode.published_at) {
         const instant = resolvePublicationTime(episode.published_at, plan.timezone);
         const saved = original.metadata.published_at;

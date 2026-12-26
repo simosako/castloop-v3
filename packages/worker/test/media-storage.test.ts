@@ -113,7 +113,7 @@ async function seed(storage: DurableObjectStorage) {
   return { guid, cover: cover.payload.cover, add };
 }
 
-test("schema 3 rejects invalid input, retains incomplete drafts and replays before stale guards", () => database(async storage => {
+test("schema 4 rejects invalid input, retains incomplete drafts and replays before stale guards", () => database(async storage => {
   const sql = storage.sql;
   await expect(submit(storage, batch(0, { show: { mode: "create", toml: "bad =" }, episodes: [] }))).rejects.toThrow();
   expect(sql.exec("SELECT * FROM show_control").toArray()).toEqual([]);
