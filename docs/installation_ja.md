@@ -1,6 +1,6 @@
 # CloudflareへのCastloop導入
 
-プロトコル4対応のCLIとすべてのWorkerを同じコミットからビルドしてください。ワークスペース、Durable Objectの名前空間、R2バケット2個を新しく用意します。既存環境は分けて運用してください。[互換性について（英語）](release-notes.md)も参照してください。
+Castloop v0.5.0 は新規インストールが必要です。プロトコル4対応のCLIとすべてのWorkerを同じコミットからビルドしてください。ワークスペース、Durable Objectの名前空間、R2バケット2個を新しく用意します。既存環境は分けて運用してください。[互換性について（英語）](release-notes.md)も参照してください。
 
 [English](installation.md)
 
@@ -28,6 +28,7 @@ git clone https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
+./dist/castloop --version  # 0.5.0
 export CASTLOOP_REPO="$PWD"
 ```
 

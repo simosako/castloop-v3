@@ -1,6 +1,6 @@
 # Install Castloop on Cloudflare
 
-Build the protocol 4 CLI and all Workers from the same commit. Use a fresh workspace, a new Durable Object namespace and two new R2 buckets. Keep older deployments separate. See the [compatibility notes](release-notes.md).
+Castloop v0.5.0 requires a fresh installation. Build the protocol 4 CLI and all Workers from the same commit. Use a fresh workspace, a new Durable Object namespace and two new R2 buckets. Keep older deployments separate. See the [compatibility notes](release-notes.md).
 
 [日本語](installation_ja.md)
 
@@ -28,6 +28,7 @@ git clone https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
+./dist/castloop --version  # 0.5.0
 export CASTLOOP_REPO="$PWD"
 ```
 

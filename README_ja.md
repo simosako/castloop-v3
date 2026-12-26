@@ -6,12 +6,13 @@
 
 Show（番組）とEpisodeは、単体で動作するコマンドラインツールで管理します。TOMLやCLIで編集したメタデータはShowごとにDurable ObjectのSQLiteに保存し、音源や画像の原本は非公開のR2に保管します。フィード、カバー画像、音源はCloudflare経由で公開します。独自ドメインなしで `workers.dev` URLから始められます。
 
-**v0.4.0への更新**　CLIとすべてのWorkerを同じリリースに揃えてください。v0.3.0のShowデータベースは初回アクセス時に自動更新されます。デプロイ前に[更新手順（英語）](docs/release-notes.md)をご確認ください。
+**v0.5.0 は新規インストールが必要です。** 旧バージョンの環境はそのまま残し、新しい環境で CLI とすべての Worker を v0.5.0 に揃えてください。[互換性と変更点（英語）](docs/release-notes.md)をご確認ください。
 
 ## Castloopでできること
 
 - 自分のCloudflareアカウントへのセルフホスト。
 - ShowとEpisodeのメタデータ、音源を管理するスタンドアロンCLI。
+- Episode ごとに著者名とカバー画像を設定できます。省略した項目には Show の設定が使われます。
 - MP3、M4A（AAC）、ADTS形式のAACを再エンコードせずに配信。
 - [既存のPodcastの取り込みと他社ホストへのフィード転送（英語）](docs/migration-and-restore.md)。
 - RSSフィードの自動生成とEpisodeの予約公開。

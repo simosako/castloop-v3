@@ -6,12 +6,13 @@
 
 You manage Shows and Episodes from a standalone command-line tool. Edit metadata in TOML or with CLI commands. Each Show stores its metadata in SQLite on a Cloudflare Durable Object. Private R2 storage holds the original media. Castloop publishes the feed, cover art and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
 
-**Upgrading to v0.4.0?** Use the same release for the CLI and all Workers. Show databases from v0.3.0 upgrade in place on first access. Read the [upgrade notes](docs/release-notes.md) before deploying.
+**v0.5.0 requires a fresh installation.** Keep older deployments separate and use the v0.5.0 CLI and Workers together. See the [release notes](docs/release-notes.md) before deploying.
 
 ## What Castloop provides
 
 - A self-hosted setup deployed to your Cloudflare account.
 - A standalone CLI for managing Show and Episode metadata and audio.
+- Optional Episode credits and cover images that default to the Show settings.
 - MP3, AAC in M4A and ADTS AAC delivery without transcoding.
 - [Import an existing podcast or forward your feed to another host](docs/migration-and-restore.md).
 - Automatic RSS feed generation and scheduled Episode publication.
