@@ -43,7 +43,7 @@ function number(value: unknown, field: string, warnings: string[]) {
   warnings.push("Invalid " + field);
 }
 
-export type FeedNotice = { code:string; severity:"warning"|"info"; message:string };
+export type FeedNotice = { path:"author"|"description"; code:string; severity:"warning"|"info"; message:string };
 function credit(node:Element, channel:boolean, notices:FeedNotice[]) {
   const fields = channel ? ["itunes:author","dc:creator","author"] : ["dc:creator","itunes:author","author"];
   const removed = new Set<string>(), conflicts = new Set<string>();
@@ -63,9 +63,9 @@ function credit(node:Element, channel:boolean, notices:FeedNotice[]) {
       else if (value !== name) conflicts.add(field);
     }
   }
-  if (removed.size) notices.push({code:"author_email_removed",severity:name?"info":"warning",
+  if (removed.size) notices.push({path:"author",code:"author_email_removed",severity:name?"info":"warning",
     message:"Excluded contact information from "+[...removed].join(", ")+". "+(name?"Used "+selected+".":"No usable credit.")});
-  if (conflicts.size) notices.push({code:"author_conflict",severity:"warning",
+  if (conflicts.size) notices.push({path:"author",code:"author_conflict",severity:"warning",
     message:"Used "+selected+" and discarded conflicting names from "+[...conflicts].join(", ")+ "."});
   return name;
 }
@@ -78,7 +78,7 @@ function common(node: Element, fields: string[], warnings: string[], notices:Fee
   const descriptions = [...new Set([node.description, node["content:encoded"], node["itunes:summary"]].map(text).filter(Boolean))];
   if (descriptions.length > 1) warnings.push("Used the first description, omitted alternate descriptions");
   return { title: text(node.title) ?? text(node["itunes:title"]), website: text(node.link),
-    description: importDescription(descriptions[0] ?? "", warnings,(message,routine)=>notices.push({message,code:"html_converted",severity:routine?"info":"warning"})),
+    description: importDescription(descriptions[0] ?? "", warnings,(message,routine)=>notices.push({path:"description",message,code:"html_converted",severity:routine?"info":"warning"})),
     explicit: flag(node["itunes:explicit"], "itunes:explicit", warnings) };
 }
 

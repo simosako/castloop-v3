@@ -232,3 +232,17 @@ test("import checks and private upload report each schema error and count invali
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("HTML and credit notices point to the affected Show and Episode fields", async () => {
+  const root = await temp();
+  const rss = xml.replace(/<description>(About|Text)<\/description>/g,
+    '<author>contact@example.org (Name)</author><description><![CDATA[<a href="https://example.org" target="_blank">$1</a>]]></description>');
+  try {
+    const { plan, issues } = await prepareImport(root, source, zone, async url =>
+      new Response(url === source ? rss : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+    for (const file of [plan.toml, ...plan.items.map(item => item.toml)]) {
+      expect(issues).toContainEqual(expect.objectContaining({ code: "html_converted", path: file + ":description" }));
+      expect(issues).toContainEqual(expect.objectContaining({ code: "author_email_removed", path: file + ":author" }));
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

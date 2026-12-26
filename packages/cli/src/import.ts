@@ -197,7 +197,7 @@ export async function prepareImport(root: string, source: string | undefined, op
   }
 
   const absolute = (url?:string) => url && URL.canParse(url,plan.source) ? new URL(url,plan.source).href : url;
-  for (const notice of feed.notices) issues.push({...notice,path:plan.toml+":author"});
+  for (const notice of feed.notices) issue(plan.toml + ":" + notice.path, notice.message, undefined, notice.severity, notice.code);
   for (const warning of feed.warnings) issue(plan.toml, warning, undefined, "warning","rss_conversion");
   const cover = await media(undefined, absolute(feed.cover), inspectCover, f => f.mime === "image/png" ? "cover.png" : "cover.jpg");
   let show: Show = { schema_version: 1, id: showId };
@@ -222,7 +222,7 @@ export async function prepareImport(root: string, source: string | undefined, op
 
   for (const item of plan.items) {
     const original = feed.episodes[item.position - 1];
-    for (const notice of original.notices) issues.push({...notice,path:item.toml+":author",episode_id:item.episode_id,position:item.position});
+    for (const notice of original.notices) issue(item.toml + ":" + notice.path, notice.message, item, notice.severity, notice.code);
     for (const warning of original.warnings) issue(item.toml, warning, item, "warning","rss_conversion");
     for (const error of original.errors) issue(item.toml, error, item);
     const path = join(root, item.toml);
