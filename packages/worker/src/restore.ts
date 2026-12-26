@@ -200,6 +200,14 @@ export class Recovery {
       throw new RecoveryError("Inspect the active recovery hold", "stale_attempt", "status");
     const id = this.show;
     const purge = purgeFor(this.sql, this.env);
+    const purgeShow = async (stage: "reset" | "finalize") => {
+      try {
+        await purge(["/" + id + "/"]);
+      } catch {
+        throw new RecoveryError("Cache purge unconfirmed during " + stage + ". Retry the full rebuild after a pause.",
+          "recovery_failed", "status");
+      }
+    };
     const preview = input.action === "preview";
     const time = preview ? Date.now() : row.evaluation_time_ms;
     const attempt = preview ? token() : row.attempt_id;
@@ -280,7 +288,7 @@ export class Recovery {
         throw new RecoveryError("Complete verification before reset", "verification_incomplete", "preview");
       this.sql.exec("UPDATE rebuild SET phase='reset_required',attempt_id=NULL");
       await clearPrefix(this.env.DELIVERY_BUCKET, id);
-      await purge(["/" + id + "/"]);
+      await purgeShow("reset");
       this.sql.exec("UPDATE rebuild SET phase='copying',attempt_id=?", attempt);
       return { ...args, action: count ? "copy" : "finalize", offset: 0 };
     }
@@ -291,7 +299,7 @@ export class Recovery {
     if (candidate.state === "hold" || (candidate.state === "ready" ? candidate.media.length : 0) !== count)
       throw new RecoveryError("Selection changed");
     if (candidate.state === "ready") await writeFeed(this.env, candidate);
-    await purge(["/" + id + "/"]);
+    await purgeShow("finalize");
     this.storage.transactionSync(() => commitDelivery(this.sql, candidate, "recover", true));
     await this.release();
     return { ...args, expected_count: count, action: "done", offset: count };

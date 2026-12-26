@@ -189,3 +189,27 @@ test("PITR rebuild preserves imported GUIDs, permalink flags and both AAC contai
       expect(selectedEpisode(f.sql,eid,"published")).toMatchObject({guid,isPermaLink:flag});
     }
   }));
+
+test("a failed cache purge identifies the rebuild step and permits a fresh attempt", () =>
+  fixture(async (f) => {
+    await f.create();
+    await f.audio();
+    const delivery = { purge: vi.fn(async () => {}) };
+    const session = new Recovery(f.storage, { ...env, DELIVERY_SERVICE: delivery as unknown as Env["DELIVERY_SERVICE"] }, id);
+    const first = await begin(session);
+    await first("verify", 0);
+    delivery.purge.mockRejectedValueOnce(new Error("injected"));
+    await expect(first("reset")).rejects.toThrow("Cache purge unconfirmed during reset");
+    const second = await begin(session);
+    await second("verify", 0);
+    await second("reset");
+    await second("copy", 0);
+    delivery.purge.mockRejectedValueOnce(new Error("injected"));
+    await expect(second("finalize")).rejects.toThrow("Cache purge unconfirmed during finalize");
+    const retry = await begin(session);
+    await retry("verify", 0);
+    await retry("reset");
+    await retry("copy", 0);
+    await retry("finalize");
+    expect(await feed()).toContain(ep);
+  }));
