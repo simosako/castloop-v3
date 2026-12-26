@@ -43,8 +43,35 @@ function number(value: unknown, field: string, warnings: string[]) {
   warnings.push("Invalid " + field);
 }
 
+export type FeedNotice = { code:string; severity:"warning"|"info"; message:string };
+function credit(node:Element, channel:boolean, notices:FeedNotice[]) {
+  const fields = channel ? ["itunes:author","dc:creator","author"] : ["dc:creator","itunes:author","author"];
+  const removed = new Set<string>(), conflicts = new Set<string>();
+  let name:string|undefined, selected:string|undefined;
+  for (const field of fields) {
+    const values = node[field];
+    for (const entry of Array.isArray(values) ? values : [values]) {
+      let value = text(entry);
+      if (!value) continue;
+      if (value.includes("@")) {
+        removed.add(field);
+        value = (/^([^<>@]+?)\s*<[^<>@\s,;]+@[^<>@\s,;]+>$/.exec(value)?.[1] ??
+          /^[^()<>@\s,;]+@[^()<>@\s,;]+\s*\(([^()<>@]+)\)$/.exec(value)?.[1])?.trim();
+        if (!value) continue;
+      }
+      if (!name) { name=value; selected=field; }
+      else if (value !== name) conflicts.add(field);
+    }
+  }
+  if (removed.size) notices.push({code:"author_email_removed",severity:name?"info":"warning",
+    message:"Excluded contact information from "+[...removed].join(", ")+". "+(name?"Used "+selected+".":"No usable credit.")});
+  if (conflicts.size) notices.push({code:"author_conflict",severity:"warning",
+    message:"Used "+selected+" and discarded conflicting names from "+[...conflicts].join(", ")+ "."});
+  return name;
+}
+
 function common(node: Element, fields: string[], warnings: string[]) {
-  const known = new Set([...fields, "#text", "title", "itunes:title", "description", "content:encoded", "itunes:summary", "link", "itunes:explicit"]);
+  const known = new Set([...fields, "itunes:image", "author", "dc:creator", "itunes:author", "#text", "title", "itunes:title", "description", "content:encoded", "itunes:summary", "link", "itunes:explicit"]);
   for (const key of Object.keys(node)) {
     if (!known.has(key) && !key.startsWith("@_")) warnings.push("Skipped RSS field " + key);
   }
@@ -59,6 +86,7 @@ export function readImportFeed(xml: string, timezone: string) {
   const { channel, items } = readChannel(xml);
   if (!items.length) throw Error("RSS contains no items");
   const warnings: string[] = [];
+  const notices:FeedNotice[] = [];
   const categories = many(channel["itunes:category"]).flatMap(category => {
     const name = text(category["@_text"]) ?? "";
     const children = many(category["itunes:category"]);
@@ -68,7 +96,7 @@ export function readImportFeed(xml: string, timezone: string) {
   const show = {
     ...common(channel, ["item","itunes:category","itunes:owner","itunes:author","itunes:image","image","language","copyright",
       "itunes:complete","itunes:type","itunes:verification","atom:link","lastBuildDate","pubDate","generator"], warnings),
-    timezone, publish: false, categories, language: text(channel.language), author: text(channel["itunes:author"]),
+    timezone, publish: false, categories, language: text(channel.language), author: credit(channel,true,notices),
     copyright: text(channel.copyright), type: text(channel["itunes:type"]),
     complete: flag(channel["itunes:complete"], "itunes:complete", warnings),
     apple_verification: text(channel["itunes:verification"]),
@@ -77,6 +105,7 @@ export function readImportFeed(xml: string, timezone: string) {
   const cover = text(element(channel["itunes:image"])["@_href"]) ?? text(element(channel.image).url);
   const episodes = items.map(item => {
     const warnings: string[] = [], errors: string[] = [];
+    const notices:FeedNotice[] = [];
     const guid = raw(item.guid);
     const attr = text(element(item.guid)["@_isPermaLink"])?.toLowerCase();
     if (Array.isArray(item.guid) || (attr && !["true","false"].includes(attr))) errors.push("Ambiguous GUID or permalink flag");
@@ -86,11 +115,11 @@ export function readImportFeed(xml: string, timezone: string) {
     catch { warnings.push("Missing or invalid pubDate. Supply the original publication time in episode.toml."); }
     const metadata = {
       ...common(item, ["guid","pubDate","enclosure","itunes:duration","itunes:episode","itunes:season","itunes:episodeType"], warnings),
-      timezone, published_at, publish: true, episode_type: text(item["itunes:episodeType"]),
+      author:credit(item,false,notices), timezone, published_at, publish: true, episode_type: text(item["itunes:episodeType"]),
       season_number: number(item["itunes:season"], "itunes:season", warnings),
       episode_number: number(item["itunes:episode"], "itunes:episode", warnings),
     };
-    return { metadata, warnings, errors, guid: guid.trim() ? guid : undefined, is_permalink: !!guid.trim() && attr !== "false",
+    return { metadata, cover:text(element(item["itunes:image"])["@_href"]), notices, warnings, errors, guid: guid.trim() ? guid : undefined, is_permalink: !!guid.trim() && attr !== "false",
       audio: text(element(item.enclosure)["@_url"]) };
   });
   const seen = new Map<string, number>();
@@ -103,5 +132,5 @@ export function readImportFeed(xml: string, timezone: string) {
       episodes[first].errors.push("Duplicate GUID with item " + (i + 1));
     }
   });
-  return { show, cover, warnings, episodes };
+  return { show, cover, notices, warnings, episodes };
 }

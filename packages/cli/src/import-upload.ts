@@ -50,7 +50,7 @@ export async function uploadImport(root: string, options: {json?: boolean; timez
 
 async function register(root: string, input: Prepared,
   report: { management_url:string; completed:number; skipped:number; operation_id:string }, json:boolean) {
-  const {plan, records, audioFiles, cover} = input;
+  const {plan, records, audioFiles, coverFiles, cover} = input;
   const id = plan.show_id;
   const config = await readConfig(root);
   const {admin_token: token, r2_access_key_id, r2_secret_access_key} = await readSecrets(credentialsDirectory());
@@ -116,6 +116,13 @@ async function register(root: string, input: Prepared,
     }
     return entries;
   }
+  const imageMatches = (key:string,entry?:Entry) => {
+    const expected = coverFiles.get(key), art = entry?.artwork;
+    if (!expected) return !art;
+    return !!art && art.logical_name===items.get(key)?.cover?.path.split("/").at(-1) &&
+      art.ref.sha256===expected.sha256 && art.ref.size===expected.size && art.facts.mime===expected.mime &&
+      art.facts.width===expected.width && art.facts.height===expected.height;
+  };
   const matches = (key:string, entry?:Entry) => {
     const media = entry?.media;
     if (!media) return false;
@@ -145,18 +152,35 @@ async function register(root: string, input: Prepared,
       await submit({...op,action:"cover.set",payload:{logical_name:name,cover:{...ref,sha256:cover!.sha256},facts:{width,height,mime,color:"rgb",alpha:false}}});
     }
     let episodes: MetadataV4["payload"]["episodes"] = [];
+    let batch = base();
     async function flush() {
       if (!episodes.length) return;
-      await submit({...base(),action:"metadata.batch",payload:{episodes}},episodes.filter(e=>!before.get(e.episode_id)?.media).map(e=>"episodes."+e.episode_id+".audio"));
+      await submit({...batch,action:"metadata.batch",payload:{episodes}},episodes.filter(e=>!before.get(e.episode_id)?.media).map(e=>"episodes."+e.episode_id+".audio"));
       episodes = [];
+      batch = base();
     }
     for (const {episode_id, guid, is_permalink} of plan.items) {
       const existing = before.get(episode_id);
       const {toml,sha256} = records.get(episode_id)!;
-      if (existing?.sha256 === sha256) continue;
+      const changed = !imageMatches(episode_id,existing);
+      if (existing?.sha256 === sha256 && !changed) continue;
       const edit: typeof episodes[number] = existing ? {mode:"update",episode_id,toml,original_sha256:existing.sha256,intent:"edit",proposed_at_ms:null}
         : {mode:"create",episode_id,toml,guid,imported:{is_permalink}};
-      if (episodes.length >= 20 || Buffer.byteLength(JSON.stringify([...episodes,edit])) > 900_000) await flush();
+      const image = changed && coverFiles.get(episode_id);
+      // Reserve a key and ETag before staging, then check the actual envelope too.
+      if (episodes.length >= 20 || Buffer.byteLength(JSON.stringify([...episodes,edit])) + (image ? 600 : 0) > 900_000) await flush();
+      if (image) {
+        const path = items.get(episode_id)!.cover!.path;
+        const logical_name = path.split("/").at(-1)!;
+        const key = [id,episode_id,"_versions",batch.operation_id,logical_name].join("/");
+        const bytes = await readFile(join(root,path));
+        const ref = await putR2Cover(client,bucket,key,bytes,image.mime);
+        if (ref.sha256 !== image.sha256) throw Error("Cover changed during import: "+episode_id);
+        const {sha256,size,...facts} = image;
+        edit.artwork = {logical_name,cover:{...ref,sha256},facts};
+      }
+      if (Buffer.byteLength(JSON.stringify([...episodes,edit])) > 900_000)
+        throw new UsageError("Import batch exceeds 900,000 bytes at "+episode_id);
       episodes.push(edit);
     }
     await flush();
@@ -165,14 +189,14 @@ async function register(root: string, input: Prepared,
       if (!matches(key,entry)) {
         const op = await stageAudio(client,bucket,id,key,join(root,audio!.path),audioFiles.get(key)!,state.revision,crypto.randomUUID());
         await submit({...op,import_only:true});
-      } else if (entry?.sha256 === records.get(key)!.sha256) { report.skipped++; continue; }
+      } else if (entry?.sha256 === records.get(key)!.sha256 && imageMatches(key,entry)) { report.skipped++; continue; }
       report.completed++;
     }
     const after = await snapshot();
     const files: ShowBaseline["files"] = {};
     for (const [key,{sha256,local_sha256}] of records) {
       const entry = after.get(key);
-      if (entry?.sha256 !== sha256 || !matches(key,entry)) throw Error("Verification failed for " + key);
+      if (entry?.sha256 !== sha256 || !matches(key,entry) || !imageMatches(key,entry)) throw Error("Verification failed for " + key);
       files[key === id ? "show.toml" : key+"/episode.toml"] = {sha256,local_sha256,deleted:false};
     }
     const check = await fetchCheck(origin,token,id);

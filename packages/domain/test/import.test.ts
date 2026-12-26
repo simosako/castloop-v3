@@ -31,3 +31,22 @@ test("converts descriptions to the renderer subset with warnings", () => {
     .toBe('abc<a href="https://example.org">ok</a>text');
   expect(warnings.join()).toContain("a.target");
 });
+
+test("credits prefer safe names within their scope and never include excluded addresses", () => {
+  for (const field of ["dc:creator","author","itunes:author"]) for (const value of [
+    "Ada","Ada &lt;a@example.org&gt;","a@example.org (Ada)","a@example.org","a@example.org Ada","a@example.org, b@example.org"
+  ]) {
+    const tag = "<"+field+">"+value+"</"+field+">";
+    const input = readImportFeed("<rss><channel>"+tag+"<item>"+tag+"</item></channel></rss>","UTC");
+    const valid = value.startsWith("Ada") || value.endsWith("(Ada)");
+    expect(input.show.author).toBe(valid ? "Ada" : undefined);
+    expect(input.episodes[0].metadata.author).toBe(input.show.author);
+    expect(JSON.stringify(input)).not.toContain("@example");
+    if (value.includes("@")) expect(input.notices[0].severity).toBe(valid ? "info":"warning");
+  }
+  const fields = "<author>first</author><itunes:author>channel</itunes:author><dc:creator>item</dc:creator>";
+  const input = readImportFeed("<rss><channel>"+fields+"<item>"+fields+"</item></channel></rss>","UTC");
+  expect(input.show.author).toBe("channel");
+  expect(input.episodes[0].metadata.author).toBe("item");
+  expect(input.notices[0].code).toBe("author_conflict");
+});

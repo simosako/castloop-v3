@@ -14,12 +14,12 @@ import { preflightMetadata } from "./metadata";
 import { installPulledFile } from "./workspace";
 
 type Asset = { path: string; sha256: string; size: number };
-type Item = { position: number; episode_id: string; guid: string; is_permalink: boolean; toml: string; audio?: Asset };
+type Item = { position: number; episode_id: string; guid: string; is_permalink: boolean; toml: string; audio?: Asset; cover?: Asset; same_cover?: string };
 type Inventory = {
-  version: 1; source: string; timezone: string; snapshot_sha256: string;
+  version: 2; source: string; timezone: string; snapshot_sha256: string;
   show_id: string; toml: string; cover?: Asset; items: Item[];
 };
-type Issue = { code?: string; severity: "warning" | "error"; path: string; message: string; episode_id?: string; position?: number };
+type Issue = { code?: string; severity: "warning" | "error" | "info"; path: string; message: string; episode_id?: string; position?: number };
 type Options = { timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
 type Feed = ReturnType<typeof readImportFeed>;
 
@@ -42,12 +42,12 @@ function inventoryFor(source: string, timezone: string, bytes: Buffer, feed: Fee
     return { position: index + 1, episode_id, guid: episode.guid ?? newGuid(), is_permalink: episode.is_permalink,
       toml: show_id + "/" + episode_id + "/episode.toml" };
   });
-  return { version: 1, source, timezone, snapshot_sha256: digest(bytes), show_id, toml: show_id + "/show.toml", items };
+  return { version: 2, source, timezone, snapshot_sha256: digest(bytes), show_id, toml: show_id + "/show.toml", items };
 }
 
 function verifyInventory(plan: Inventory, feed: Feed) {
   const invalid = new UsageError("Import inventory conflicts with the saved RSS or workspace paths. Start in a fresh directory.");
-  if (plan.version !== 1 || !showIdPattern.test(plan.show_id) || plan.toml !== plan.show_id + "/show.toml" ||
+  if (plan.version !== 2 || !showIdPattern.test(plan.show_id) || plan.toml !== plan.show_id + "/show.toml" ||
       !Array.isArray(plan.items) || plan.items.length !== feed.episodes.length) throw invalid;
   const ids = new Set<string>();
   const paths = new Set([plan.show_id + "/cover.jpg", plan.show_id + "/cover.png"]);
@@ -58,6 +58,8 @@ function verifyInventory(plan: Inventory, feed: Feed) {
     if (item.position !== i + 1 || !episodeIdPattern.test(item.episode_id) || ids.has(item.episode_id) ||
         item.toml !== base + "episode.toml" || item.is_permalink !== original.is_permalink ||
         (original.guid ? original.guid !== item.guid : !/^urn:uuid:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item.guid)) ||
+        (item.cover && !["cover.jpg","cover.png"].includes(item.cover.path.slice(base.length))) ||
+        (item.cover && !item.cover.path.startsWith(base)) ||
         (item.audio && !audioTypes.some(type => item.audio!.path === base + audioFilename(type)))) throw invalid;
     ids.add(item.episode_id);
   });
@@ -74,6 +76,7 @@ async function snapshot(dir: string, downloads: Downloads, source?: string, time
   const parse = (bytes: Buffer, zone: string) => readImportFeed(new TextDecoder("utf8", { fatal: true }).decode(bytes), zone);
   if (await Bun.file(path).exists()) {
     const plan: Inventory = JSON.parse(await readFile(path, "utf8"));
+    if (plan.version !== 2) throw new UsageError("Expected import inventory 2. Start in a fresh directory.");
     if (source !== undefined && (plan.source !== source || plan.timezone !== timezone))
       throw new UsageError("Different source URL or timezone. Start in a fresh directory.");
     validateZone(plan.timezone);
@@ -103,6 +106,7 @@ async function snapshot(dir: string, downloads: Downloads, source?: string, time
 export async function prepareImport(root: string, source: string | undefined, options: Options, request?: Downloads["request"]) {
   const records = new Map<string, {toml:string; sha256:string; local_sha256:string}>();
   const audioFiles = new Map<string, Awaited<ReturnType<typeof inspectAudio>>>();
+  const coverFiles = new Map<string,Awaited<ReturnType<typeof inspectCover>>>();
   const preparing = source !== undefined;
   if (preparing) validateZone(options.timezone);
   if (options.delivery) throw new UsageError("--local cannot be combined with --delivery");
@@ -127,25 +131,24 @@ export async function prepareImport(root: string, source: string | undefined, op
   }
   // Reserve retained bytes first, even when a missing earlier item is retried.
   const retained = new Set<string>();
-  for (const asset of [plan.cover, ...plan.items.map(item => item.audio)]) {
+  for (const asset of [plan.cover, ...plan.items.flatMap(item => [item.audio,item.cover])]) {
     if (asset && await Bun.file(join(root, asset.path)).exists()) {
       downloads.retain((await stat(join(root, asset.path))).size);
       retained.add(asset.path);
     }
   }
 
-  for (const path of [showId + "/cover.original", ...plan.items.map(item => showId + "/" + item.episode_id + "/audio.original")]) {
+  for (const path of [showId + "/cover.original", ...plan.items.flatMap(item => ["audio","cover"].map(kind=>showId + "/" + item.episode_id + "/"+kind+".original"))]) {
     const file = Bun.file(join(root, path));
     if (await file.exists()) downloads.retain(file.size);
   }
 
   let failedDownload = false;
   async function media<T extends Awaited<ReturnType<typeof inspectCover | typeof inspectAudio>>>(
-    item: Item | undefined, url: string | undefined, inspect: (path: string) => Promise<T>, name: (facts: T) => string,
+    item: Item | undefined, url: string | undefined, inspect: (path: string) => Promise<T>, name: (facts: T) => string, kind:"audio"|"cover" = item?"audio":"cover",
   ): Promise<T | undefined> {
     const base = showId + "/" + (item ? item.episode_id + "/" : "");
-    const kind = item ? "audio" : "cover";
-    const existing = item ? item.audio : plan.cover;
+    const existing = item ? item[kind] : plan.cover;
     const original = join(root, base, kind + ".original");
     try {
       if (existing && retained.has(existing.path)) {
@@ -165,6 +168,12 @@ export async function prepareImport(root: string, source: string | undefined, op
         await rename(temp, original);
         throw new UsageError(message(error) + ". Original saved at " + original);
       }
+      if (kind==="cover" && item && facts.sha256===plan.cover?.sha256 && !existing) {
+        await unlink(temp);
+        item.same_cover = facts.sha256;
+        await save(plan);
+        return;
+      }
       const path = base + name(facts);
       if (await Bun.file(join(root, path)).exists() || (existing && existing.sha256 !== facts.sha256)) {
         await unlink(temp);
@@ -173,7 +182,7 @@ export async function prepareImport(root: string, source: string | undefined, op
       }
       await rename(temp, join(root, path));
       const asset = { path, sha256: facts.sha256, size };
-      if (item) item.audio = asset;
+      if (item) item[kind] = asset;
       else plan.cover = asset;
       await save(plan);
       return facts;
@@ -183,8 +192,10 @@ export async function prepareImport(root: string, source: string | undefined, op
     }
   }
 
+  const absolute = (url?:string) => url && URL.canParse(url,plan.source) ? new URL(url,plan.source).href : url;
+  for (const notice of feed.notices) issues.push({...notice,path:plan.toml+":author"});
   for (const warning of feed.warnings) issue(plan.toml, warning, undefined, "warning");
-  const cover = await media(undefined, feed.cover, inspectCover, f => f.mime === "image/png" ? "cover.png" : "cover.jpg");
+  const cover = await media(undefined, absolute(feed.cover), inspectCover, f => f.mime === "image/png" ? "cover.png" : "cover.jpg");
   let show: Show = { schema_version: 1, id: showId };
   const path = join(root, plan.toml);
   if (preparing) {
@@ -207,12 +218,21 @@ export async function prepareImport(root: string, source: string | undefined, op
 
   for (const item of plan.items) {
     const original = feed.episodes[item.position - 1];
+    for (const notice of original.notices) issues.push({...notice,path:item.toml+":author",episode_id:item.episode_id,position:item.position});
     for (const warning of original.warnings) issue(item.toml, warning, item, "warning");
     for (const error of original.errors) issue(item.toml, error, item);
     const path = join(root, item.toml);
+    if (preparing) await mkdir(join(showDir, item.episode_id), { recursive: true });
+    const image = absolute(original.cover);
+    const custom = image && image !== absolute(feed.cover) && !(item.same_cover && item.same_cover===plan.cover?.sha256)
+      ? await media(item,image,inspectCover,f=>f.mime==="image/png"?"cover.png":"cover.jpg","cover") : undefined;
+    if (custom) coverFiles.set(item.episode_id,custom);
+    const artwork = item.cover?.path.split("/").at(-1);
     if (preparing) {
-      await mkdir(join(showDir, item.episode_id), { recursive: true });
-      await writeDraft(path, { schema_version: 1, id: item.episode_id, show_id: showId, ...original.metadata });
+      const draft = {schema_version:1,id:item.episode_id,show_id:showId,...original.metadata};
+      if (artwork && await Bun.file(path).exists() && await readFile(path,"utf8")===stringifyToml(draft))
+        await installPulledFile(path,Buffer.from(stringifyToml({...draft,artwork})),false);
+      else await writeDraft(path,{...draft,artwork});
     }
     const audio = await media(item, original.audio, inspectAudio, f => audioFilename(f.mime));
     try {
@@ -220,12 +240,14 @@ export async function prepareImport(root: string, source: string | undefined, op
       const episode = episodeSchema.parse(parseToml(new TextDecoder().decode(file.bytes)));
       records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
       if (audio) audioFiles.set(item.episode_id, audio);
+      if (episode.artwork !== artwork) issue(item.toml+":artwork","Restore the imported artwork selection",item);
       if (episode.publish !== true) issue(item.toml, "Imported Episodes must have publish = true", item);
       if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
-      for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }))
+      for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }, {cover:custom}))
         issue(item.toml + ":" + problem.path, problem.message, item);
       records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
       if (audio) audioFiles.set(item.episode_id, audio);
+      if (episode.artwork !== artwork) issue(item.toml+":artwork","Restore the imported artwork selection",item);
       if (episode.published_at) {
         const instant = resolvePublicationTime(episode.published_at, plan.timezone);
         const saved = original.metadata.published_at;
@@ -234,7 +256,7 @@ export async function prepareImport(root: string, source: string | undefined, op
       }
     } catch (error) { issue(item.toml, message(error), item); }
   }
-  return { records, audioFiles, cover, plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
+  return { records, audioFiles, coverFiles, cover, plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
 }
 
 export async function importCommand(source: string | undefined, options: Options) {

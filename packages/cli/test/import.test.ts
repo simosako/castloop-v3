@@ -132,3 +132,27 @@ test("a raised download budget is only needed when downloading, including retrie
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("same URL and equal bytes inherit Show artwork, distinct covers survive offline checks", async () => {
+  const root = await temp();
+  const image = PNG.sync.write(new PNG({width:1401,height:1401}),{colorType:2});
+  const calls:string[] = [];
+  const rss = xml.replace("<item>",'<item><itunes:image href="/pic"/>')
+    .replace("<item><title>Second",'<item><itunes:image href="/same"/><title>Second')
+    .replace("</channel>",'<item><itunes:image href="/other"/><title>C</title><description>D</description><pubDate>Wed, 25 Mar 2020 22:00:00 GMT</pubDate><enclosure url="https://example.org/audio3"/></item></channel>');
+  try {
+    const result = await prepareImport(root,source,zone,async url=>{
+      calls.push(url);
+      return new Response(url===source ? rss : url.includes("audio") ? await readFile(join(import.meta.dir,"fixture.mp3")) :
+        new Uint8Array(url.endsWith("other") ? image : cover));
+    });
+    expect(result.issues.filter(i=>i.severity==="error")).toEqual([]);
+    expect(calls.filter(u=>u.endsWith("pic"))).toHaveLength(1);
+    expect(result.coverFiles.size).toBe(1);
+    expect(result.plan.items[2].cover?.path).toEndWith("/cover.png");
+    expect((await prepareImport(root,undefined,{})).exit_code).toBe(0);
+    const file = join(root,".castloop/import/inventory.json");
+    await writeFile(file,JSON.stringify({...result.plan,version:1}));
+    await expect(prepareImport(root,undefined,{})).rejects.toThrow("fresh directory");
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
