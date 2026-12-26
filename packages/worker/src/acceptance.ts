@@ -37,7 +37,7 @@ function guard(previous: { sha256: string } | null, hash: string, id: string) {
 }
 
 function issuesFor(prefix: string, errors: ReadinessIssue[]): MutationIssue[] {
-  return errors.map(error => ({ code: "publication_invalid", severity: "error", message: error.message, path: prefix + error.path }));
+  return errors.map(error => ({ code: error.code, severity: "error", message: error.message, path: prefix + error.path }));
 }
 
 function currentEpisode(sql: SqlStorage, id: string) {

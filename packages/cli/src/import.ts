@@ -1,3 +1,4 @@
+import { summary, reportIssues, type ImportIssue as Issue } from "./import-diagnostics";
 import { uploadImport } from "./import-upload";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -19,8 +20,7 @@ type Inventory = {
   version: 2; source: string; timezone: string; snapshot_sha256: string;
   show_id: string; toml: string; cover?: Asset; items: Item[];
 };
-type Issue = { code?: string; severity: "warning" | "error" | "info"; path: string; message: string; episode_id?: string; position?: number };
-type Options = { timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
+type Options = { verbose?:boolean; timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
 type Feed = ReturnType<typeof readImportFeed>;
 
 function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -103,7 +103,7 @@ async function snapshot(dir: string, downloads: Downloads, source?: string, time
   } finally { await unlink(temp).catch(() => {}); }
 }
 
-export async function prepareImport(root: string, source: string | undefined, options: Options, request?: Downloads["request"]) {
+export async function prepareImport(root: string, source: string | undefined, options: Options, request?: Downloads["request"], issues:Issue[] = []) {
   const records = new Map<string, {toml:string; sha256:string; local_sha256:string}>();
   const audioFiles = new Map<string, Awaited<ReturnType<typeof inspectAudio>>>();
   const coverFiles = new Map<string,Awaited<ReturnType<typeof inspectCover>>>();
@@ -118,9 +118,8 @@ export async function prepareImport(root: string, source: string | undefined, op
   const { plan, feed, save } = await snapshot(join(root, ".castloop", "import"), downloads, source, options.timezone);
   const showId = plan.show_id;
   if (options.show && options.show !== showId) throw new UsageError("Show ID differs from the import");
-  const issues: Issue[] = [];
-  function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error") {
-    issues.push({ path, message, severity, episode_id: item?.episode_id, position: item?.position });
+  function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error",code="import_invalid") {
+    issues.push({ code,path, message, severity, episode_id: item?.episode_id, position: item?.position });
   }
   const showDir = join(root, showId);
   if (preparing) await mkdir(showDir, { recursive: true });
@@ -194,7 +193,7 @@ export async function prepareImport(root: string, source: string | undefined, op
 
   const absolute = (url?:string) => url && URL.canParse(url,plan.source) ? new URL(url,plan.source).href : url;
   for (const notice of feed.notices) issues.push({...notice,path:plan.toml+":author"});
-  for (const warning of feed.warnings) issue(plan.toml, warning, undefined, "warning");
+  for (const warning of feed.warnings) issue(plan.toml, warning, undefined, "warning","rss_conversion");
   const cover = await media(undefined, absolute(feed.cover), inspectCover, f => f.mime === "image/png" ? "cover.png" : "cover.jpg");
   let show: Show = { schema_version: 1, id: showId };
   const path = join(root, plan.toml);
@@ -213,13 +212,13 @@ export async function prepareImport(root: string, source: string | undefined, op
     if (show.publish !== false) issue(plan.toml, "Set publish = false until upload verification succeeds");
     if (show.timezone !== plan.timezone) issue(plan.toml, "Restore the import timezone");
     if (plan.cover && showId + "/" + show.artwork !== plan.cover.path) issue(plan.toml, "Set artwork to " + plan.cover.path.split("/")[1]);
-    for (const problem of checkShowReadiness(show, cover)) issue(plan.toml + ":" + problem.path, problem.message);
+    for (const problem of checkShowReadiness(show, cover)) issue(plan.toml + ":" + problem.path, problem.message,undefined,"error",problem.code);
   } catch (error) { issue(plan.toml, message(error)); }
 
   for (const item of plan.items) {
     const original = feed.episodes[item.position - 1];
     for (const notice of original.notices) issues.push({...notice,path:item.toml+":author",episode_id:item.episode_id,position:item.position});
-    for (const warning of original.warnings) issue(item.toml, warning, item, "warning");
+    for (const warning of original.warnings) issue(item.toml, warning, item, "warning","rss_conversion");
     for (const error of original.errors) issue(item.toml, error, item);
     const path = join(root, item.toml);
     if (preparing) await mkdir(join(showDir, item.episode_id), { recursive: true });
@@ -244,7 +243,7 @@ export async function prepareImport(root: string, source: string | undefined, op
       if (episode.publish !== true) issue(item.toml, "Imported Episodes must have publish = true", item);
       if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
       for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }, {cover:custom}))
-        issue(item.toml + ":" + problem.path, problem.message, item);
+        issue(item.toml + ":" + problem.path, problem.message, item,"error",problem.code);
       records.set(item.episode_id, {toml: Buffer.from(file.bytes).toString(), sha256: digest(Buffer.from(canonicalToml(episode))), local_sha256: digest(Buffer.from(file.bytes))});
       if (audio) audioFiles.set(item.episode_id, audio);
       if (episode.artwork !== artwork) issue(item.toml+":artwork","Restore the imported artwork selection",item);
@@ -256,29 +255,29 @@ export async function prepareImport(root: string, source: string | undefined, op
       }
     } catch (error) { issue(item.toml, message(error), item); }
   }
+  for (const finding of issues) if (finding.position)
+    finding.episode_number=feed.episodes[finding.position-1]?.metadata.episode_number;
   return { records, audioFiles, coverFiles, cover, plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
 }
 
 export async function importCommand(source: string | undefined, options: Options) {
   if (source === "upload") return uploadImport(process.cwd(), options);
   const stage = source === undefined ? "check.local" : "import";
+  const issues:Issue[]=[];
   let result;
-  try { result = await prepareImport(process.cwd(), source, options); }
+  try { result = await prepareImport(process.cwd(),source,options,undefined,issues); }
   catch (error) {
-    if (!options.json) throw error;
+    issues.push({severity:"error",code:"import_failed",path:".castloop/import",message:message(error)});
     process.exitCode = error instanceof UsageError ? 2 : 1;
-    console.log(JSON.stringify({ version: 1, stage, total: null, issues: [{ severity: "error", message: message(error) }],
-      next_action: "Review the error and retry in the same workspace unless the source changed.", exit_code: process.exitCode }));
-    return;
   }
-  const { plan, issues, total_bytes, exit_code } = result;
-  const next_action = exit_code ? "Correct the reported errors. Retry import for missing files and run castloop check --local." : null;
-  process.exitCode = exit_code;
-  if (options.json) console.log(JSON.stringify({ version: 1, stage, show_id: plan.show_id, total: plan.items.length,
-    total_bytes, issues, next_action, exit_code }));
+  const exit_code=result?.exit_code ?? Number(process.exitCode);
+  const next_action=exit_code ? "Correct the errors and retry import in the same workspace unless the source changed." : null;
+  process.exitCode=exit_code;
+  if (options.json) console.log(JSON.stringify({version:1,stage,show_id:result?.plan.show_id,total:result?.plan.items.length ?? null,
+    total_bytes:result?.total_bytes,issues,summary:summary(issues),next_action,exit_code}));
   else {
-    console.log(stage + " " + plan.show_id + " — " + plan.items.length + " Episodes, " + total_bytes + " bytes");
-    for (const issue of issues) console.log(issue.severity + " " + (issue.position ? "#" + issue.position + " " : "") + issue.path + ": " + issue.message);
+    if (result) console.log(stage,result.plan.show_id,result.plan.items.length,"Episodes",result.total_bytes,"bytes");
+    reportIssues(issues,options.verbose);
     console.log(next_action ?? "Local validation passed. No data uploaded.");
   }
 }

@@ -41,7 +41,7 @@ export function renderDescription(source: string): string {
 }
 
 /** Flatten unsupported wrappers and retain only links the normal renderer accepts. */
-export function importDescription(source: string, warnings: string[]): string {
+export function importDescription(source: string, warnings: string[], converted?: (message:string,routine:boolean)=>void): string {
   const fragment = parseFragment(source);
   const removed = new Set<string>();
   function clean(parent: DefaultTreeAdapterTypes.ParentNode): void {
@@ -67,6 +67,10 @@ export function importDescription(source: string, warnings: string[]): string {
     });
   }
   clean(fragment);
-  if (removed.size) warnings.push("Converted or removed HTML: " + [...removed].join(", "));
+  if (removed.size) {
+    const message="Converted or removed HTML: "+[...removed].join(", ");
+    if (converted) converted(message,[...removed].every(key=>key==="a.target" || key==="a.rel"));
+    else warnings.push(message);
+  }
   return renderDescription(serialize(fragment));
 }

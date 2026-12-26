@@ -70,7 +70,7 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
   const root = control.delivery_base + "/" + showId;
   const feed_url = root + "/feed.xml";
   const observed_at_ms = Date.now();
-  const issues = (items: { path: string; message: string }[]) => items.map(item => ({ ...item, severity: "error", code: "publication_invalid" }));
+  const issues = (items: {code:string; path: string; message: string }[]) => items.map(item => ({ ...item, severity: "error" }));
   if (resource === "info") {
     const counts = Object.fromEntries(episodeStatusSchema.options.map(key => [key, 0]));
     for (const row of storage.sql.exec<{ status: string; total: number }>(`

@@ -29,7 +29,7 @@ export function selectEpisode(show: Show, episode: SelectionEpisode, now: number
     ? canonicalJson({ published_at: String(episode.metadata.published_at), timezone }) : null;
   const matches = !!time && !!signature && time.input_signature === signature && time.timezone === timezone && Number.isSafeInteger(time.instant_ms) && time.instant_ms >= 0;
   const issues = checkEpisodeReadiness({ ...episode.metadata, ...(timezone ? { timezone } : {}) }, show, episode.audio, { acceptedTimeMatches: matches, cover:episode.cover });
-  if (!matches && !issues.some(issue => issue.path === "published_at")) issues.push({ path: "published_at", message: "Accepted publication time is missing or inconsistent" });
+  if (!matches && !issues.some(issue => issue.path === "published_at")) issues.push({ code:"publication_time_mismatch", path: "published_at", message: "Accepted publication time is missing or inconsistent" });
   if (issues.length) return { state: "invalid", issues };
   // Failed targets are retried only by an explicit recovery, including when
   // their scheduled release has not yet arrived.

@@ -156,3 +156,19 @@ test("same URL and equal bytes inherit Show artwork, distinct covers survive off
     await expect(prepareImport(root,undefined,{})).rejects.toThrow("fresh directory");
   } finally { await rm(root,{recursive:true,force:true}); }
 });
+
+import { awaitingMedia,reportIssues,summary } from "../src/import-diagnostics";
+test("grouping preserves occurrences and temporary exemptions use exact paths and codes",()=>{
+  const issues=["e-00000000","e-00000001"].map(episode_id=>({episode_id,code:"html_converted",severity:"info" as const,path:"description",message:"Cleaned"}));
+  const lines:string[]=[];
+  reportIssues(issues,false,line=>lines.push(line));
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toContain("×2");
+  reportIssues(issues,true,line=>lines.push(line));
+  expect(lines).toHaveLength(5);
+  expect(summary(issues)).toEqual({error:0,warning:0,info:2});
+  const path="episodes.e-00000000.audio";
+  expect(awaitingMedia({path,code:"episode_audio_missing"},[path])).toBeTrue();
+  expect(awaitingMedia({path,code:"episode_audio_invalid"},[path])).toBeFalse();
+  expect(awaitingMedia({path,code:"episode_audio_missing"},[])).toBeFalse();
+});

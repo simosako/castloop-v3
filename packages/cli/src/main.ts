@@ -33,6 +33,7 @@ program.hook("preAction", async (_command, action) => {
   throw new CommanderError(1, "castloop.recoveryRequired", message);
 });
 program.command("import <rss-url>").description("Prepare a local podcast import or use import upload to register it privately")
+  .option("--verbose", "print each import finding")
   .option("--timezone <zone>", "IANA timezone for Show and Episodes")
   .option("--max-download-bytes <bytes>", "combined download limit (default 64 GiB)")
   .option("--json", "output a machine-readable report")
@@ -137,7 +138,7 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
     console.log(JSON.stringify({ version: 1, shows: reports, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
   }
 });
-program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--local", "validate the saved import offline").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; local?: boolean; delivery?: boolean; json?: boolean }) => {
+program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--local", "validate the saved import offline").option("--verbose", "print individual import findings").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; local?: boolean; delivery?: boolean; json?: boolean }) => {
   if (options.local) return importCommand(undefined, options);
   try { await checkShows(process.cwd(), options.show, options.delivery, options.json); }
   catch (error) {

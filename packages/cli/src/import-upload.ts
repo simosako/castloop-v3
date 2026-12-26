@@ -1,6 +1,7 @@
+import {awaitingMedia,summary,reportIssues,type ImportIssue} from "./import-diagnostics";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { canonicalJson, MANAGEMENT_PROTOCOL, mutationV4Schema, operationFingerprint, type MetadataV4, type MutationV4 } from "@castloop/domain";
+import { parseToml, episodeSchema, canonicalJson, MANAGEMENT_PROTOCOL, mutationV4Schema, operationFingerprint, type MetadataV4, type MutationV4 } from "@castloop/domain";
 import { collectSnapshot, fetchCheck, fetchSnapshotPage, ManagementNotFoundError, RejectedOperationError, requireGuards, submitOperation } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { UsageError } from "./errors";
@@ -10,18 +11,19 @@ import { stageAudio } from "./operations";
 import { createR2Client, putR2Cover } from "./r2";
 import { installPulledFile } from "./workspace";
 
+class Reported extends Error {}
 class Conflict extends Error {}
 type Entry = Extract<Awaited<ReturnType<typeof collectSnapshot>>["entries"][number], {deleted:false}>;
 type Prepared = Awaited<ReturnType<typeof prepareImport>>;
 type Journal = { target: object; revision: number; pending?: { operation: MutationV4; fingerprint: string; missing: string[] } };
 
-export async function uploadImport(root: string, options: {json?: boolean; timezone?: string; maxDownloadBytes?: string}) {
+export async function uploadImport(root: string, options: {verbose?:boolean;json?: boolean; timezone?: string; maxDownloadBytes?: string}) {
   const report = { version: 1, stage: "import.upload", show_id: "", management_url: "", total: 0, total_bytes: 0,
     publish: false, completed: 0, skipped: 0, unresolved: 0, operation_id: "", issues: [] as Prepared["issues"],
     next_action: "Inspect the errors and retry castloop import upload in this workspace.", exit_code: 0 };
   try {
     if (options.timezone || options.maxDownloadBytes) throw new UsageError("Download options cannot be used with upload");
-    const input = await prepareImport(root, undefined, {});
+    const input = await prepareImport(root, undefined, {},undefined,report.issues);
     const { plan, total_bytes, issues } = input;
     Object.assign(report, { show_id: plan.show_id, total: plan.items.length, total_bytes, issues });
     if (input.exit_code) report.exit_code = input.exit_code;
@@ -32,24 +34,24 @@ export async function uploadImport(root: string, options: {json?: boolean; timez
   } catch (error) {
     report.exit_code = error instanceof Conflict || error instanceof RejectedOperationError && error.status === 409 ? 3 :
       error instanceof UsageError || error instanceof RejectedOperationError && [400,413].includes(error.status) ? 2 : 1;
-    report.issues.push({
+    if (!(error instanceof Reported)) report.issues.push({
       severity: "error", path: report.show_id,
-      ...(error instanceof RejectedOperationError ? { code: error.code } : {}),
+      code:error instanceof RejectedOperationError ? error.code : "upload_failed",
       message: error instanceof Error ? error.message : String(error),
     });
   }
   report.unresolved = report.total - report.completed - report.skipped;
   process.exitCode = report.exit_code;
-  if (options.json) console.log(JSON.stringify(report));
+  if (options.json) console.log(JSON.stringify({...report,summary:summary(report.issues)}));
   else {
-    for (const issue of report.issues) console.log(issue.severity, issue.path, issue.message);
+    reportIssues(report.issues,options.verbose);
     console.log(`${report.completed} completed, ${report.skipped} skipped, ${report.unresolved} unresolved of ${report.total}. Operation ${report.operation_id || "none"}`);
     console.log(report.next_action);
   }
 }
 
 async function register(root: string, input: Prepared,
-  report: { management_url:string; completed:number; skipped:number; operation_id:string }, json:boolean) {
+  report: { issues:ImportIssue[]; management_url:string; completed:number; skipped:number; operation_id:string }, json:boolean) {
   const {plan, records, audioFiles, coverFiles, cover} = input;
   const id = plan.show_id;
   const config = await readConfig(root);
@@ -70,6 +72,13 @@ async function register(root: string, input: Prepared,
   const client = createR2Client({ accountId:account_id, bucket, endpoint:config.r2_endpoint, accessKeyId:r2_access_key_id, secretAccessKey:r2_secret_access_key });
   const base = () => ({protocol_version: MANAGEMENT_PROTOCOL, operation_id: crypto.randomUUID(), expected_revision:state.revision, import_only:true} as const);
 
+  function append(issue:ImportIssue) {
+    const key=issue.path.split(".")[1] ?? issue.path;
+    const item=items.get(key);
+    const record=records.get(key);
+    report.issues.push({...issue,episode_id:item?.episode_id,position:item?.position,
+      episode_number:item && record ? episodeSchema.parse(parseToml(record.toml)).episode_number : undefined});
+  }
   async function submit(op: MutationV4, missing:string[] = [], retry=false) {
     const operation = mutationV4Schema.parse(op);
     const fingerprint = await operationFingerprint(id,operation);
@@ -90,12 +99,10 @@ async function register(root: string, input: Prepared,
     delete state.pending;
     await save();
     for (const issue of result.validation_issues) {
-      if (issue.severity !== "error") continue;
-      if (operation.action === "metadata.batch" && issue.code === "publication_invalid" && missing.includes(issue.path) &&
-        (issue.path === "show.artwork" ? issue.message === "A square 1400–3000 pixel RGB JPEG/PNG cover without transparency is required" :
-          issue.message === "Missing audio reference")) continue;
-      throw Error(issue.path + ": " + issue.message);
+      if (operation.action==="metadata.batch" && awaitingMedia(issue,missing)) continue;
+      append(issue);
     }
+    if (report.issues.some(i=>i.severity==="error")) throw new Reported();
     if (result.delivery === "failed") throw Error("Registration delivery failed. Inspect castloop check.");
   }
 
@@ -196,13 +203,14 @@ async function register(root: string, input: Prepared,
     const files: ShowBaseline["files"] = {};
     for (const [key,{sha256,local_sha256}] of records) {
       const entry = after.get(key);
-      if (entry?.sha256 !== sha256 || !matches(key,entry) || !imageMatches(key,entry)) throw Error("Verification failed for " + key);
+      for (const [role,valid] of [["metadata",entry?.sha256===sha256],["media",matches(key,entry)],["artwork",imageMatches(key,entry)]] as const)
+        if (!valid) append({code:"verification_"+role,severity:"error",path:key,message:"Private "+role+" verification failed"});
       files[key === id ? "show.toml" : key+"/episode.toml"] = {sha256,local_sha256,deleted:false};
     }
     const check = await fetchCheck(origin,token,id);
     if (check.revision !== state.revision) throw new Conflict("Show changed during verification");
-    const errors = check.issues.filter(i=>i.severity==="error");
-    if (errors.length) throw Error(errors.map(e=>e.path+": "+e.message).join("; "));
+    for (const issue of check.issues) append(issue);
+    if (report.issues.some(i=>i.severity==="error")) throw new Reported();
     await saveImportBaseline(root,id,{revision:state.revision,files});
   } finally { client.destroy(); }
 }

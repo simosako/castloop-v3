@@ -9,7 +9,10 @@ import { selectedEpisode, selectedShow } from "./versions";
 // Keyset pagination across independent kinds of diagnostic records. Each row needs at most one HEAD.
 const records = `SELECT * FROM (
   SELECT '0' AS id,NULL AS value
-  UNION ALL SELECT '1'||episode_id,NULL FROM episodes WHERE deleted=0
+  UNION ALL SELECT '1'||e.episode_id||role,NULL FROM episodes e
+    JOIN episode_versions v ON v.episode_id=e.episode_id AND v.revision=e.current_revision
+    CROSS JOIN (SELECT '/audio' role UNION ALL SELECT '/cover')
+    WHERE e.deleted=0 AND (role='/audio' OR v.cover_object_key IS NOT NULL)
   UNION ALL SELECT '2'||target,public_path FROM delivery_refs
   UNION ALL SELECT '3'||target,record_json FROM publication_outcomes
   UNION ALL SELECT '4'||object_key,claim_operation_id FROM source_assets WHERE state='delete_claimed'
@@ -49,7 +52,7 @@ export async function diagnostics(storage: DurableObjectStorage, env: Env, showI
     if (row.id==="0" && control.held) issues.push({code:"restore_hold",path:"show",severity:"warning",
       message:"Publication paused. Run castloop restore "+showId+" --status before changing this Show."});
     const invalid = (prefix: string, errors: ReadinessIssue[]) => {
-      for (const e of errors) issues.push({code:"publication_invalid",path:prefix+e.path,message:e.message,severity:"error"});
+      for (const e of errors) issues.push({code:e.code,path:prefix+e.path,message:e.message,severity:"error"});
     };
     const probe = async (path:string, asset?: NonNullable<ReturnType<typeof selectedAsset>>) => {
       page.probes++;
@@ -57,7 +60,7 @@ export async function diagnostics(storage: DurableObjectStorage, env: Env, showI
         if (asset) {
           const obj = await env.MANAGEMENT_BUCKET.head(asset.ref.key);
           if (!obj || obj.size !== asset.ref.size || obj.httpEtag !== asset.ref.etag || !mediaDigestMatches(asset.kind,asset.ref,obj))
-            issues.push({code:"source_missing",path,message:"Management source missing or changed. Upload it again.",severity:"error"});
+            issues.push({code:"source_missing",path,message:asset.kind==="cover" && asset.episode_id ? "Missing or changed "+asset.logical_name+". Use episode upload-cover or episode update --clear-artwork." : "Management source missing or changed. Upload it again.",severity:"error"});
         } else if (!await env.DELIVERY_BUCKET.head(path.slice(1))) {
           issues.push({code:"public_missing",path,message:"Public copy missing. Check the source before recovery.",severity:"error"});
         }
@@ -73,12 +76,20 @@ export async function diagnostics(storage: DurableObjectStorage, env: Env, showI
       invalid("show.",checkShowReadiness(show.metadata,matched?.facts));
       if (matched) await probe("show.artwork",matched);
     } else if (row.id[0]==="1" && !control.deleted) {
-      const item = selectedEpisode(sql,key,"current")!;
-      const audio = selectedAsset(sql,showId,item.asset);
-      invalid("episodes."+key+".",checkEpisodeReadiness(item.metadata,show.metadata,
-        audio?.kind==="audio" ? {...audio.facts,size:audio.ref.size,durationMs:audio.facts.duration_ms}:undefined,
-        {acceptedTimeMatches:item.instantMs!==null}));
-      if (audio) await probe("episodes."+key+".audio",audio);
+      const [id,role] = key.split("/");
+      const item = selectedEpisode(sql,id!,"current")!;
+      const art = selectedAsset(sql,showId,item.cover);
+      const prefix = "episodes."+id+".";
+      if (role==="cover") {
+        if (art) await probe(prefix+"artwork",art);
+      } else {
+        const audio = selectedAsset(sql,showId,item.asset);
+        invalid(prefix,checkEpisodeReadiness(item.metadata,show.metadata,
+          audio?.kind==="audio" ? {...audio.facts,size:audio.ref.size,durationMs:audio.facts.duration_ms}:undefined,
+          {acceptedTimeMatches:item.instantMs!==null,cover:art?.kind==="cover" && art.episode_id===id &&
+            art.logical_name===item.metadata.artwork ? art.facts:undefined}));
+        if (audio) await probe(prefix+"audio",audio);
+      }
     } else if (row.id[0]==="2") {
       if (!row.value.startsWith("/"+showId+"/")) throw new IdentityConflict("Invalid public path");
       paths.push(row.value);

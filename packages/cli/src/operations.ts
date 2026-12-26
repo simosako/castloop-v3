@@ -276,7 +276,7 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
       entry.result = result;
       log(`${showId}: revision ${result.revision}`);
       log(`Delivery: ${result.delivery_base}${result.pending_delivery_base ? ` (pending: ${result.pending_delivery_base})` : ""}`);
-      for (const item of result.issues) { report(`${item.path}: ${item.message}`); if (item.severity === "error") status = Math.max(status, item.code === "publication_invalid" ? 2 : 1); }
+      for (const item of result.issues) { report(`${item.path}: ${item.message}`); if (item.severity === "error") status = Math.max(status, /^(show|episodes)\./.test(item.path) && !["source_missing","check_incomplete"].includes(item.code) ? 2 : 1); }
       for (const outcome of result.outcomes) {
         log(`${outcome.target}: ${outcome.state}`);
         if (outcome.error) report(`  ${outcome.error.code}: ${outcome.error.message}`);

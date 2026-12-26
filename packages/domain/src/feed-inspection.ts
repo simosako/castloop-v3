@@ -70,7 +70,7 @@ function credit(node:Element, channel:boolean, notices:FeedNotice[]) {
   return name;
 }
 
-function common(node: Element, fields: string[], warnings: string[]) {
+function common(node: Element, fields: string[], warnings: string[], notices:FeedNotice[]) {
   const known = new Set([...fields, "itunes:image", "author", "dc:creator", "itunes:author", "#text", "title", "itunes:title", "description", "content:encoded", "itunes:summary", "link", "itunes:explicit"]);
   for (const key of Object.keys(node)) {
     if (!known.has(key) && !key.startsWith("@_")) warnings.push("Skipped RSS field " + key);
@@ -78,7 +78,7 @@ function common(node: Element, fields: string[], warnings: string[]) {
   const descriptions = [...new Set([node.description, node["content:encoded"], node["itunes:summary"]].map(text).filter(Boolean))];
   if (descriptions.length > 1) warnings.push("Used the first description, omitted alternate descriptions");
   return { title: text(node.title) ?? text(node["itunes:title"]), website: text(node.link),
-    description: importDescription(descriptions[0] ?? "", warnings),
+    description: importDescription(descriptions[0] ?? "", warnings,(message,routine)=>notices.push({message,code:"html_converted",severity:routine?"info":"warning"})),
     explicit: flag(node["itunes:explicit"], "itunes:explicit", warnings) };
 }
 
@@ -95,7 +95,7 @@ export function readImportFeed(xml: string, timezone: string) {
   const owner = element(channel["itunes:owner"]);
   const show = {
     ...common(channel, ["item","itunes:category","itunes:owner","itunes:author","itunes:image","image","language","copyright",
-      "itunes:complete","itunes:type","itunes:verification","atom:link","lastBuildDate","pubDate","generator"], warnings),
+      "itunes:complete","itunes:type","itunes:verification","atom:link","lastBuildDate","pubDate","generator"], warnings,notices),
     timezone, publish: false, categories, language: text(channel.language), author: credit(channel,true,notices),
     copyright: text(channel.copyright), type: text(channel["itunes:type"]),
     complete: flag(channel["itunes:complete"], "itunes:complete", warnings),
@@ -114,7 +114,7 @@ export function readImportFeed(xml: string, timezone: string) {
     try { published_at = rssPublicationTime(text(item.pubDate) ?? "", timezone); }
     catch { warnings.push("Missing or invalid pubDate. Supply the original publication time in episode.toml."); }
     const metadata = {
-      ...common(item, ["guid","pubDate","enclosure","itunes:duration","itunes:episode","itunes:season","itunes:episodeType"], warnings),
+      ...common(item, ["guid","pubDate","enclosure","itunes:duration","itunes:episode","itunes:season","itunes:episodeType"], warnings,notices),
       author:credit(item,false,notices), timezone, published_at, publish: true, episode_type: text(item["itunes:episodeType"]),
       season_number: number(item["itunes:season"], "itunes:season", warnings),
       episode_number: number(item["itunes:episode"], "itunes:episode", warnings),
