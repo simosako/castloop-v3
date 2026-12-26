@@ -7,7 +7,7 @@ import { MANAGEMENT_PROTOCOL, canonicalJson, canonicalToml, episodeCursorSchema,
 import { prepareMutation } from "./acceptance";
 import { selectedAsset } from "./assets";
 import { selectedEpisode, selectedShow } from "./versions";
-import { checkSerialTransition, releaseDecision, ValidationFailure } from "./show";
+import { checkSerialTransition, releaseDecision, retainsFailure, targetOutcome, ValidationFailure } from "./show";
 import { RevisionConflict, SnapshotNotFound } from "./storage";
 
 export function showState(sql: SqlStorage, showId: string) {
@@ -140,14 +140,14 @@ export async function managementRead(storage: DurableObjectStorage, showId: stri
       if (previous?.sha256 === item.sha256) continue;
       const edit = payload.episodes[i]!;
       const status = selectEpisodes(sql,{episode_id:m.id},"UTC",1)[0]?.status;
-      const failed = outcome(sql,m.id)==="failed";
+      const previousOutcome = targetOutcome(sql, m.id);
       const force = edit.mode==="update" && previous && status && releaseDecision({ status,
         publish:!!previous.metadata.publish, time:previous.instantMs===null ? null : {instant_ms:previous.instantMs}
-      },instantMs,!!m.publish,edit,failed,observed_at_ms);
+      },instantMs,!!m.publish,edit,previousOutcome?.state==="failed",observed_at_ms);
       const delivered = sql.exec("SELECT object_key FROM delivery_refs WHERE target=?",m.id).toArray()[0];
       const image = sql.exec("SELECT object_key FROM delivery_refs WHERE target=?","cover/"+m.id).toArray()[0];
       const live = !!delivered || status==="published" || status==="publishing";
-      const eligible = active && m.publish && item.ready && instantMs!==null && instantMs<=observed_at_ms && !failed;
+      const eligible = active && m.publish && item.ready && instantMs!==null && instantMs<=observed_at_ms && !retainsFailure(m.id, previousOutcome);
       const remove = live && !eligible && (active || !m.publish);
       changes.push({episode_id:m.id,fields:fields(previous?.metadata ?? {},m),consent:force ? "force":"none",
         artwork:image && (remove || !item.cover) ? "remove" : eligible && item.cover && image?.object_key!==item.cover ? "write":"none",

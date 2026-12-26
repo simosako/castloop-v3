@@ -67,3 +67,38 @@ test("Episode artwork preserves audio, guards same-name changes and clears back 
     expect(await managementRead(f.storage,id,"episodes/"+ep,"")).toMatchObject({
       author:{value:"Guest",source:"episode"},artwork:{value:"cover.png",source:"show"}});
   }));
+
+test("clearing a missing replacement cover previews the same audio retention as publication", () =>
+  fixture(async (f) => {
+    await f.create();
+    await f.audio();
+    await f.artwork();
+    const op = base(f.revision());
+    const key = [id, ep, "_versions", op.operation_id, "custom.png"].join("/");
+    const sha256 = "d".repeat(64);
+    const obj = await env.MANAGEMENT_BUCKET.put(key, "image", { customMetadata: { sha256 } });
+    await acceptMutation(f.storage, env.MANAGEMENT_BUCKET, env.DELIVERY_BASE, id, {
+      ...op, action: "cover.set", payload: {
+        episode_id: ep, logical_name: "custom.png",
+        cover: { key, etag: obj!.httpEtag, size: 5, sha256 },
+        facts: { mime: "image/png", width: 1400, height: 1400, color: "rgb", alpha: false },
+      },
+    });
+    await env.MANAGEMENT_BUCKET.delete(key);
+    await f.recover(ep);
+    expect(f.sql.exec("SELECT record_json FROM publication_outcomes WHERE target=?", ep).one().record_json)
+      .toContain("episode_cover_missing");
+    const payload = { episodes: [{
+      episode_id: ep, mode: "update" as const, original_sha256: selectedEpisode(f.sql, ep, "current")!.sha256,
+      toml: text(), intent: "edit" as const, proposed_at_ms: null,
+    }] };
+    const audio = () => f.sql.exec("SELECT object_key FROM delivery_refs WHERE target=?", ep).one().object_key;
+    const before = audio();
+    expect(await managementRead(f.storage, id, "preview", "", { protocol_version: 4, payload })).toMatchObject({
+      changes: [{ audio: "none", artwork: "remove", feed: "write" }],
+    });
+    await f.batch(payload.episodes);
+    expect(audio()).toBe(before);
+    expect(f.sql.exec("SELECT status FROM episodes WHERE episode_id=?", ep).one().status).toBe("published");
+    expect(f.sql.exec("SELECT * FROM delivery_refs WHERE target=?", "cover/" + ep).toArray()).toEqual([]);
+  }));

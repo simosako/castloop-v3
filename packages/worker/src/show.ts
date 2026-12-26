@@ -2,12 +2,20 @@ import { scheduleConflict, type Show, type EpisodeStatus } from "@castloop/domai
 import { CreationCollision, IdentityConflict, RevisionConflict } from "./storage";
 export class ValidationFailure extends Error {}
 
-export function selectTarget(sql: SqlStorage, target: string, desiredIdentity: string): boolean {
+export function targetOutcome(sql: SqlStorage, target: string) {
   const row = sql.exec<{ record_json: string }>("SELECT record_json FROM publication_outcomes WHERE target = ?", target).toArray()[0];
-  const previous = row
+  return row
     ? (JSON.parse(row.record_json) as { error?:{code:string}; state: string; desired_identity: string; applied_identity: string | null })
     : null;
-  if (previous?.state === "failed" && previous.error?.code!=="episode_cover_missing" && target !== "show-withdrawal") {
+}
+
+export function retainsFailure(target: string, previous: ReturnType<typeof targetOutcome>) {
+  return previous?.state === "failed" && previous.error?.code !== "episode_cover_missing" && target !== "show-withdrawal";
+}
+
+export function selectTarget(sql: SqlStorage, target: string, desiredIdentity: string): boolean {
+  const previous = targetOutcome(sql, target);
+  if (previous && retainsFailure(target, previous)) {
     // Select the new source without discarding the failed attempt or its notification.
     previous.desired_identity = desiredIdentity;
     sql.exec("UPDATE publication_outcomes SET record_json = ? WHERE target = ?", JSON.stringify(previous), target);
