@@ -82,4 +82,15 @@ Use the deployment operator's authenticated [Cloudflare CLI](https://developers.
 cf durable-objects export --worker my-castloop-management --class ShowDO --name s-01234567 --output show.sqlite
 ```
 
-Protect this file as private data. Record the snapshot bookmark and verify its freshness because the default snapshot can lag. The file excludes media. Castloop has no file import, cross-installation restore or replacement for a deleted namespace.
+**A successful export can omit recent changes.** Cloudflare exports the latest snapshot in cold storage by default. After a bulk import, for example, an export contained revision 28 while the live Show was already at revision 40. A later export contained all 36 Episodes and their media references.
+
+Before exporting, record the live Show ID and revision. After exporting, compare them with the values in the file using the SQLite CLI.
+
+```sh
+castloop show info s-01234567 --json
+sqlite3 -readonly show.sqlite 'SELECT show_id, revision FROM show_control;'
+```
+
+Compare the query result with `data.show_id` and `data.revision`. If the ID differs, check the deployment and Show name. If the revision is behind, wait and export again to a new filename. Keep the previous verified copy until you confirm the new one. Record the snapshot bookmark if available.
+
+Protect this file as private data. Back up private R2 media separately. Castloop has no file import, cross-installation restore or replacement for a deleted namespace.
