@@ -9,12 +9,17 @@ import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
 
 export interface MetadataFile { path: string; kind: "show" | "episode"; showId: string; episodeId?: string }
 export interface CheckedMetadata extends MetadataFile { bytes: Uint8Array }
-export class MetadataPreflightError extends Error {}
+type MetadataProblem = { file: string; path: string; code: string; message: string };
+export class MetadataPreflightError extends Error {
+  constructor(readonly problems: MetadataProblem[]) {
+    super(problems.map(p => [p.file, p.path, p.message].filter(Boolean).join(": ")).join("\n"));
+  }
+}
 
 /** Preflight every targeted file before any caller begins uploading. */
 export async function preflightMetadata(files: MetadataFile[]): Promise<CheckedMetadata[]> {
   const checked: CheckedMetadata[] = [];
-  const errors: string[] = [];
+  const errors: MetadataProblem[] = [];
   for (const file of files) {
     try {
       if (!showIdPattern.test(file.showId)) throw new Error("Invalid show ID");
@@ -22,20 +27,25 @@ export async function preflightMetadata(files: MetadataFile[]): Promise<CheckedM
       if (bytes.length > MAX_TOML_BYTES) throw new Error("TOML exceeds 256 KiB");
       const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       const parsed = parseToml(source);
-      if (file.kind === "show") {
-        const show = showSchema.parse(parsed);
-        canonicalToml(show);
-        if (show.id !== file.showId) throw new Error("Show ID does not match its path");
-      } else {
-        if (!file.episodeId || !episodeIdPattern.test(file.episodeId)) throw new Error("Invalid episode ID");
-        const episode = episodeSchema.parse(parsed);
-        canonicalToml(episode);
-        if (episode.id !== file.episodeId || episode.show_id !== file.showId) throw new Error("Episode identity does not match its path");
+      const result = (file.kind === "show" ? showSchema : episodeSchema).safeParse(parsed);
+      if (!result.success) {
+        for (const issue of result.error.issues) {
+          errors.push({ file: file.path, path: issue.path.join("."), code: issue.code, message: issue.message });
+        }
+        continue;
       }
+      const metadata = result.data;
+      canonicalToml(metadata);
+      if ("show_id" in metadata) {
+        if (!file.episodeId || !episodeIdPattern.test(file.episodeId)) throw new Error("Invalid episode ID");
+        if (metadata.id !== file.episodeId || metadata.show_id !== file.showId) throw new Error("Episode identity does not match its path");
+      } else if (metadata.id !== file.showId) throw new Error("Show ID does not match its path");
       checked.push({ ...file, bytes });
-    } catch (error) { errors.push(`${file.path}: ${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) {
+      errors.push({ file: file.path, path: "", code: "import_invalid", message: error instanceof Error ? error.message : String(error) });
+    }
   }
-  if (errors.length) throw new MetadataPreflightError(errors.join("\n"));
+  if (errors.length) throw new MetadataPreflightError(errors);
   return checked;
 }
 

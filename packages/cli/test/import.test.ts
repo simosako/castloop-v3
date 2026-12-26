@@ -203,3 +203,32 @@ test("a failed Show cover download cannot pin identical Episode artwork on retry
     expect((await prepareImport(root, undefined, {})).exit_code).toBe(0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("import checks and private upload report each schema error and count invalid times once", async () => {
+  const root = await temp();
+  try {
+    const { plan } = await prepareImport(root, source, zone, async url =>
+      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+    const [first, second] = plan.items;
+    for (const file of [plan.toml, first.toml]) {
+      const path = join(root, file);
+      await writeFile(path, (await readFile(path, "utf8")).replace(/^title\s*=.*$/m, "title = 1\nauthor = false"));
+    }
+    const path = join(root, second.toml);
+    await writeFile(path, (await readFile(path, "utf8")).replace("+09:00", "+08:00"));
+    for (const args of [["check", "--local"], ["import", "upload"]]) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args, "--json"],
+        { cwd: root, stdout: "pipe", stderr: "pipe" });
+      const report = await new Response(child.stdout).json() as { summary: { error: number }; issues: { severity: string }[] };
+      expect(await child.exited).toBe(2);
+      expect(report.summary.error).toBe(5);
+      expect(report.issues.filter((i: {severity:string}) => i.severity === "error")).toMatchObject([
+        ...[plan.toml, first.toml].flatMap(file => ["title", "author"].map(field => ({
+          code: "invalid_type", path: file + ":" + field,
+          ...(file === first.toml ? { episode_id: first.episode_id, position: 1 } : {}),
+        }))),
+        { code: "invalid_publication_time", path: second.toml + ":published_at", position: 2 },
+      ]);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

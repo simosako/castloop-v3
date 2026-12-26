@@ -11,7 +11,7 @@ import {
 import { Downloads, limits } from "./download";
 import { UsageError } from "./errors";
 import { inspectAudio, inspectCover } from "./media";
-import { preflightMetadata } from "./metadata";
+import { MetadataPreflightError, preflightMetadata } from "./metadata";
 import { installPulledFile } from "./workspace";
 
 type Asset = { path: string; sha256: string; size: number };
@@ -121,6 +121,11 @@ export async function prepareImport(root: string, source: string | undefined, op
   function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error",code="import_invalid") {
     issues.push({ code,path, message, severity, episode_id: item?.episode_id, position: item?.position });
   }
+  function metadataError(file: string, error: unknown, item?: Item) {
+    if (!(error instanceof MetadataPreflightError)) return issue(file, message(error), item);
+    for (const problem of error.problems)
+      issue(problem.path ? file + ":" + problem.path : file, problem.message, item, "error", problem.code);
+  }
   const showDir = join(root, showId);
   if (preparing) await mkdir(showDir, { recursive: true });
   const showEntries = await readdir(showDir);
@@ -213,7 +218,7 @@ export async function prepareImport(root: string, source: string | undefined, op
     if (show.timezone !== plan.timezone) issue(plan.toml, "Restore the import timezone");
     if (plan.cover && showId + "/" + show.artwork !== plan.cover.path) issue(plan.toml, "Set artwork to " + plan.cover.path.split("/")[1]);
     for (const problem of checkShowReadiness(show, cover)) issue(plan.toml + ":" + problem.path, problem.message,undefined,"error",problem.code);
-  } catch (error) { issue(plan.toml, message(error)); }
+  } catch (error) { metadataError(plan.toml, error); }
 
   for (const item of plan.items) {
     const original = feed.episodes[item.position - 1];
@@ -243,15 +248,16 @@ export async function prepareImport(root: string, source: string | undefined, op
       if (episode.artwork !== artwork) issue(item.toml+":artwork","Restore the imported artwork selection",item);
       if (episode.publish !== true) issue(item.toml, "Imported Episodes must have publish = true", item);
       if (episode.timezone !== plan.timezone) issue(item.toml, "Restore the import timezone", item);
-      for (const problem of checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }, {cover:custom}))
+      const readiness = checkEpisodeReadiness(episode, show, audio && { ...audio, durationMs: audio.duration_ms }, {cover:custom});
+      for (const problem of readiness)
         issue(item.toml + ":" + problem.path, problem.message, item,"error",problem.code);
-      if (episode.published_at) {
+      if (episode.published_at && episode.timezone === plan.timezone && !readiness.some(p => p.path === "published_at")) {
         const instant = resolvePublicationTime(episode.published_at, plan.timezone);
         const saved = original.metadata.published_at;
         if (instant > Date.now()) issue(item.toml, "Future publication times cannot be imported", item);
         if (saved && instant !== resolvePublicationTime(saved, plan.timezone)) issue(item.toml, "Restore the original publication instant", item);
       }
-    } catch (error) { issue(item.toml, message(error), item); }
+    } catch (error) { metadataError(item.toml, error, item); }
   }
   for (const finding of issues) if (finding.position)
     finding.episode_number=feed.episodes[finding.position-1]?.metadata.episode_number;
