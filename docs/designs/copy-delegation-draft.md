@@ -1,6 +1,6 @@
-# Draft: delegate R2 media copies
+# Delegate R2 media copies
 
-Status: **approved for MVP by the administrator**. This design amends the MVP design to address the real 100-Episode publication failure recorded in [verification](../verification.md), while retaining complete reruns after failures and the existing publication order. Supported bounds remain subject to measurement and implementation validation.
+Status: **approved for MVP by the administrator**. This design amends the MVP design to address the real 100-Episode publication failure recorded in [verification](../verification.md), while retaining complete reruns after failures and the existing publication order. Implemented. The limits in the original proposal below are superseded by the [current copy accounting](episode-metadata.md).
 
 ## Problem
 
@@ -34,4 +34,6 @@ This proposal does **not** add a persistent queue, an automatic retry, or a per-
 
 ## Implementation gate
 
-The private copy entrypoint and bounded calls are approved. Determine the supported batch/archive bound after measurement; do not claim the 100-Episode end-to-end case until it passes.
+The private copy entrypoint and bounded calls are implemented.
+
+Ordinary publication allows up to 101 required media copies, including covers. Larger batches use a [confirmed rebuild](../migration-and-restore.md#retry-delivery-or-rebuild-from-current-data). See [boundary tests](../verification.md#recovery-isolation-and-migration).

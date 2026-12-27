@@ -1,11 +1,22 @@
 # Castloop MVP
 
 * **Author:** Akira Shimosako
-* **Status:** Finalized — the author concluded the EGM review and confirmed this design on 2026-11-08. All design sections, individual decisions 1–11, the combined Detailed Implementation Plan and approved Stage 5, Stage 7 and all seven Stage 9 resolutions are reflected here. Implementation has not started. The author selected finalization without a post-edit re-audit; review-loop convergence and runtime readiness are not claimed.
+* **Status:** Approved and implemented as the original baseline. The extension designs below supersede conflicting requirements.
+
 * **Date:** 2026-11-08
 * **Predecessor:** [Consolidated concepts brief](working-notes/concepts_brief.md)
 
-> The [approved SQLite metadata design](metadata-storage.md) supersedes the storage, discovery, protocol and backup rules below for the next release. This document still describes the deployed baseline.
+## Current specification for v0.5.0
+
+Apply the following extensions in order. The latest applicable decision takes precedence over the original MVP and earlier implementation plans.
+
+1. [Copy delegation](copy-delegation-draft.md) adds the private copier Worker.
+2. [CLI management](cli-management.md) adds direct edits, status queries and scheduled release controls.
+3. [SQLite metadata](metadata-storage.md) replaces R2 TOML storage with per-Show SQLite, authenticated discovery, point-in-time recovery and explicit rebuilds.
+4. [Migration](migration.md) adds RSS import, outgoing feed redirects, M4A and ADTS AAC alongside MP3.
+5. [Episode metadata](episode-metadata.md) adds Episode author and artwork, import inventory 2 and diagnostics. Use management protocol 4 and SQLite schema 4. Editable TOML stays at version 1.
+
+See [release verification](../verification.md#release-assessment) and [installation](../installation.md) for the current deployment.
 
 ## Overview
 

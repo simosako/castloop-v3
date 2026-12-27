@@ -2,11 +2,9 @@
 
 [日本語](README_ja.md)
 
-**Serverless podcast hosting on Cloudflare.** Castloop lets independent podcasters host a public podcast in their own Cloudflare account and publish it to podcast apps with RSS and audio delivery.
+**Host your podcast in your own Cloudflare account.** Castloop creates a public RSS feed that listeners can add to a podcast app. One administrator manages the podcast (a *Show*) and its individual *Episodes* from a terminal. You can publish now or schedule a release and turn off your computer.
 
-You manage Shows and Episodes from a standalone command-line tool. Edit metadata in TOML or with CLI commands. Each Show stores its metadata in SQLite on a Cloudflare Durable Object. Private R2 storage holds the original media. Castloop publishes the feed, cover art and audio through Cloudflare. Start with a `workers.dev` URL; a custom domain is optional.
-
-**v0.5.0 requires a fresh installation.** Keep older deployments separate and use the v0.5.0 CLI and Workers together. See the [release notes](docs/release-notes.md) before deploying.
+Edit titles, descriptions and other details with the standalone command-line tool (CLI) or in local text files (TOML). Castloop saves accepted metadata in SQLite on a Cloudflare Durable Object for each Show. It keeps the original audio and images in private R2 storage and serves published copies separately. Start with a `workers.dev` address. A custom domain is optional. [Compare delivery options](docs/delivery-domains.md) before sharing your feed.
 
 ## What Castloop provides
 
@@ -23,14 +21,18 @@ Castloop is an early-stage project. It has been exercised in a Cloudflare Free-p
 
 ## Get started
 
-1. Follow the [installation guide](docs/installation.md) to build the CLI and deploy Castloop to Cloudflare. The initial setup uses `workers.dev` and does not require a custom domain.
-2. After installation, follow the [first Show and Episode guide](docs/getting-started.md) to create a Show, upload its cover, publish an Episode, and add the feed to a podcast app.
+| What do you want to do? | Start here |
+| --- | --- |
+| Set up hosting | [Install v0.5.0](docs/installation.md) once. You’ll need a Cloudflare account and a terminal. Usage beyond free allowances may incur charges. |
+| Start a new podcast | [Publish your first Show and Episode](docs/getting-started.md), then listen in your app. |
+| Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
+| Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md). |
 
-The Japanese versions are available: [インストール手順](docs/installation_ja.md) and [ShowとEpisodeを公開する](docs/getting-started_ja.md).
+[日本語のインストール手順](docs/installation_ja.md) · [最初の番組とエピソードを公開する](docs/getting-started_ja.md)
 
 ## Manage a release
 
-After [uploading audio](docs/getting-started.md), substitute your IDs and a future release time.
+From your workspace, [upload audio](docs/getting-started.md) for a draft. Replace each placeholder with your ID and remove the angle brackets. Choose a future time in the Episode’s time zone.
 
 ```sh
 castloop show list
@@ -38,7 +40,7 @@ castloop episode list <show-id> --status scheduled --sort oldest
 castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-Remove `--dry-run` to save. For automation see the [agent guide](skills/castloop/SKILL.md).
+Check the UTC time in the preview. Remove `--dry-run` to save. For automation see the [agent guide](skills/castloop/SKILL.md).
 
 ## Documentation
 
@@ -46,13 +48,15 @@ Remove `--dry-run` to save. For automation see the [agent guide](skills/castloop
 - [Getting started](docs/getting-started.md) — create and publish your first Show and Episode.
 - [Deployment and permissions](docs/deployment.md) — configuration, credentials, and optional services.
 - [Operations](docs/operations.md) — updates, withdrawals, troubleshooting, recovery, and backups.
-- [Custom-domain migration and restore](docs/migration-and-restore.md).
+- [Migration and restore](docs/migration-and-restore.md) — switch hosts, change the delivery domain or recover a Show.
 - [Verification notes](docs/verification.md) — what has been tested and known limitations.
-- [MVP design](docs/designs/castloop-mvp.md) — architecture and product decisions.
+- [Designs](docs/designs/castloop-mvp.md) — original architecture and links to later specifications.
 
 ## Releases
 
-Download the standalone CLI for Linux x86-64, Windows x86-64, or macOS arm64 from [GitHub Releases](https://github.com/simosako/castloop-v3/releases). The project is under active development; review the documentation and verification notes before deploying.
+[Release notes](docs/release-notes.md)
+
+Download the standalone CLI for Linux x86-64, Windows x86-64, or macOS arm64 from [GitHub Releases](https://github.com/simosako/castloop-v3/releases/tag/v0.5.0). Verify the download against `SHA256SUMS`. The prebuilt CLI can manage an existing installation. Initial deployment also needs the matching Worker source. The project is under active development; review the documentation and verification notes before deploying.
 
 ## License
 
@@ -60,7 +64,7 @@ Castloop is licensed under the [MIT License](LICENSE).
 
 ## Development
 
-Install [Bun](https://bun.sh/) and run:
+Install [Bun](https://bun.sh/) and Node.js (tested with 24.24.0), then run the local checks.
 
 ```sh
 bun install --frozen-lockfile

@@ -1,12 +1,16 @@
 # Migration and restore
 
+| Goal | Procedure |
+| --- | --- |
+| Bring a podcast to Castloop | [Prepare the feed locally](#prepare-a-podcast-from-another-host), then [upload privately and publish](#register-and-publish). |
+| Leave Castloop | [Forward the old feed](#move-to-another-podcast-host). |
+| Keep Castloop and change its public address | [Switch delivery domains](#custom-domain-migration). |
+| Fix delivery while keeping current edits | [Retry or rebuild](#retry-delivery-or-rebuild-from-current-data). |
+| Undo unwanted metadata changes | [Rewind one Show](#rewind-one-existing-show). |
+
+Run each command separately. Replace bracketed names with your own values. An RSS import transfers public feed items. Keep a separate copy of private drafts and scheduled Episodes.
+
 ## Prepare a podcast from another host
-
-Start with a new directory for inventory version 2. Older inventories cannot be resumed. Castloop skips repeated Show artwork by URL or identical bytes. Distinct Episode images are checked locally and registered privately in batches of up to 20 alongside metadata. Audio uploads separately. A retry checks both roles.
-
-Show credits prefer `itunes:author`, Episode credits prefer `dc:creator`. Both try the other field and then a display name from `author`. The `author_email_removed` notice means an address was excluded. It becomes a warning when no safe name remains. Check the generated TOML. Keep the original RSS private.
-
-Import, local checks and private upload group repeated notices. Use `--verbose` for individual findings or `--json` for all `issues` and `summary.error`, `summary.warning` and `summary.info`. Warnings and notices alone allow exit 0. Fix errors before publishing. With a Show image and custom artwork on every Episode, 50 Episodes require 101 copies. At 51 Episodes the 103 copies require a confirmed rebuild.
 
 In a fresh directory, run the following with your public RSS URL and the IANA timezone you want to use.
 
@@ -17,11 +21,23 @@ castloop check --local
 
 Both commands support `--json`. Preparation needs network access to the source, but no Cloudflare credentials. The local check reads only the workspace. The CLI saves the RSS and inventory under `.castloop/import/` and writes editable TOML and media under the generated Show ID. Keep this directory private. The default combined download limit is 64 GiB. Use `--max-download-bytes` to change it. Repeat the option when retrying the download because retained files count toward the limit. `check --local` and `import upload` verify the existing files without applying the download budget again.
 
-Keep the source unchanged during preparation. Repeat the same import command after an interruption to reuse verified files and keep your TOML edits. If the podcast changes, start in a fresh directory. Inspect warnings about omitted fields, converted descriptions and generated GUIDs. Resolve all errors and repeat the local check. Keep the Show unpublished and each imported Episode enabled. A successful local check does not publish or upload anything. Initialize and configure the workspace, then run `castloop import upload`. Repeat this command in the same workspace after interruption. Wait for successful verification before running `show publish` or enabling Show publication in TOML. Do not use ordinary push to register imported episodes because it would assign new GUIDs.
+### Review the import
+
+Compare the item count with your archive. Only items present in the saved feed can be imported. Check that each existing GUID (the ID podcast apps use for an Episode) is preserved. If an item had no GUID, review the generated one.
+
+Use a fresh directory if you have an older import inventory. Version 2 tracks Episode images. Castloop reuses the Show cover when URLs or image bytes match. It registers distinct Episode images privately with metadata in batches of up to 20. Audio uploads separately. A retry checks both.
+
+Show credits prefer `itunes:author`, Episode credits prefer `dc:creator`. Both try the other field and then a display name from `author`. The `author_email_removed` notice means an address was excluded. It becomes a warning when no safe name remains. Check the generated TOML. Keep the original RSS private.
+
+Import, local checks and private upload group repeated notices. Use `--verbose` for individual findings or `--json` for all `issues` and `summary.error`, `summary.warning` and `summary.info`. Warnings and notices alone allow exit 0. Fix errors before publishing. With a Show image and custom artwork on every Episode, 50 Episodes require 101 copies. At 51 Episodes the 103 copies require a confirmed rebuild.
+
+Keep the source unchanged during preparation. Repeat the same import command after an interruption to reuse verified files and keep your TOML edits. If the podcast changes, start in a fresh directory. Inspect warnings about omitted fields, converted descriptions and generated GUIDs. Resolve all errors and repeat the local check. Keep the Show unpublished and each imported Episode enabled. A successful local check does not publish or upload anything. Do not use ordinary push to register imported episodes because it would assign new GUIDs.
 
 ### Register and publish
 
-Run `castloop init` in the import directory if it has no workspace yet. Follow [installation](installation.md) to configure the management URL, account, bucket names, administrator token and CLI R2 credentials. Keep the saved inventory, RSS and upload journal together. The journal binds the import to this installation. Keep local edits within the generated TOML files.
+Stay in the import directory. If it has no `.castloop/config.toml`, run `castloop init` here. Use the `castloop config set` commands and credential instructions in [installation step 5](installation.md#5-configure-a-cli-workspace). Keep the inventory, RSS and upload journal together. The journal binds the import to this installation.
+
+**Keep the Show unpublished until verification succeeds.** Publishing during upload can expose an incomplete archive.
 
 ```sh
 castloop import upload --json
@@ -37,7 +53,7 @@ castloop show publish <show-id>
 castloop check --show <show-id> --delivery
 ```
 
-More than 101 copies including artwork triggers a confirmation for a full rebuild. Keep the CLI connected. Expect downtime after reset. On interruption use `castloop recover <show-id> --rebuild` to start over. Never enable the Show or push enabled Show TOML during upload.
+A batch requiring more than 101 copies including artwork triggers a confirmation for a full rebuild. Keep the CLI connected. Expect downtime after reset. On interruption use `castloop recover <show-id> --rebuild` to start over. For [recovery](#retry-delivery-or-rebuild-from-current-data), check the hold and allowed actions before retrying.
 
 Compare GUIDs, publication dates, Episode and season numbers, descriptions and enclosure lengths with the source. Test the artwork and playback in a podcast app. Only then configure a permanent feed redirect at the previous host. Castloop never changes the previous hosting account.
 
@@ -60,9 +76,9 @@ Confirm the exact URL. Only the old feed returns HTTP 301. Existing audio and ar
 
 ## Custom-domain migration
 
-For custom-domain migration, first configure the delivery bucket domain and cache, the management zone-purge credential, and matching custom origins in both Workers. Publish at least one Episode so the preflight can check existing audio with HEAD and a one-byte range. `castloop delivery migrate <show> --to <https-origin>` asks for confirmation and submits a revision-bound change. The server checks custom-domain access, cache status and purge access before accepting it. It writes the full new feed, purges affected caches and commits the new origin before workers.dev starts returning per-Show 301 redirects. Audio object keys and Episode GUIDs stay unchanged.
+Review the [delivery options](delivery-domains.md) before switching. First configure the delivery bucket domain and cache, the management zone-purge credential, and matching custom origins in both Workers. Publish at least one Episode so the preflight can check existing audio with HEAD and a one-byte range. `castloop delivery migrate <show> --to <https-origin>` asks for confirmation and submits a revision-bound change. The server checks custom-domain access, cache status and purge access before accepting it. It writes the full new feed, purges affected caches and commits the new origin before workers.dev starts returning per-Show 301 redirects. Audio object keys and Episode GUIDs stay unchanged.
 
-Use `castloop check --show <show>` to inspect an incomplete migration and `castloop recover <show>` to retry from current accepted intent. `castloop delivery rollback <show>` confirms a return to the preceding committed origin and regenerates the feed. Clients or directories can cache 301 redirects beyond rollback; keep the prior custom domain available while addressing those clients. Real DNS, cache, range and rollback behavior still require disposable-account tests.
+Use `castloop check --show <show>` to inspect an incomplete migration and `castloop recover <show>` to retry from current accepted intent. `castloop delivery rollback <show>` confirms a return to the preceding committed origin and regenerates the feed. Clients or directories can cache 301 redirects beyond rollback; keep the prior custom domain available while addressing those clients. The [v0.5.0 trial](verification.md#publication-and-listener-experience) verified redirects, cache refresh and byte ranges on one domain. Test rollback in an isolated environment before relying on it. Switching delivery domains does not test outgoing forwarding to another host.
 
 ## Retry delivery or rebuild from current data
 
@@ -82,7 +98,7 @@ Use [Cloudflare point-in-time recovery](https://developers.cloudflare.com/durabl
 
 ## Optional offline SQLite copy
 
-Use the deployment operator's authenticated [Cloudflare CLI](https://developers.cloudflare.com/api/tooling/durable-objects/export/) and replace the example names.
+Record the current revision with `castloop show info <show> --json`. Use the deployment operator’s authenticated [Cloudflare CLI](https://developers.cloudflare.com/api/tooling/durable-objects/export/) and replace the example names.
 
 ```sh
 cf durable-objects export --worker my-castloop-management --class ShowDO --name s-01234567 --output show.sqlite
@@ -90,10 +106,9 @@ cf durable-objects export --worker my-castloop-management --class ShowDO --name 
 
 **A successful export can omit recent changes.** Cloudflare exports the latest snapshot in cold storage by default. After a bulk import, for example, an export contained revision 28 while the live Show was already at revision 40. A later export contained all 36 Episodes and their media references.
 
-Before exporting, record the live Show ID and revision. After exporting, compare them with the values in the file using the SQLite CLI.
+After exporting, check the file with the SQLite CLI.
 
 ```sh
-castloop show info s-01234567 --json
 sqlite3 -readonly show.sqlite 'SELECT show_id, revision FROM show_control;'
 ```
 

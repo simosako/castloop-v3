@@ -1,14 +1,23 @@
-# Deployment preparation
+# Deployment and permissions
 
-For new deployments follow the [installation guide](installation.md). Deploy the matching Workers before switching clients. Check authenticated `castloop show list` and `castloop show info <show-id>` on a test Show. Before rolling back, stop edits and reconcile pending operation receipts in every workspace. Only the latest receipt per Show is retained on the server. Keep older Workers away from upgraded data.
+For a first installation, use the [step-by-step installation guide](installation.md). It generates the files discussed here. Use this reference to review access or add optional features. [Compare delivery domains](delivery-domains.md) before configuring a custom hostname.
 
-Castloop has been exercised in an isolated Cloudflare test installation, with important checks still outstanding. Follow [verification](verification.md); the configuration below describes the implementation rather than a production deployment guarantee.
+| Task | What you need |
+| --- | --- |
+| Publish on `workers.dev` | [Deployment access](#cloudflare-api-tokens), one Castloop administrator secret and [two R2 key pairs](#credential-and-permission-inventory). No zone permissions are required. |
+| Edit titles or schedules | The management URL and Castloop administrator secret. |
+| Upload, inventory or clean up media | Also configure the CLI key pair for the management bucket. |
+| Add a delivery domain | [Configure both public Workers](#optional-services) and the purge secret before [switching a Show](migration-and-restore.md#custom-domain-migration). |
+| Forward a custom-domain feed to another host | [Configure zone access on your computer](#optional-outgoing-feed-redirects). |
+| Export SQLite | Use the [separate Cloudflare CLI procedure](migration-and-restore.md#optional-offline-sqlite-copy). |
 
-Deploy the matching protocol 4 CLI, copier, delivery and management Workers together. Start with new Worker names, a fresh Durable Object namespace, two empty R2 buckets and a new workspace. Keep older installations separate. See [compatibility](release-notes.md). Metadata reads, edits, PITR and rebuilds use the Castloop administrator token. Media uploads, inventory and cleanup also need the CLI R2 credentials. An optional [SQLite download](migration-and-restore.md) uses the operator's Cloudflare credentials separately.
+## Installation layout
+
+Use the CLI and all three Workers from the same release. See [tested configurations](verification.md).
 
 Create separate management and delivery R2 buckets. Keep `r2.dev` access disabled. Bind both buckets to the management Worker; bind only the delivery bucket to the delivery Worker. The optional custom domain is attached to the delivery bucket, with Cloudflare cache rules for the public podcast paths and no caching of error responses. Configure an incomplete-multipart lifecycle; do not expire completed accepted objects. A custom domain makes its public podcast objects accessible through that domain, so the delivery bucket must contain only intended public material.
 
-Set the actual account ID, bucket names and initial workers.dev delivery origin in `packages/worker/wrangler.jsonc`. Configure `packages/delivery/wrangler.jsonc` to bind the same delivery bucket, and configure the same account and bucket names in `packages/worker/wrangler.copier.jsonc`. Keep the internal service bindings and the SQLite Durable Object migration in place. Management and delivery refer to each other by service binding; the following ordering was exercised with newly named Workers and freshly created isolated test buckets:
+The [configuration generator](installation.md#3-prepare-worker-configurations) reads the checked-in Wrangler templates. Review the generated `management.json`, `delivery.json` and `copier.json` under `.local-test/install`. Check the account ID, bucket and service names, and `DELIVERY_BASE`. Keep the SQLite migration and internal service bindings. The two public Workers call each other, so the following sequence applies only to new names.
 
 1. Deploy minimal, route-free placeholder Workers under the intended management and delivery names. Their only handler returns HTTP 404 and has no bindings or secrets.
 2. Deploy the private copier with its bucket names, account ID and R2 copy secrets. Do not give it a public route.
@@ -17,13 +26,19 @@ Set the actual account ID, bucket names and initial workers.dev delivery origin 
 
 Use temporary Wrangler configurations for the placeholders so their names exactly match the final service bindings. Automated account provisioning and other secret-provisioning workflows have not been tested. Never put secrets in the placeholder source or commit the temporary configuration files containing them.
 
+## Redeploy the same version
+
+Resolve pending operations in every workspace first. The server keeps only the latest operation receipt per Show. Preserve the current configuration and secrets, including any optional settings. Use only the final deployment commands in [step 4](installation.md#4-prepare-worker-secrets-and-deploy), skipping both placeholders. Verify `castloop show list` and `castloop check --show <show-id> --delivery` on a published test Show.
+
 An active Show Durable Object may continue running the previous deployment and its bindings after a new Worker version is deployed: Cloudflare's default [code update strategy](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) is deferred, with a maximum delay of five minutes. Keep service interfaces compatible during that period. In a disposable test where an immediate reset is acceptable, Wrangler can use `--durable-objects-code-update-mode immediate`; this can interrupt an active operation and is not a normal deployment requirement.
 
-Keep credential purposes separate:
+## Optional services
+
+Keep the two R2 key pairs separate when adding optional services.
 
 - The CLI uses an R2 S3 API access key restricted to the management bucket, with the object operations required for reading, listing, uploading and explicit cleanup. Its `admin_token` matches the management Worker's `ADMIN_TOKEN` secret.
 - The private copier Worker uses `CASTLOOP_WORKER_R2_ACCESS_KEY_ID` and `CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY` for server-side promotion. Restrict the associated R2 credential to reading the management bucket and writing the delivery bucket as far as the available R2 permission model allows. The management Worker does not need these secrets.
-- For custom-domain cache purge, set `CUSTOM_DELIVERY_BASE` to the same HTTPS origin in both Workers, set `CUSTOM_ZONE_ID` in the management Worker, and store `ZONE_PURGE_TOKEN` as a Worker secret with the minimum applicable zone cache-purge permission. Do not give this token to the CLI.
+- For custom-domain cache purge, set `vars.CUSTOM_DELIVERY_BASE` to the same HTTPS origin in `management.json` and `delivery.json`, set `CUSTOM_ZONE_ID` in the management Worker, and store `ZONE_PURGE_TOKEN` as a Worker secret with the minimum applicable zone cache-purge permission. Do not give this token to the CLI.
 - Email is optional: configure `EMAIL_FROM` and `EMAIL_TO`. For the free-plan path, enable Email Routing on the sender domain and verify the administrator's destination address; sending to verified routing destinations is free. Configure the `EMAIL` binding with `destination_address` set to that single destination, replacing the unrestricted template. The sender must belong to the routing domain. Empty sender or destination leaves notifications unconfigured. Other recipient arrangements may require Email Sending and a paid plan. A send success indicates provider acceptance, not confirmed inbox delivery. See [routing destinations](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/) and [send binding restrictions](https://developers.cloudflare.com/email-service/configuration/send-bindings/).
 
 ## Cloudflare API tokens
@@ -40,7 +55,7 @@ Use one administrator token on your computer and a separate purge-only token in 
 
 [Create or edit API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with the account and zone policies above. The [permissions reference](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) also lists **Edit** for some write grants. Set `CLOUDFLARE_ACCOUNT_ID` explicitly. Use the same zone ID for the CLI’s `CASTLOOP_REDIRECT_ZONE_ID` and the management Worker’s `CUSTOM_ZONE_ID`. These IDs are identifiers, not credentials.
 
-Keep the administrator token off all Workers. The Worker can purge the entire selected zone, so restrict its token to that zone. For this setup the administrator token needs no Cache Purge permission. Configure DNS and Cache Rules before switching domains. On a dedicated delivery hostname, make the public paths eligible for caching, respect origin TTLs and disable caching for HTTP 300 and above. Verify an AAC range returns HTTP 206 and a cache HIT on repeat. Without a matching Cache Rule, AAC can return DYNAMIC and fail the migration check. The table lists grants for the relevant API operations. The full deployment with only these grants has not been verified. Keep existing deployment permissions until you have tested a narrower replacement.
+Keep `CLOUDFLARE_API_TOKEN` off all Workers. Only the management Worker receives the Castloop `ADMIN_TOKEN`. The Worker can purge the entire selected zone, so restrict its token to that zone. For this setup the administrator token needs no Cache Purge permission. Configure DNS and Cache Rules before switching domains. On a dedicated delivery hostname, make the public paths eligible for caching, respect origin TTLs and disable caching for HTTP 300 and above. Verify an AAC range returns HTTP 206 and a cache HIT on repeat. Without a matching Cache Rule, AAC can return DYNAMIC and fail the migration check. The table lists grants for the relevant API operations. The full deployment with only these grants has not been verified. Keep existing deployment permissions until you have tested a narrower replacement.
 
 The Castloop administrator secret and both R2 S3 key pairs are separate from these Cloudflare API tokens. See the inventory below.
 

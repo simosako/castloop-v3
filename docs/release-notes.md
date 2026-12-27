@@ -1,6 +1,6 @@
 # Castloop v0.5.0
 
-**Breaking change — v0.5.0 requires a fresh installation.** Protocol 4 requires SQLite schema 4. Castloop cannot upgrade or restore older databases. Keep your existing deployment, credentials and workspace separate. Follow the [installation guide](installation.md) with a new Durable Object namespace, two new R2 buckets and a fresh workspace.
+Follow the [installation guide](installation.md) to set up hosting in your Cloudflare account. The editable TOML format uses `schema_version = 1`.
 
 Use the v0.5.0 source tag for the management, delivery and copier Workers. Verify the standalone CLI against `SHA256SUMS` and check that `castloop --version` prints `0.5.0`.
 
@@ -11,6 +11,10 @@ See the [operational verification and release assessment](verification.md#v050-o
 - **Episode credits and artwork.** Set an Episode author with `episode update --author` or upload a cover with `episode upload-cover`. Each omitted value inherits its Show default. RSS includes explicit credits as `dc:creator` and custom images as `itunes:image`. See [examples](operations.md#episode-credits-and-images).
 - **RSS import.** Castloop preserves individual credits and distinct covers. Episodes that share the Show image need no extra copy. Start older imports again in a new directory because inventory version 2 tracks Episode covers. See the [migration guide](migration-and-restore.md).
 - **Import diagnostics.** Review individual errors and grouped warnings and notices before uploading. Use `--verbose` for individual messages or `--json` for structured issues and counts.
+
+---
+
+**Historical releases.** The upgrade instructions below apply only to the versions named. Use the [v0.5.0 instructions](#castloop-v050) for current installations.
 
 # Castloop v0.4.0
 

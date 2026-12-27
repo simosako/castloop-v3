@@ -1,19 +1,19 @@
 # Install Castloop on Cloudflare
 
-Castloop v0.5.0 requires a fresh installation. Build the protocol 4 CLI and all Workers from the same commit. Use a fresh workspace, a new Durable Object namespace and two new R2 buckets. Keep older deployments separate. See the [compatibility notes](release-notes.md).
-
 [日本語](installation_ja.md)
 
-This guide deploys Castloop to your Cloudflare account using a `workers.dev` URL and configures the CLI workspace. A custom domain is optional. After setup, follow the [getting-started guide](getting-started.md) to publish a Show and Episode.
+This guide deploys Castloop to your Cloudflare account using a `workers.dev` URL and configures the CLI workspace. A custom domain is optional. [Compare the two delivery options](delivery-domains.md) to decide when to switch. After setup, follow the [getting-started guide](getting-started.md) to publish a Show and Episode.
 
 Castloop is under development. The guide's deployment and publishing flow has been exercised in an isolated Cloudflare account, with the credential and authentication differences noted in [verification](verification.md). Try a test installation before relying on it for an existing podcast.
+
+You’ll set up three small programs called Workers. The management Worker accepts authenticated changes, the private copier transfers media, and the delivery Worker serves listeners. **Only share the delivery URL with listeners.** Save both public Worker addresses and the names of the two storage buckets.
 
 ## Before you begin
 
 You need:
 
 - A Cloudflare account with Workers, a registered `workers.dev` subdomain, R2 enabled, and permission to create Workers and R2 buckets. The account owner must enable any required billing or service terms. Usage beyond applicable free allowances may incur charges.
-- [Bun](https://bun.sh/), Git, Python 3 and a POSIX-like shell. These examples use Bash. Native Windows installation has not yet been verified.
+- [Bun](https://bun.sh/), Node.js (tested with 24.24.0), Git, Python 3, curl and a POSIX-like shell. These examples use Bash. Native Windows installation has not yet been verified.
 - An MP3, M4A (AAC) or ADTS AAC file and a square RGB JPEG or PNG cover, 1400–3000 pixels per side, without transparency. Use material you are allowed to publish.
 - Two R2 S3 API credentials: a CLI credential with object read/write access to the management bucket, and a separate copier credential that can read the management bucket and write the delivery bucket. Create these after creating the buckets. See [credential scopes](deployment.md#credential-and-permission-inventory); proposed narrower grants have not yet been fully verified.
 
@@ -21,10 +21,10 @@ Keep credentials out of Git, command arguments and shared terminals. The example
 
 ## 1. Get the source and select names
 
-Clone the repository, enter it, and build the CLI:
+Use the same v0.5.0 tag for the CLI and all three Workers. Use one Bash session for steps 1–5. Start in the folder where you want to keep the source. Stop if a command fails. Check that the CLI prints `0.5.0`.
 
 ```sh
-git clone https://github.com/simosako/castloop-v3.git
+git clone --branch v0.5.0 https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
@@ -32,7 +32,7 @@ bun run build:cli
 export CASTLOOP_REPO="$PWD"
 ```
 
-Authenticate Wrangler and confirm the account:
+Wrangler is the deployment tool installed by Bun. Sign in and check the account ID against the account where you enabled R2.
 
 ```sh
 bunx wrangler login
@@ -53,7 +53,7 @@ export CASTLOOP_DELIVERY_BUCKET="my-castloop-delivery"
 export CASTLOOP_WORKERS_SUBDOMAIN="your-workers-subdomain"
 ```
 
-The URLs will be `https://<worker-name>.<workers-subdomain>.workers.dev`. Keep the delivery URL stable while the podcast is in use.
+For `my-castloop-delivery.alex.workers.dev`, the subdomain setting is just `alex`. The URLs will be `https://<worker-name>.<workers-subdomain>.workers.dev`. Keep the delivery URL stable while the podcast is in use.
 
 ## 2. Create private R2 buckets and credentials
 
@@ -79,6 +79,8 @@ bunx wrangler r2 bucket lifecycle add "$CASTLOOP_MANAGEMENT_BUCKET" castloop-abo
 Confirm the prompt to apply the rule to all prefixes. Newly created buckets may already have a seven-day default rule; in that case no additional rule is needed.
 
 Do not add an expiration rule for completed objects: accepted podcast sources must be retained. Create the two R2 S3 API credentials described in [credential scopes](deployment.md#credential-and-permission-inventory) in the Cloudflare dashboard. Save each access key ID and secret access key securely. These credentials are different from the API token used by Wrangler.
+
+Label the key pairs **CLI** and **copier**. Step 4 asks for the copier pair. Step 5 asks for the CLI pair. If the dashboard only offers one permission for both copier buckets, review the [broader access this grants](deployment.md#credential-and-permission-inventory) before choosing it.
 
 ## 3. Prepare Worker configurations
 
@@ -172,7 +174,7 @@ print('Prepared protected secret files.')
 PY
 ```
 
-Deploy from the repository root, in this order:
+**First installation only.** Run these commands individually from the repository root, in order. The first two commands would replace existing Workers with placeholders.
 
 ```sh
 bunx wrangler deploy -c .local-test/install/management-placeholder.json
@@ -194,20 +196,20 @@ Keep the generated configurations and back up the secret files securely for late
 
 ## 5. Configure a CLI workspace
 
-Create a separate directory for podcast metadata. Keep the environment variables from step 1 in the same shell:
+Choose a new directory for podcast metadata. If `castloop-workspace` already exists, choose another name in both commands. For an [RSS import](migration-and-restore.md#register-and-publish) already prepared locally, open that directory instead and start at `export PATH`. Keep the environment variables from step 1 in the same shell:
 
 ```sh
-mkdir -p "$HOME/castloop-workspace"
+mkdir "$HOME/castloop-workspace"
 cd "$HOME/castloop-workspace"
 export PATH="$CASTLOOP_REPO/dist:$PATH"
-"$CASTLOOP_REPO/dist/castloop" init
-"$CASTLOOP_REPO/dist/castloop" config set management_url "https://${CASTLOOP_MANAGEMENT_WORKER}.${CASTLOOP_WORKERS_SUBDOMAIN}.workers.dev"
-"$CASTLOOP_REPO/dist/castloop" config set account_id "$CLOUDFLARE_ACCOUNT_ID"
-"$CASTLOOP_REPO/dist/castloop" config set management_bucket "$CASTLOOP_MANAGEMENT_BUCKET"
-"$CASTLOOP_REPO/dist/castloop" config set delivery_bucket "$CASTLOOP_DELIVERY_BUCKET"
+castloop init
+castloop config set management_url "https://${CASTLOOP_MANAGEMENT_WORKER}.${CASTLOOP_WORKERS_SUBDOMAIN}.workers.dev"
+castloop config set account_id "$CLOUDFLARE_ACCOUNT_ID"
+castloop config set management_bucket "$CASTLOOP_MANAGEMENT_BUCKET"
+castloop config set delivery_bucket "$CASTLOOP_DELIVERY_BUCKET"
 ```
 
-The `PATH` change applies to this shell. In another shell, add the binary directory again, or invoke `"$CASTLOOP_REPO/dist/castloop"` directly.
+**Check before saving credentials.** `auth set` writes to a shared user file. If you manage another installation under this account, protect its keys and use [environment variables](operations.md#workspace-and-credentials) for the new credentials instead.
 
 Set the administrator token for this shell from the protected file and enter the **CLI** R2 credentials at the interactive prompts:
 
@@ -219,6 +221,26 @@ castloop auth set r2_secret_access_key
 
 Alternatively, use `castloop auth set admin_token` to store the same token interactively. Credentials entered with `auth set` are stored separately from the workspace under `$XDG_CONFIG_HOME/castloop/credentials.toml`, or `~/.config/castloop/credentials.toml` by default. See [operations](operations.md#workspace-and-credentials) for environment-variable alternatives.
 
-## 6. Publish your first Show and Episode
+## 6. Verify the connection
 
-Installation and CLI configuration are complete. Continue with the [getting-started guide](getting-started.md) to create a Show, upload its cover, publish an Episode, and add the feed to a podcast app. For updates, troubleshooting, recovery and backups, see the [operations guide](operations.md).
+```sh
+castloop show list --json
+```
+
+On a new installation expect `"shows":[]`, `"issues":[]` and `"exit_code":0`. This checks management access. Your first upload will test the CLI’s R2 credentials. For HTTP 401, check that the management URL and administrator token belong to the same installation.
+
+### Return in a new terminal
+
+Replace the source path and workspace name below. If you saved the administrator token with `auth set`, omit the last export. Otherwise reload it each time.
+
+```sh
+export CASTLOOP_REPO="$HOME/castloop-v3"
+export PATH="$CASTLOOP_REPO/dist:$PATH"
+cd "$HOME/castloop-workspace"
+export CASTLOOP_ADMIN_TOKEN="$(python3 -c 'import json, os; print(json.load(open(os.path.join(os.environ["CASTLOOP_REPO"], ".local-test/install/management-secrets.json")))["ADMIN_TOKEN"])')"
+castloop show list
+```
+
+### Start publishing
+
+Already have a podcast? [Import the existing feed](migration-and-restore.md#prepare-a-podcast-from-another-host) in a separate directory. For a new podcast, continue with the [getting-started guide](getting-started.md) to create a Show, upload its cover, publish an Episode, and add the feed to a podcast app. For updates, troubleshooting, recovery and backups, see the [operations guide](operations.md).

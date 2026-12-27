@@ -1,17 +1,17 @@
 # Episode credits, artwork and import diagnostics
 
 * **Author** — Akira Shimosako
-* **Status** — Approved
+* **Status** — Approved and implemented in v0.5.0. See [release assessment](../verification.md#release-assessment).
 * **Date** — 2026-12-26
 
 [Review decisions](reviews/episode-metadata/goldfish_review_report.md) incorporated on 2026-12-26.
 
 ## Overview
 
-Castloop v0.5.0 will let an administrator credit a guest author or choose
+Castloop v0.5.0 lets an administrator credit a guest author or choose
 a cover for a single Episode. Episodes inherit the Show defaults unless
-the administrator or an imported feed supplies an override. The CLI will
-show which values listeners receive and where each value came from.
+the administrator or an imported feed supplies an override. The CLI
+shows which values listeners receive and where each value came from.
 
 Before publishing an imported Show, an administrator can review changes
 locally, correct problems and verify the private upload. Agents can read
@@ -424,8 +424,7 @@ migration is required.
   consume the new contracts, reject incompatible pending work and
   preserve existing workspaces on rejection.
 
-**Verify.** Rename [`packages/domain/test/protocol3.test.ts`](../../packages/domain/test/protocol3.test.ts) to
-`packages/domain/test/protocol4.test.ts`. Keep negative cases for the previous
+**Verify.** Run [`packages/domain/test/protocol4.test.ts`](../../packages/domain/test/protocol4.test.ts). Keep negative cases for the previous
 protocol. Update [`packages/domain/test/contracts.test.ts`](../../packages/domain/test/contracts.test.ts), [`packages/domain/test/metadata.test.ts`](../../packages/domain/test/metadata.test.ts)
 and [`packages/domain/test/canonical.test.ts`](../../packages/domain/test/canonical.test.ts) for both media roles and omitted fields.
 Use [`packages/worker/test/versions.test.ts`](../../packages/worker/test/versions.test.ts), [`packages/worker/test/routing.test.ts`](../../packages/worker/test/routing.test.ts),

@@ -1,29 +1,62 @@
 # Castloop operations
 
-This guide describes the current development implementation. It has been tested locally and in an isolated Cloudflare installation, not deployed for production use. See [verification](verification.md) for the remaining integration checks.
+Run commands in the folder containing `.castloop`. Replace `<show>` and `<episode>` (including the brackets) with the IDs from the first two commands. If you are new to Castloop, start with [your first Episode](getting-started.md).
+
+```sh
+castloop show list
+castloop episode list <show> --sort newest --limit 10
+castloop show info <show>
+castloop episode info <show> <episode>
+```
+
+| I want to… | What to do |
+| --- | --- |
+| Edit a title or schedule a release | [Preview and apply an edit](#inspect-and-change-a-release) |
+| Credit a guest or change an image | [Set Episode overrides](#episode-credits-and-images) |
+| Replace a recording | [Upload new audio](#replace-audio-or-transfer-hosting) |
+| Pause a Show or remove an Episode | [Withdraw content](#withdrawal-and-recovery) |
+| Fix a failed edit on this computer | [Recover a local update](#recover-a-local-update) |
+| Fix a missing or late Episode | [Check delivery](#recover-a-failed-release) |
+| Recover earlier metadata | [Rewind one Show](migration-and-restore.md#rewind-one-existing-show) |
+
+**Saved and published are separate results.** A revision number confirms that Castloop saved your changes. Check delivery before telling listeners a release is available. A podcast app may still show an older copy after the feed changes.
 
 ## Workspace and credentials
 
-Build the CLI with `bun run build:cli` and run `dist/castloop` from a workspace directory. For release artifacts, run `bun run build:release --target bun-linux-x64` (or `--all` for the five planned targets); this writes binaries and SHA-256 checksums under `dist/release`. Cross-compiled binaries require tests on their native hosts before support is claimed. Run `castloop init` once, then set `management_url`, `account_id`, `management_bucket` and `delivery_bucket` using `castloop config set <key> <value>`. The optional `r2_endpoint` is intended for an alternative compatible endpoint or local test service.
+For a new workspace, follow [installation step 5](installation.md#5-configure-a-cli-workspace). On another computer, use the matching v0.5.0 CLI, configure the same installation and run `castloop pull --show <show>`. This downloads the editable metadata. Keep your original audio and images separately.
 
-Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `castloop auth set <name>` in an interactive terminal. Alternatively supply `CASTLOOP_ADMIN_TOKEN`, `CASTLOOP_CLI_R2_ACCESS_KEY_ID` and `CASTLOOP_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/castloop/credentials.toml`, or `~/.config/castloop/credentials.toml` when the variable is unset. Do not put credentials in Show or Episode TOML.
+Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `castloop auth set <name>` in an interactive terminal. Alternatively supply `CASTLOOP_ADMIN_TOKEN`, `CASTLOOP_CLI_R2_ACCESS_KEY_ID` and `CASTLOOP_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/castloop/credentials.toml`, or `~/.config/castloop/credentials.toml` when the variable is unset. Environment variables take precedence, even when empty. The credentials file is shared across workspaces for the same user. Check the destination and credentials when switching installations. Keep secrets out of Show and Episode TOML.
 
 ## Publishing
 
-1. Run `castloop show new`. The command prints the new Show ID and creates a Show TOML draft with `publish = false`.
-2. Edit the TOML. Set title, description, HTTPS website, language, timezone, artwork filename, Apple category and explicit flag. Run `castloop push --show <show>`. Validation messages may report the missing cover; a structurally valid draft is still accepted.
-3. Run `castloop show upload-cover <show> <path>`. Castloop uses the artwork filename from the accepted Show TOML as the logical name; the local file's basename can differ, but its JPEG/PNG format must match that name. Supported images are square 1400–3000 pixel RGB JPEG or PNG without transparency.
-4. Set Show `publish = true` and push. To create an Episode, run `castloop episode new <show>`, edit its TOML and push it. Episode updates require a publication-ready Show.
-5. Run `castloop episode upload-audio <show> <episode> <path>` to select MP3, M4A (AAC) or ADTS AAC. Set Episode `publish = true` and a `published_at` TOML datetime, then push. An incomplete Episode remains saved but is not published. Future dates use a per-Show Durable Object alarm; local times use the Show timezone unless the Episode has its own timezone. Explicit UTC offsets are supported.
-6. Run `castloop check --show <show>` to inspect validation and delivery status. Add `--delivery` to probe the published feed and an audio range, or `--json` for a machine-readable check report. Use `castloop recover <show>` to retry delivery. Add `--episode <episode>` to limit recovery to one Episode when no migration is pending.
+For a new Show, follow [the publishing walkthrough](getting-started.md). For a podcast already hosted elsewhere, [import the feed](migration-and-restore.md) to preserve the IDs listeners already have.
+
+### Edit local TOML files
+
+1. Save any local edits separately, then run `castloop pull --show <show>`. The server stores accepted values in SQLite. Pull regenerates TOML and may change comments and key order. If both copies changed, compare the local `.bak` with the downloaded file and reapply the edits you want.
+2. Edit `<show>/show.toml` or `<show>/<episode>/episode.toml`. Keep the generated IDs and `schema_version = 1`. The Show description limit is 4,000 UTF-8 bytes. The Episode limit is 10,000 characters.
+3. Review **all changed files for this Show**. Run `castloop push --show <show>` to submit them together. Removing a local file does not delete the remote item. A conflict requires a fresh pull and comparison.
+4. Run `castloop check --show <show> --delivery`. Check the specific Episode in the feed if needed. For an uncertain response, keep the operation ID and follow [recovery](#withdrawal-and-recovery).
+
+With `publish = true` on both Show and Episode, a ready Episode can go live as soon as its time arrives. Use an unquoted TOML datetime such as `published_at = 2030-01-03T10:00:00`. Local times use the Episode timezone, initially taken from the Show. An explicit offset distinguishes repeated local times when clocks change. To set the time from the CLI, [use schedule](#inspect-and-change-a-release).
 
 Before switching a Show to `type = "serial"`, assign a positive `episode_number` to each Episode with `publish = true`, including scheduled releases. You can push the Show and Episode changes together. If numbers are missing, Castloop lists the affected Episodes and rejects the whole Show batch. Unpublished drafts can remain unnumbered.
 
-SQLite in the Show Durable Object is authoritative. Direct edits and pushed TOML update the same versioned records. Pull regenerates TOML from accepted values. Comments and original ordering are discarded. On a hash conflict, pull before reapplying edits. `castloop push --json` reports each Show's acceptance and delivery result, including retained operation IDs when the outcome is uncertain. `castloop pull --show <show>` fetches metadata without downloading media. If both local and remote TOML changed, the existing local file is retained as a `.bak` file and the remote file is installed. Compare and edit before pushing. A missing local file is not a deletion request. `pull`, `show list`, `inventory`, `restore`, `restore-resume`, and `cleanup` also support `--json`. After an uncertain rewind, run `castloop restore <show> --status` before taking further action. Mutating recovery commands in JSON mode and cleanup with `--apply` require `--yes` for confirmation.
+### Upload interruptions
 
 If a large audio upload is interrupted, the CLI attempts to abort its multipart transfer and reports that the configured R2 incomplete-multipart lifecycle handles any remaining parts. A hard termination or an unavailable R2 service can prevent the abort request from completing. Configure that lifecycle as described in [deployment](deployment.md).
 
-The CLI uses exit code 2 for invalid command arguments and local validation errors, 1 for operational or transport failures and accepted operations whose delivery remains pending, 3 for revision or identity conflicts, and 4 for a cancelled or missing confirmation. Code 0 indicates success. A pending result means the intent was saved but publication or withdrawal has not finished. Run `castloop check --show <show> --delivery`, then `castloop recover <show>` if still pending. An explicitly empty `--show` is invalid; omit the option to target discovered shows.
+### Understand a command result
+
+| Exit code | Meaning and next step |
+| --- | --- |
+| 0 | Success, including an unchanged edit or a saved reservation. |
+| 1 | Operation failed, acceptance is uncertain, or delivery is unfinished. Check the result before retrying. |
+| 2 | Usage or validation issue. A draft or upload may already have been accepted. Check the revision and reported fields. |
+| 3 | Conflict. Compare the current version before editing again. |
+| 4 | Confirmation was missing or cancelled. Review the proposed action. |
+
+For automation, `castloop push --json` reports acceptance and delivery separately for each Show. See the [agent guide](../skills/castloop/SKILL.md). Use `--yes` only after reviewing actions that require confirmation in JSON mode.
 
 ## Episode credits and images
 
@@ -32,11 +65,18 @@ Omit `author` or `artwork` in Episode TOML to inherit the corresponding Show val
 ```sh
 castloop episode info <show> <episode> --json
 castloop episode update <show> <episode> --title "On tour" --author "Alex" --clear-artwork --if-hash <sha256> --dry-run
-castloop episode upload-cover <show> <episode> guest.png --if-hash <sha256>
-castloop episode update <show> <episode> --clear-author
 ```
 
-Use the latest `data.sha256` for each change. Review the preview and repeat the update without `--dry-run` to apply it. On conflict, inspect the latest Episode and reconcile local edits before retrying. A clean local copy is refreshed after acceptance. Uploading uses the image basename and the Show image format rules. Use the upload command even for same-name replacements. A TOML push can retain the registered filename or omit it to clear the override.
+Substitute `data.sha256` from the info result for `<sha256>`. Review the preview and repeat the update without `--dry-run` to apply it.
+
+To replace a cover, read the hash again after any edit. Uploading has immediate effect and has no preview.
+
+```sh
+castloop episode info <show> <episode> --json
+castloop episode upload-cover <show> <episode> guest.png --if-hash <sha256>
+```
+
+Use `--clear-author` to return to the Show author. On conflict, inspect the latest Episode and reconcile local edits before retrying. A clean local copy is refreshed after acceptance. Uploading uses the image basename and the Show image format rules. Use the upload command even for same-name replacements. A TOML push can retain the registered filename or omit it to clear the override.
 
 If the selected cover disappears, check the affected Episode. A first release waits for repair. A failed replacement preserves the working release. Upload a valid image or clear the selection, then check delivery and recover if needed. Clearing an image preserves the audio. Withdrawal removes both public files.
 
@@ -72,26 +112,67 @@ castloop episode info <show> <episode> --json
 castloop episode list <show> --status scheduled --sort oldest --limit 1 --json
 castloop episode list <show> --search interview --after 2030-01-01 --before 2030-02-01
 castloop episode schedule <show> <episode> --at 2030-01-03T10:00:00 --dry-run
-castloop episode schedule <show> <episode> --at 2030-01-03T10:00:00
 ```
 
-Filters combine. Use `--episode-id` for an ID and `--episode-number` for the editorial number. Title search matches literal substrings with English case folding. Run `castloop pull --show <show>` and then `rg -i interview <show> -g episode.toml` to search descriptions locally. The date example selects January 2 through 31 in the Show timezone. Both named days are excluded. For finer boundaries supply timestamps with offsets. Undated rows sort last and are omitted from date ranges. The default order is newest first. A positive limit applies across pages in both formats. If the selection changes, repeat the list.
+Check the UTC time, then rerun the last command without `--dry-run` to save.
 
-Check Show publication, withdrawal and restore hold first. A stopped Show retains Episode statuses. Incomplete withdrawal can leave public files accessible. With publication off, an Episode is `draft` if incomplete and `unpublished` if ready. A `scheduled` release waits until at least its requested instant. In text output, `show info`, `episode list` and `episode info` mark a reservation that has passed its requested time as `(overdue)`. This label alone does not indicate failure. `publishing` means work began and `published` confirms audio and feed inclusion. Inspect `error` with `check`. Podcast apps poll independently. See the [agent guide](../skills/castloop/SKILL.md) for automation.
+### Find an Episode
 
-- Use `show update <show>` or `episode update <show> <episode>` with `--title` and/or one of `--description`, `--description-file <file>` and `--description-file -` (stdin). Add `--if-hash <sha256>` using the target info result. Direct edits read remote TOML into memory. An absent local file stays absent. Resolve unpushed edits to the target first. If local refresh is skipped, inspect the files and pull before editing again.
-- Use `episode publish <show> <episode>` for immediate publication or `episode unpublish <show> <episode>` to cancel or withdraw. The GUID stays fixed. Rescheduling a published release withdraws it until due and requires `--force` on schedule or push. This cannot bypass conflicts, validation or unresolved delivery.
-- Use `show publish <show>` to enable a Show and `show unpublish <show>` to withdraw it. Confirm the stop with `--yes` in scripts. Preview direct changes with `--dry-run`. The server checks again at submission. Preview effects describe changes to the target's public content. A future reservation can show `feed: none` even when Castloop rewrites the feed without adding the Episode. An identical schedule returns `unchanged` locally. Inspect Episode info to check its current status.
+Combine filters to narrow the list. Use `--episode-id` for the generated ID and `--episode-number` for the number listeners see. The default order is newest first. Undated Episodes sort last and disappear from date ranges.
+
+- **Title** — `--search interview` finds that text anywhere in the title, ignoring English case. To search descriptions, pull the Show and search its `episode.toml` files in your editor.
+- **Dates** — Both named days are excluded. The example above selects January 2–31 in the Show timezone. For finer boundaries, supply timestamps with offsets.
+- **Results** — A positive `--limit` applies across pages. If the selection changes during listing, repeat the command.
+
+### Read the status
+
+Check the Show first. A stopped Show retains Episode statuses, and a restore hold blocks publication. If withdrawal is incomplete, public files may still be accessible.
+
+| Episode status | What it means |
+| --- | --- |
+| `draft` | Publication is off and some preparation is missing. |
+| `unpublished` | Ready, with publication turned off. |
+| `scheduled` | Waiting for release. `(overdue)` means the requested time has passed. Check the Show and delivery before rescheduling. |
+| `publishing` | Publication started. Wait for completion. |
+| `published` | Audio and feed inclusion were confirmed at release. Apps refresh independently. |
+| `error` | Run `castloop check --show <show>` and follow [release recovery](#recover-a-failed-release). |
+
+### Edit without opening a file
+
+```sh
+castloop episode update <show> <episode> --title "New title" --dry-run
+castloop show update <show> --description-file description.txt --dry-run
+```
+
+Resolve unpushed edits first. Review the preview and repeat the chosen command without `--dry-run`. You can combine `--title` with one of `--description`, `--description-file <file>` or `--description-file -` (standard input). Use `--if-hash` as in the [credit example](#episode-credits-and-images) to guard against intervening edits.
+
+- `castloop episode publish <show> <episode>` publishes now and preserves an existing past date. The GUID stays fixed.
+- **Rescheduling a public Episode withdraws it until the new date.** This requires `--force` on schedule or push. It cannot bypass conflicts, validation or unresolved delivery.
+- A preview shows changes to the target. A future reservation may say `feed: none` even if Castloop rewrites the feed without adding the Episode. An identical schedule returns `unchanged`. Check Episode info for the actual status.
+
+### Diagnostics
 
 In Workers Logs, `publication_preparation_failed` and `publication_failed` include `scheduled_at_ms` in Unix milliseconds. For an Episode this is its publication time. For a feed batch it is the earliest applicable outstanding release time. A batch failure may involve several Episodes. The field is null when no time can be identified.
 
-Direct edits and dry runs check Worker support before fetching the target. If you receive `unsupported_worker`, upgrade the management Worker before retrying. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `castloop operation recover-local` first.
+Direct edits and dry runs check Worker support before fetching the target. For `unsupported_worker`, check the management URL and match the CLI and Workers to the installation. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `castloop operation recover-local` first.
 
-Direct management commands support `--json` without prompts. Exit 0 includes unchanged edits and valid future reservations. Exit 1 covers operational failure, uncertain acceptance or unfinished immediate delivery. Exit 2 means usage or validation error, 3 means conflict and 4 means missing or cancelled confirmation. Read acceptance before retrying. For a late reservation check the Show, then use `check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
+For a late reservation, check the Show first, then use `castloop check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
 
 ## Withdrawal and recovery
 
-Set an Episode's `publish = false` and push, or run `castloop episode delete <show> <episode>`. To stop an entire Show, set Show `publish = false` and push, or run `castloop show delete <show>`. Show stop and deletion require confirmation; noninteractive use requires `--yes`. These operations remove public delivery while retaining private source versions. Replacing audio uses `episode upload-audio` again; already downloaded copies are unaffected.
+**To take a break, unpublish.** You can publish again later with the same Episode ID and audio.
+
+| Goal | Command |
+| --- | --- |
+| Cancel a reservation or withdraw one Episode | `castloop episode unpublish <show> <episode>` |
+| Stop the feed and all public media | `castloop show unpublish <show>` |
+| Resume a Show, including overdue releases | `castloop show publish <show>` |
+
+Use `--dry-run` to preview these changes. Stopping a Show requires confirmation. For deletion, use `castloop episode delete <show> <episode>` or `castloop show delete <show>` only if you intend to delete the record. Both ask for confirmation. Deletion retains private source versions. It is separate from [cleanup](#retention-and-backups).
+
+Check the public feed and previously shared audio URLs after withdrawal. Cached copies can remain accessible briefly and downloaded files stay on listeners’ devices. If an app still lists an Episode, check the feed directly before repeating the operation.
+
+### When a request is interrupted
 
 If an operation's response is uncertain, retain the operation ID shown by the CLI and run `castloop operation retry <operation-id>`. This replays the saved request; do not invent a new operation for an uncertain outcome. If the server accepted an operation but the CLI could not update local state or remove the receipt, the CLI reports the accepted revision and delivery outcome. Fix the local error, then retry the retained operation; use `pull` if instructed to refresh the baseline. `check` reports stored publication and notification outcomes. Cloudflare Workers Logs contain diagnostic events. `recover` starts the applicable publication work again from current accepted intent; there is no automatic publication retry.
 
@@ -113,6 +194,6 @@ After configuring and verifying the custom domain as described in [deployment](d
 
 ### Replace audio or transfer hosting
 
-Upload a replacement with `castloop episode upload-audio <show> <episode> <path>`. MP3, AAC in audio-only MP4 and ADTS AAC retain their original bytes. A change of format changes the enclosure extension and preserves the GUID. Castloop copies and purges the new audio first, updates and purges the feed, then retires the old URL. A saved feed may need a refresh. Use `castloop recover <show>` to retry failed delivery. Withdrawal removes every public format.
+Upload a replacement with `castloop episode upload-audio <show> <episode> <path>`. MP3, AAC in audio-only MP4 and ADTS AAC retain their original bytes. A change of format changes the enclosure extension and preserves the GUID. Castloop copies and purges the new audio first, updates and purges the feed, then retires the old URL. A saved feed may need a refresh. If you replaced audio at the same URL, try a fresh download before assuming the replacement failed. Use `castloop recover <show>` to retry failed delivery. Withdrawal removes every public format.
 
 For incoming RSS and outgoing host changes use [migration and restore](migration-and-restore.md). The CLI retries public route checks for up to 20 seconds per URL while cache changes propagate. An interrupted transfer keeps the Show read-only. Inspect `show redirect-status` and repeat the pending action. If the destination fails during start, use `show redirect-cancel` to restore the original feed. A database rewind cannot rewind an external rule. If a rewind lands inside a transfer, inspect restore status and undo it before choosing a different bookmark.

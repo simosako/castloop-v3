@@ -2,11 +2,11 @@
 
 **Author:** Akira Shimosako
 
-**Status:** Approved on 2026-12-20, including the technical plan, alternatives and detailed implementation plan. Independent review is complete. See the [review decisions](reviews/metadata-storage/goldfish_review_report.md). Phases A–F are implemented on the feature branch. The main Free deployment checks passed through 1,000 Episodes. The release checklist below still includes additional fault scenarios. See the [test evidence](../verification.md#sqlite-metadata-verification).
+**Status:** Approved on 2026-12-20, including the technical plan, alternatives and detailed implementation plan. Independent review is complete. See the [review decisions](reviews/metadata-storage/goldfish_review_report.md). Phases A–F shipped in v0.3.0. The main Free deployment checks passed through 1,000 Episodes. The release checklist below still includes additional fault scenarios. See the [test evidence](../verification.md#sqlite-metadata-verification).
 
-**Scope:** Normal publication, scheduled releases and management of existing Shows, including archives with 1,000 Episodes. This design affects [podcast migration](migration.md). The [MVP](castloop-mvp.md) and [CLI management](cli-management.md) designs still govern deployed behavior.
+**Scope:** Normal publication, scheduled releases and management of existing Shows, including archives with 1,000 Episodes. This design affects [podcast migration](migration.md). This design supersedes the [MVP](castloop-mvp.md) and [CLI](cli-management.md) storage, discovery and recovery rules.
 
-For the new release, this design supersedes the earlier rules for metadata storage, discovery, protocol compatibility and backup. Existing publication and CLI behavior applies wherever this document leaves it unchanged.
+> Protocol 2 and schema 2 below describe v0.3.0. Apply [migration](migration.md) and [Episode metadata](episode-metadata.md) for later revisions. v0.5.0 creates schema 4 directly and requires protocol 4. It cannot upgrade or restore older databases.
 
 ## Overview
 
@@ -47,7 +47,7 @@ This applies to regenerated files. Existing safeguards for unpushed local edits 
 
 Move both Show and Episode metadata into their Show's SQLite database. Keep the GUID, resolved time, publication intent, media references, operation receipts and delivery state there. Treat the administrator's local TOML as an editable working copy. Private R2 retains immutable audio and artwork. Delivery R2 retains generated RSS and public media. Optional SQLite downloads never participate in normal reads.
 
-Store editable Show and Episode fields in typed SQLite columns. Each accepted version has one authoritative value per field. Use those columns directly for [CLI queries](cli-management.md#L66) and feed generation. For example, filter by Episode number and order by release instant without extracting fields from a JSON document. List queries can omit descriptions. Keep delivery state separate from editorial intent. An accepted draft can differ from what listeners currently receive.
+Store editable Show and Episode fields in typed SQLite columns. Each accepted version has one authoritative value per field. Use those columns directly for [CLI queries](cli-management.md) and feed generation. For example, filter by Episode number and order by release instant without extracting fields from a JSON document. List queries can omit descriptions. Keep delivery state separate from editorial intent. An accepted draft can differ from what listeners currently receive.
 
 Accept schema migrations when adding fields. Reconsider JSON for individual future fields only if their structure warrants it. Keep the metadata model independent of the management API wire format.
 
@@ -72,11 +72,11 @@ Verify new and replacement audio and artwork at registration and check the affec
 
 ### Agreed media references
 
-Reuse the per-Show [`source_assets` ledger](../../packages/worker/src/storage.ts#L25-L30). Today [audio registration](../../packages/worker/src/show.ts#L22-L57) records the reference and facts in both the ledger and the Episode record. Move media facts into typed ledger columns keyed by the immutable management R2 object key. Store size, ETag, checksum, media type, duration for audio, ownership, registration time and source state there.
+Reuse the per-Show [`source_assets` ledger](../../packages/worker/src/storage.ts). Today [audio registration](../../packages/worker/src/show.ts) records the reference and facts in both the ledger and the Episode record. Move media facts into typed ledger columns keyed by the immutable management R2 object key. Store size, ETag, checksum, media type, duration for audio, ownership, registration time and source state there.
 
 Use `episode_versions.audio_object_key` and `show_versions.cover_object_key` to reference the ledger. A draft may have no selected asset. Accepting the first audio file or a replacement creates a new Episode version even when the editable text stays the same. Apply the same rule to Show artwork. Commit the ledger registration, version and current reference together. A title edit reuses the existing key. Resolve the current and published selections through their respective version references. Keep successful delivery records in `delivery_refs` because a registered private object alone does not establish public availability.
 
-Preserve the [read-only check contract](castloop-mvp.md#L279). Report missing sources separately from public delivery failures. Running diagnostics leaves the ledger, version references and public feed unchanged.
+Preserve the [read-only check contract](castloop-mvp.md). Report missing sources separately from public delivery failures. Running diagnostics leaves the ledger, version references and public feed unchanged.
 
 ### Agreed response to missing media
 
@@ -85,7 +85,7 @@ Preserve the [read-only check contract](castloop-mvp.md#L279). Report missing so
 | Management source only | Report the missing source and preserve the working public copy and feed. |
 | Public copy only | Report the missing copy. Use `castloop recover` to copy the source again if publication is still intended. |
 | Both copies | Report the loss and ask the administrator to upload the asset again. |
-| Source required for a scheduled release | Keep the release out of RSS and record the failure for `check`. Follow the [notification policy](castloop-mvp.md#L287). |
+| Source required for a scheduled release | Keep the release out of RSS and record the failure for `check`. Follow the [notification policy](castloop-mvp.md). |
 
 When recovery requires a copy, verify the selected management object against its ledger entry before deleting the corresponding public object. If verification fails or cannot complete, stop that replacement and report the error. Explicit withdrawal and deletion require no copy and remain possible even if the source is missing.
 
@@ -97,13 +97,13 @@ Keep one Durable Object per Show. A separate catalogue adds coordination for a s
 
 Keep the existing management R2 prefix scan. R2 [groups keys by prefix](https://developers.cloudflare.com/r2/objects/#prefixes-and-folders). On Show creation, ensure a zero-byte object keyed `<show-id>/` exists before committing acceptance in SQLite, following the [dashboard folder convention](https://developers.cloudflare.com/r2/objects/upload-objects/). No separate `.show` file is needed. Exclude the placeholder from media inventory and ordinary cleanup so removing the last media object preserves discovery.
 
-Use each prefix only to locate the Show Durable Object. SQLite determines existence and status, including logical deletion. Ignore a prefix left by an abandoned creation when SQLite confirms no Show exists. Keep reporting failed lookups as incomplete listings. This supersedes the [MVP discovery rule](castloop-mvp.md#L100) against permanent markers.
+Use each prefix only to locate the Show Durable Object. SQLite determines existence and status, including logical deletion. Ignore a prefix left by an abandoned creation when SQLite confirms no Show exists. Keep reporting failed lookups as incomplete listings. This supersedes the [MVP discovery rule](castloop-mvp.md) against permanent markers.
 
 ## Agreed compatibility boundary
 
 This release requires a fresh deployment. Document the breaking change in the release notes and installation guide. Leave existing installations and their R2 objects untouched. Provide no in-place conversion, legacy operation replay or restore from old backups. Preserve the local Show and Episode TOML fields wherever possible.
 
-Continue using the existing [`schema_meta.schema_version`](../../packages/worker/src/storage.ts#L4-L9) in each Show database. The R2 TOML design uses version 1. Initialize the typed-column schema as version 2 only in an empty application database. Create its tables and record the version in one transaction. Reject version 1, unknown versions and existing application tables with missing version information before writing anything. Return a clear error explaining which version is supported and when a fresh deployment is required.
+Continue using the existing [`schema_meta.schema_version`](../../packages/worker/src/storage.ts) in each Show database. The R2 TOML design uses version 1. Initialize the typed-column schema as version 2 only in an empty application database. Create its tables and record the version in one transaction. Reject version 1, unknown versions and existing application tables with missing version information before writing anything. Return a clear error explaining which version is supported and when a fresh deployment is required.
 
 Keep database schema versions independent of content revisions and API versions. Check schema compatibility after a rewind before allowing publication. Future schema changes must define supported upgrade paths and advance the stored version only after successful conversion.
 
@@ -180,7 +180,7 @@ Define the schema in [storage.ts](../../packages/worker/src/storage.ts). Add a W
 | --- | --- |
 | `schema_meta(singleton)` | Store `schema_version = 2`. Validate the version before creating indexes or touching application rows. |
 | `show_control(singleton)` | Show ID, monotonic acceptance revision within the current database history, current and published version references, deleted flag, delivery origin and migration state, last operation receipt and acceptance time. |
-| `episodes(episode_id)` | Unique stable GUID, current and published version references, deleted flag and [status](cli-management.md#L123-L129) (`draft`, `unpublished`, `scheduled`, `publishing`, `published` or `error`). Keep the ID and GUID reserved on deletion. |
+| `episodes(episode_id)` | Unique stable GUID, current and published version references, deleted flag and [status](cli-management.md) (`draft`, `unpublished`, `scheduled`, `publishing`, `published` or `error`). Keep the ID and GUID reserved on deletion. |
 | `show_versions(revision)` | TOML hash, acceptance time, publish, title, description, website, language, author, artwork, explicit, timezone, type, copyright, complete, Apple verification, admin name/email, presence flags for admin and categories, nullable cover object key. |
 | `show_categories(revision, position)` | Ordered category name and optional subcategory. Preserve an explicitly empty category list. |
 | `episode_versions(episode_id, revision)` | TOML hash, acceptance time, publish, title, description, original typed publication datetime encoded as local or offset text, resolved timezone and instant, website, explicit, Episode and season numbers, Episode type and nullable audio object key. |
@@ -267,9 +267,9 @@ Keep each phase on the feature branch and commit tested changes separately. Test
 | Area | Impact | Required work |
 | --- | --- | --- |
 | [Registration and validation](../../packages/worker/src/show.ts) | High | Replace TOML object selection, update operation fingerprints and version storage, preserve replay and stale-write checks |
-| [CLI operations](../../packages/cli/src/operations.ts#L108-L117) | High | Remove the full Show check currently called before audio upload. Validate the Show and affected Episode directly. Keep R2 credentials for media |
-| [Show listing](../../packages/worker/src/index.ts#L587) | Medium | Test delimiter listing with only the trailing-slash object, after restore and after media cleanup. Verify SQLite filters abandoned creations |
-| [Checks](../../packages/worker/src/show.ts#L73-L117) and cleanup | High | Page full media checks across invocations, retain revision consistency and protect selected media. Exclude TOML from the new media ledger |
+| [CLI operations](../../packages/cli/src/operations.ts) | High | Remove the full Show check currently called before audio upload. Validate the Show and affected Episode directly. Keep R2 credentials for media |
+| [Show listing](../../packages/worker/src/index.ts) | Medium | Test delimiter listing with only the trailing-slash object, after restore and after media cleanup. Verify SQLite filters abandoned creations |
+| [Checks](../../packages/worker/src/show.ts) and cleanup | High | Page full media checks across invocations, retain revision consistency and protect selected media. Exclude TOML from the new media ledger |
 | [Former export implementation](https://github.com/simosako/castloop-v3/blob/06eb4c51da83e2d7da4c66a2eee7fd98b399f0f3/packages/worker/src/export.ts) and [restore](../../packages/worker/src/restore.ts) | High | Remove JSON snapshot handling. Implement same-Show PITR and document optional SQLite download |
 | Scheduling, routing and redirects | Medium | Replace reliance on selected TOML keys for withdrawal and finish. Keep read-only behavior while forwarding |
 | Media transport and delivery | Low | Retain direct uploads, copier, public paths, range support and CDN behavior |

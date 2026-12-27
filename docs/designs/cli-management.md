@@ -6,7 +6,7 @@
 * **Predecessor:** [Approved concepts brief](working-notes/cli-management/concepts_brief.md)
 * **Baseline:** [Castloop MVP](castloop-mvp.md)
 
-> The [approved SQLite metadata design](metadata-storage.md) supersedes the storage, discovery, protocol and backup rules below for the next release. This document still describes the deployed baseline.
+> Implemented in v0.2.0. For v0.5.0 apply [SQLite metadata](metadata-storage.md) for storage, discovery and recovery, [migration](migration.md) for imports and forwarding, and [Episode metadata](episode-metadata.md) for credits, artwork, diagnostics and compatibility. Use protocol 4 and SQLite schema 4.
 
 ## Overview
 

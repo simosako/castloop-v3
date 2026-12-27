@@ -3,7 +3,7 @@
 [Episode metadata](episode-metadata.md) supersedes this design for credits, artwork, import inventory and diagnostics, copy counts and storage compatibility.
 
 * **Author:** Akira Shimosako
-* **Status:** Approved
+* **Status:** Implemented in v0.4.0. The implementation plan records the original v0.4.0 changes.
 * **Date:** 2026-12-14
 * **Predecessor:** [Approved concepts brief](working-notes/migration/concepts_brief.md)
 * **Baseline:** [Castloop MVP](castloop-mvp.md), [CLI management](cli-management.md) and [SQLite metadata storage](metadata-storage.md)
@@ -54,9 +54,9 @@ Moving listeners takes longer than copying files. An app may still use an old au
 
 ### Compatibility and storage
 
-Upgrade the Workers and CLI together before resuming administration. Use protocol 3 for all management API operations. Keep the existing `GET /v1/capabilities` discovery path and check `protocol_version` before staging any upload. Reject mismatched clients independently on the Worker before writes. Report `unsupported_worker` with upgrade guidance. Public RSS and media have no protocol handshake.
+For v0.5.0 use protocol 4 and SQLite schema 4. Check `GET /v1/capabilities` before staging uploads. Reject mismatched clients on the Worker before writes. Public RSS and media have no protocol handshake. SQLite in each Show Durable Object holds accepted metadata, version history and selected media references. R2 holds media and delivery objects. Local TOML remains editable.
 
-Upgrade existing v0.3.0 Show databases in place. Version schema changes independently of the API protocol. Preserve existing rows, revisions, GUIDs, receipts, media references and public URLs. Existing audio defaults to MP3 and existing GUIDs have a false permalink flag. Keep the schema 1 exclusion from the [storage design](metadata-storage.md). SQLite in each Show Durable Object (DO) holds accepted metadata, version history and selected media references. R2 holds media and delivery objects. Local TOML remains editable.
+The [v0.4.0 in-place upgrade](../release-notes.md#upgrade-from-v030) from schema 2 to 3 applied only to protocol 3. For v0.5.0 use import inventory 2 and the [current import rules](episode-metadata.md).
 
 ### Local import and publication times
 
@@ -96,7 +96,7 @@ Require an absent Show on creation. For each subsequent import commit the DO mus
 
 Retry `castloop import upload` in the same workspace. Resolve uncertain registrations using their original operation IDs and [receipts](../../packages/cli/src/operations.ts) first. Compare local identities and hashes against a consistent Show snapshot of selected metadata and media. Skip matching registered media. If R2 accepted bytes but registration never occurred, upload that file again under a fresh key. Leave unselected objects to normal guarded cleanup. An unknown result is not proof of absence.
 
-Report completed, skipped and unresolved items against the saved total. Require a final revision-consistent comparison of the unpublished Show, cover, every Episode and selected audio against the local plan. Any extra, missing or mismatched item fails verification. The CLI saves the accepted workspace baseline only after successful verification.
+Report completed, skipped and unresolved items against the saved total. Require a final revision-consistent comparison of the unpublished Show, cover, every Episode, selected audio and explicit Episode covers against the local plan. Any extra, missing or mismatched item fails verification. The CLI saves the accepted workspace baseline only after successful verification.
 
 An explicit publication command can expose a partial archive. The [migration guide](../migration-and-restore.md) and [agent guide](../../skills/castloop/SKILL.md) must tell operators to wait for successful verification before running `show publish` or pushing a Show with `publish = true`. An agent must not infer permission to publish from a successful upload.
 
