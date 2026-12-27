@@ -4,6 +4,8 @@
 
 Use the v0.5.0 source tag for the management, delivery and copier Workers. Verify the standalone CLI against `SHA256SUMS` and check that `castloop --version` prints `0.5.0`.
 
+See the [operational verification and release assessment](verification.md#v050-operational-verification-on-2026-12-27) for tested workflows, cache delays and remaining limits.
+
 ## What's new
 
 - **Episode credits and artwork.** Set an Episode author with `episode update --author` or upload a cover with `episode upload-cover`. Each omitted value inherits its Show default. RSS includes explicit credits as `dc:creator` and custom images as `itunes:image`. See [examples](operations.md#episode-credits-and-images).

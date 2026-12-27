@@ -2,6 +2,48 @@
 
 The application is under development. The administrator subsequently confirmed that the integration-test account uses a Free plan. The successful tests below are observations on that account, not a promise that arbitrary workloads fit the Free-tier limits or evidence of production readiness.
 
+## v0.5.0 operational verification on 2026-12-27
+
+We completed nine operational exercises against `v0.5.0` (`cf39c7d`, protocol 4, SQLite schema 4). The first five used a fresh Cloudflare installation and a copy of a public Spotify-hosted podcast. We kept the installation for future tests and left the original host and subscriber routing unchanged. Recovery and outgoing transfer used disposable Shows with synthetic media.
+
+### Publication and listener experience
+
+| Exercise | Observed result |
+| --- | --- |
+| 1. Import and publish | Published 36 Episodes from the saved Spotify feed. All GUIDs and publication dates matched. SHA-256 and range checks passed for the 36 MP3 files and Show cover. |
+| 2. Edit and restore metadata | Changed the Show and Episode 9 titles and descriptions, set the Episode author and assigned a separate image URL using the Show artwork. The other 35 items stayed unchanged. Clearing the override removed the image at that URL. After restoration, all 37 TOML files matched semantically and the sync plan contained no changes. |
+| 3. Episode lifecycle | Published a synthetic MP3, replaced three seconds of silence with five, withdrew it, republished it and deleted it. The GUID survived replacement and republication. The unpublished and deleted media returned 404. The final RSS matched the baseline except for `lastBuildDate`. |
+| 4. Pocket Casts Web | The administrator confirmed subscription, display, download, playback and artwork. A new Episode appeared with its own image. An existing Episode's title appeared before its revised description and artwork. A 12-second silent file replaced at the same URL with 30 seconds of tones played and supported seeking after tens of minutes. |
+| 5. Custom domain and cache | Migrated a separate test Show with `delivery migrate`. Old workers.dev feed and audio URLs returned 301 to the corresponding custom URLs. Replacing a 13-second AAC with 21 seconds preserved the GUID. Both feed and audio went from HIT to MISS to HIT. Full bytes and a 206 range matched the replacement. |
+
+Pocket Casts Web temporarily listed an unavailable Episode after withdrawal. Playback failed before the list caught up. After republication the administrator could play the 30-second version again. After deleting both test Episodes and refreshing, the list returned to 36. We did not establish the refresh trigger or exact delay. Use `check --show <show> --delivery` and inspect the public feed and media separately from the app. Reserve `check --local` for import preparation.
+
+At the NRT edge, withdrawal returned 404 for full and range requests. Republication restored the 21-second AAC. Immediately after deletion the feed was empty but cached audio still returned 200 and 206. Both returned 404 at the next check six seconds later. Allow for temporary access after deletion. This observation provides no global expiry bound. The original Show's 36 RSS items still matched the baseline at the end of the trial.
+
+### Recovery, isolation and migration
+
+| Exercise | Observed result |
+| --- | --- |
+| 6. Point-in-time recovery | Rewound to a bookmark, undid the rewind and resumed to verify withdrawal. A second rewind and resume restored delivery. The 114,688-byte SQLite export passed `integrity_check` and had no `foreign_key_check` violations. We did not restore from the file. |
+| 7. Show isolation | A second Show published 50 Episodes with 101 media objects in 20.859 s. After declining and then confirming a rebuild, 51 Episodes with 103 objects published in 22.556 s. Both feeds had the expected GUIDs at their respective sizes. The last audio, artwork and credit matched. The first Show still served its original content. |
+| 8. Outgoing transfer | Two Shows on one disposable workers.dev installation exercised M4A and AAC delivery, private import, duplicate upload prevention, manual publication and GUID preservation. Forwarding kept old media available and blocked edits. Cancellation restored the feed. Restart and retirement left the old feed at 404. |
+
+Both [automated Cloudflare runs](#automated-cloudflare-test) passed sequentially and verified removal of their Workers, Durable Object namespaces and buckets. Local integration passed at 101 and 1,000 Episodes (385 and 2,183 assertions), including stale approval rejection and exact 301 Location checks. Independent installations and live custom-domain forwarding rules remain outside this trial. Follow the [isolated migration procedure](#podcast-migration) before relying on those routes.
+
+### 9. Usage and cost
+
+The retained installation held 50 management objects (1,501,699,253 bytes) and 40 delivery objects (1,498,344,647 bytes). At constant size this represents about 3 GB-month, or 30% of the [R2 Standard monthly storage allowance](https://developers.cloudflare.com/r2/pricing/). Include retained recovery objects when planning capacity.
+
+Cloudflare Analytics for this installation from December 26 at 17:35 to December 27 at 17:30 JST reported 1,168 Worker invocations, 889 Durable Object invocations and 2,205 R2 operations. All observed invocations had success status. R2 returned 1,671 successful responses, 510 responses with 404 and 24 with 400. All 400 responses concerned one key outside the expected Show paths. The source was undetermined.
+
+At that rate, 30 days would yield about 66,000 R2 operations. The observed workload fits the published [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and R2 free request allowances in isolation. Analytics can be sampled. Traffic, other account usage and storage growth can change the result. The billing API returned 403, so actual charges remain unverified.
+
+### Release assessment
+
+**Pass for fresh v0.5.0 installations.** The [release criteria](../AGENTS.md#development-and-release-decisions) are met for the tested scope. All 242 automated tests passed (43 domain, 102 CLI, 90 management and 7 delivery), along with type checking, three Worker dry-run builds and the integration runs above. No unresolved P0 or P1 finding was identified.
+
+The [Episode metadata review](designs/reviews/episode-metadata/2026-12-26_DRIFT_REPORT.md) assessed an earlier revision. Commit `e445772` fixed H1 before tagging. [Regression tests](../packages/worker/test/publication.test.ts) cover withdrawal and deletion of uncommitted public copies after interruption. The short cache delay observed in exercise 5 cleared on recheck. Keep the [fresh installation requirement](release-notes.md#castloop-v050) in force. Older databases cannot be upgraded or restored into this version.
+
 ## Episode metadata verification on 2026-12-26
 
 On the protocol 4 branch, the domain, CLI, management and delivery suites passed (43, 99, 83 and 7 tests). Type checking and all three Worker bundle checks passed. The local integration suite ran two scenarios with 261 assertions. Its 36-Episode import used distinct Episode and Show images, retried interrupted registration, checked private media before publication, then cleared and restored artwork while keeping audio accessible.
