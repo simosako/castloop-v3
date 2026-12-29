@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { importDescription, readImportFeed, inspectFeedEpisode } from "../src";
+import { importDescription, readImportFeed, readVerificationFeed, inspectFeedEpisode } from "../src";
 
 test("preserves RSS identifiers, attributes, item order, categories and both duplicate positions", () => {
   const xml = `<rss><channel><title>Show</title><itunes:category text="Arts"><itunes:category text="Books"/></itunes:category>
@@ -49,4 +49,40 @@ test("credits prefer safe names within their scope and never include excluded ad
   expect(input.show.author).toBe("channel");
   expect(input.episodes[0].metadata.author).toBe("item");
   expect(input.notices[0].code).toBe("author_conflict");
+});
+
+test("readVerificationFeed extracts GUIDs, permalink flags, pubDate instants, and enclosure attributes", () => {
+  const xml = `<rss version="2.0"><channel><title>Verify Show</title>
+    <item>
+      <title>Ep 1</title>
+      <guid isPermaLink="false">ep-guid-1</guid>
+      <pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example/ep1.mp3" length="12345" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Ep 2</title>
+      <guid>https://old.example/ep2</guid>
+      <pubDate>Wed, 25 Mar 2020 07:00:00 +0900</pubDate>
+      <enclosure url="https://cdn.example/ep2.m4a" length="67890" type="audio/x-m4a"/>
+    </item>
+  </channel></rss>`;
+  const feed = readVerificationFeed(xml);
+  expect(feed.title).toBe("Verify Show");
+  expect(feed.items).toHaveLength(2);
+  expect(feed.items[0]).toEqual({
+    position: 1,
+    title: "Ep 1",
+    guid: "ep-guid-1",
+    is_permalink: false,
+    pub_date_raw: "Tue, 24 Mar 2020 22:00:00 GMT",
+    pub_date_ms: Date.UTC(2020, 2, 24, 22, 0, 0),
+    enclosure: { url: "https://cdn.example/ep1.mp3", length: 12345, type: "audio/mpeg" },
+  });
+  expect(feed.items[1]).toMatchObject({
+    position: 2,
+    guid: "https://old.example/ep2",
+    is_permalink: true,
+    pub_date_ms: Date.UTC(2020, 2, 24, 22, 0, 0),
+    enclosure: { url: "https://cdn.example/ep2.m4a", length: 67890, type: "audio/x-m4a" },
+  });
 });

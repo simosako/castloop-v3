@@ -12,7 +12,7 @@ Run each command separately. Replace bracketed names with your own values. An RS
 
 ## Prepare a podcast from another host
 
-In a fresh directory, run the following with your public RSS URL and the IANA timezone you want to use.
+You can run `castloop import` directly inside an existing configured workspace (Castloop allocates a non-colliding Show ID and prevents accidental `castloop push` on the in-progress import), or in a fresh offline directory and link it with `--workspace <configured-workspace>`:
 
 ```sh
 castloop import https://example.org/podcast/rss --timezone Asia/Tokyo
@@ -35,7 +35,7 @@ Keep the source unchanged during preparation. Repeat the same import command aft
 
 ### Register and publish
 
-Stay in the import directory. If it has no `.castloop/config.toml`, run `castloop init` here. Use the `castloop config set` commands and credential instructions in [installation step 5](installation.md#5-configure-a-cli-workspace). Keep the inventory, RSS and upload journal together. The journal binds the import to this installation.
+Stay in the import directory. If you prepared the import in a separate offline directory without `.castloop/config.toml`, pass `--workspace <configured-workspace>` to link the non-secret installation configuration automatically (or run `castloop init` and `castloop config set` manually). Keep the inventory, RSS and upload journal together. The journal binds the import to this installation.
 
 **Keep the Show unpublished until verification succeeds.** Publishing during upload can expose an incomplete archive.
 
@@ -50,12 +50,13 @@ Once you have verified the archive and decided to publish, run these commands se
 
 ```sh
 castloop show publish <show-id>
+castloop import verify --json
 castloop check --show <show-id> --delivery
 ```
 
 A batch requiring more than 101 copies including artwork triggers a confirmation for a full rebuild. Keep the CLI connected. Expect downtime after reset. On interruption use `castloop recover <show-id> --rebuild` to start over. For [recovery](#retry-delivery-or-rebuild-from-current-data), check the hold and allowed actions before retrying.
 
-Compare GUIDs, publication dates, Episode and season numbers, descriptions and enclosure lengths with the source. Test the artwork and playback in a podcast app. Only then configure a permanent feed redirect at the previous host. Castloop never changes the previous hosting account.
+`castloop import verify` automatically compares the saved old RSS (or `--old <path-or-url>`) against the live Castloop feed (or `--new <url>`), checking Episode counts, exact `<guid>` and `isPermaLink` preservation, `<pubDate>` instants, enclosure MIME types and byte lengths, and HTTP `206` Range probes (`--sample <count|all>`). Test the artwork and playback in a podcast app. Only then configure a permanent feed redirect at the previous host. Castloop never changes the previous hosting account.
 
 ## Move to another podcast host
 

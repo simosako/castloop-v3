@@ -16,7 +16,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
   const previews: Record<string, unknown>[] = [], events: Record<string, unknown>[] = [];
   try {
   if (!Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(days * 86400000) || (onlyShow !== undefined && !showIdPattern.test(onlyShow))) throw new UsageError("Cleanup requires a positive integer number of days and a valid show ID");
-  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
+  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
   if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });

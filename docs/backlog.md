@@ -25,14 +25,16 @@ Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-29-setup
 - **One-command setup & update script (`scripts/setup.ts` / `bun run setup`)**: Promote the `cf` CLI provisioning flow from `scripts/live/cloud.ts` into a user-facing setup tool that auto-detects the Cloudflare Account ID, derives Worker/bucket names from a single prefix with collision checks, creates R2 buckets (verifying `r2.dev` is disabled and configuring the 7-day incomplete-multipart lifecycle rule), automatically issues least-privilege R2 S3 credentials for CLI and Copier via `cf accounts tokens create` (with a manual-input fallback), generates `ADMIN_TOKEN`, deploys the 3 Workers in dependency order (`placeholder` → `copier` → `management` → `delivery`), verifies the `401` auth check, configures the local CLI workspace/credentials, prints the delivery base URL and supports `--update` for redeployments.
 - **Lifecycle agent skills**: Add `skills/castloop-setup/SKILL.md`, `skills/castloop-onboarding/SKILL.md` and `skills/castloop-migrate/SKILL.md` alongside the existing operational skill (`skills/castloop/SKILL.md`), with explicit user confirmation gates for authentication, billing/free-tier awareness, destructive actions, >101-copy rebuilds and publication.
 
-### Phase 2: CLI UX improvements (Planned, no protocol changes)
+### Phase 2: CLI UX improvements (Completed, no protocol changes)
 
-- Display ready-to-subscribe feed URLs (storing or resolving the delivery base URL).
-- Support per-installation / per-profile credential storage in `credentials.toml` to prevent collisions across test and production environments.
-- Omit `<show>` when the workspace contains a single Show.
-- Add interactive / one-shot `show create` and `episode create` workflows that absorb expected intermediate exit-code-2 steps.
-- Allow RSS import directly within or linked to an existing configured workspace, and add `castloop import verify` to compare old vs. new RSS feeds (GUIDs, counts, dates, enclosure sizes, 206 Range checks).
-- Include copy-pasteable `ffmpeg` / `magick` conversion hints when media validation fails.
+Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-29-cli-ux-improvements/`, main specs in `openspec/specs/cli-workspace-and-profiles/spec.md`, `openspec/specs/cli-guided-creation/spec.md`, `openspec/specs/cli-import-workflow/spec.md`, `openspec/specs/installation-setup/spec.md`, and `openspec/specs/agent-skills/spec.md`).
+
+- Display ready-to-subscribe feed URLs (`delivery_base` in `.castloop/config.toml` / `.castloop/installation.json`, authoritative server `delivery_base` in `check` and `delivery migrate`/`rollback`, and `Feed URL` / `feed_url` output across Show and check commands).
+- Support per-installation / per-profile credential storage (`[profiles.<name>]`) in `credentials.toml` selected by `--profile`, `CASTLOOP_PROFILE`, or `.castloop/config.toml` `profile` with strict isolation, non-secret `castloop auth list`, and automatic per-prefix profile wiring in `bun run setup`.
+- Omit `<show>` when the workspace contains a single Show across Show, Episode, recovery, redirect, and delivery commands.
+- Add interactive / one-shot `castloop show create` and `castloop episode create` workflows that validate inputs upfront, absorb expected intermediate exit-code-2 steps, and keep `publish = false`.
+- Allow RSS import directly within an existing configured workspace (with accidental-push protection) or linked via `--workspace <path>`, and add `castloop import verify` to compare old vs. new RSS feeds (counts, GUIDs/isPermaLink, dates, enclosure sizes/types, and HTTP 206 Range probes).
+- Include shell-safe, copy-pasteable `ffmpeg` / `magick` conversion hints when media validation fails (pointing to saved `.original` files during imports).
 
 ### Phase 3: Custom domain automation (Planned)
 

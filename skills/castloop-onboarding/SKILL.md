@@ -9,95 +9,79 @@ Use this skill in an already-configured Castloop workspace to create a new Show 
 
 ## Prerequisites
 
-1. Verify the workspace is configured by running `castloop show list --json`.
-2. Read `<workspace>/.castloop/installation.json` (if present) so you know the `delivery_base` URL for the final feed handoff.
+1. Verify the workspace is configured by running `castloop show list --json` (and `castloop auth list --json` if troubleshooting credentials).
+2. In a workspace with a single Show, `<show-id>` can be omitted on Show and Episode commands; when multiple Shows exist, pass `<show-id>` explicitly.
 
 ## Confirmation gates
 
 Always obtain explicit user approval before:
-- Running `castloop show publish <show-id>` (makes the Show feed publicly accessible).
-- Running `castloop episode publish <show-id> <episode-id>` or `castloop episode schedule ...` without `--dry-run` (publishes or schedules audio for listeners).
-- Running local media conversion commands that write new files to disk.
+- Running `castloop show publish` (makes the Show feed publicly accessible).
+- Running `castloop episode publish ...` or `castloop episode schedule ...` without `--dry-run` (publishes or schedules audio for listeners).
+- Running local `ffmpeg` or `magick` media conversion commands that write new files to disk.
 
 ## Step-by-step workflow
 
-### 1. Gather Show details and validate media up front
+### 1. Gather Show details and validate inputs
 
 Collect from the user:
-- Show title, description, website link (HTTPS), language (BCP 47, e.g. `ja` or `en`), `explicit` (`true`/`false`), author, owner name/email, IANA timezone (e.g. `Asia/Tokyo`).
-- Primary category (and optional subcategory): validate exact spelling against [apple-categories.json](../../packages/domain/src/apple-categories.json).
-- Cover artwork file and first Episode audio file.
+- Show title, description, website link (HTTPS), language (BCP 47, e.g. `ja` or `en`), `explicit` (`true`/`false`), author, optional owner name/email, IANA timezone (e.g. `Asia/Tokyo`).
+- Primary category (and optional subcategory): validate exact spelling against [apple-categories.json](../../packages/domain/src/apple-categories.json) (`Name` or `Name:Subcategory`).
+- Cover artwork file (square 1400–3000 px RGB JPEG/PNG without transparency) and first Episode audio file (MP3, M4A AAC, or ADTS AAC).
 
-Check media requirements before uploading:
-- **Cover artwork**: JPEG or PNG, square 1400–3000 px per side, RGB, **no transparency** (alpha channel), and filename extension matching `artwork` in `show.toml`.
-  - If invalid (e.g. transparent PNG or non-square/wrong size), propose a local conversion command and ask before running it:
-    ```sh
-    magick input.png -background white -alpha remove -alpha off -colorspace sRGB -resize 1400x1400^ -gravity center -extent 1400x1400 cover.jpg
-    ```
-- **Audio**: MP3, M4A (AAC), or ADTS AAC (delivered without transcoding).
-  - If the user has WAV/FLAC/other formats, propose an `ffmpeg` conversion command:
-    ```sh
-    ffmpeg -i input.wav -c:a aac -b:a 128k -movflags +faststart episode01.m4a
-    ```
+### 2. Create the Show and upload cover in one unpublished step
 
-### 2. Create the Show and upload cover artwork
+Run `castloop show create` (validates metadata and cover locally before making any writes, absorbs expected intermediate missing-cover steps, and leaves `publish = false`):
 
-1. Create a new draft Show:
-   ```sh
-   castloop show new
-   ```
-   Capture the generated `<show-id>`.
-2. Update `<show-id>/show.toml` with the collected metadata (ensuring `artwork` extension matches the cover file, e.g. `cover.jpg` or `cover.png`).
-3. Push metadata:
-   ```sh
-   castloop push
-   ```
-   **Important**: Expect **exit code 2** here because the cover image is not uploaded yet. Inspect the reported issues—do not treat missing-cover exit code 2 as a fatal error. Fix any other validation issues before proceeding.
-4. Upload cover artwork:
-   ```sh
-   castloop show upload-cover <show-id> <cover-file>
-   ```
-5. Check readiness with `castloop show info <show-id> --json`.
-6. **Confirmation gate**: summarize the Show metadata and cover details and ask for explicit approval before enabling Show publication:
-   ```sh
-   castloop show publish <show-id>
-   ```
+```sh
+castloop show create \
+  --title "<title>" \
+  --description "<description>" \
+  --website "https://..." \
+  --language "ja" \
+  --author "<author>" \
+  --category "<Category[:Subcategory]>" \
+  --timezone "Asia/Tokyo" \
+  --explicit false \
+  --cover /path/to/cover.jpg \
+  --json
+```
 
-### 3. Create, upload, preview, and publish the first Episode
+- If cover validation fails (exit code 2), the CLI prints a tailored, copy-pasteable `magick` command. **Confirmation gate**: show the command to the user and ask approval before running it, then re-run `castloop show create` with the converted file.
+- For manual TOML editing instead of one-shot flags, `castloop show new` -> edit -> `castloop push` -> `castloop show upload-cover` remains supported.
+- **Confirmation gate**: summarize the created Show metadata, cover details, and expected feed URL (`data.feed_url`) and ask for explicit approval before enabling Show publication:
+  ```sh
+  castloop show publish
+  ```
+  (Pass `<show-id>` explicitly if the workspace has multiple Shows.)
 
-1. Create the draft Episode:
+### 3. Create, preview, and publish the first Episode
+
+1. Create the Episode and upload audio (and optional Episode-specific `--cover`) in one unpublished step (`publish = false`, exit code 0):
    ```sh
-   castloop episode new <show-id>
+   castloop episode create \
+     --title "<episode-title>" \
+     --description "<episode-description>" \
+     --audio /path/to/episode.m4a \
+     --json
    ```
-   Capture `<episode-id>`.
-2. Edit `<show-id>/<episode-id>/episode.toml` with the Episode title, description, `explicit`, optional Episode-specific `author` (omit to inherit from Show), and optional `publish_at` if scheduling.
-3. Push metadata:
+   - If audio or cover validation fails (exit code 2), the CLI prints a tailored `ffmpeg` or `magick` command. **Confirmation gate**: ask approval before running local conversion commands, then re-run `castloop episode create`.
+   - Capture `<episode-id>` from `data.episode_id`.
+2. Preview publication or schedule:
    ```sh
-   castloop push
+   castloop episode publish <episode-id> --dry-run --json
    ```
-   **Important**: Expect **exit code 2** while audio and publication date are still missing. Confirm no unexpected metadata errors exist.
-4. Upload audio:
-   ```sh
-   castloop episode upload-audio <show-id> <episode-id> <audio-file>
-   ```
-   (Exit code 2 is also expected if no release date is set yet.)
-   If the user wants Episode-specific artwork, upload it with `castloop episode upload-cover <show-id> <episode-id> <image> --if-hash <sha256> --json` using the fresh `data.sha256` from `castloop episode info <show-id> <episode-id> --json`.
-5. Preview publication or schedule:
-   ```sh
-   castloop episode publish <show-id> <episode-id> --dry-run --json
-   ```
-   (Or `castloop episode schedule <show-id> <episode-id> --at <YYYY-MM-DDTHH:MM:SS> --dry-run --json` for a future release.)
+   (Or `castloop episode schedule <episode-id> --at <YYYY-MM-DDTHH:MM:SS> --dry-run --json` for a future release; prefix `<show-id>` when multiple Shows exist.)
    Inspect the resolved UTC timestamp and issues.
-6. **Confirmation gate**: present the dry-run summary to the user and obtain explicit approval before executing the exact same command without `--dry-run`.
+3. **Confirmation gate**: present the dry-run summary to the user and obtain explicit approval before executing the exact same command without `--dry-run`.
 
 ### 4. Verify live delivery and hand off the feed URL
 
 1. Run delivery verification:
    ```sh
-   castloop check --show <show-id> --delivery --json
+   castloop check --delivery --json
    ```
-   Confirm the RSS feed and HTTP `206` audio range check pass.
-2. Share the public feed URL (`<delivery_base>/<show-id>/feed.xml`) so the user can test it in a podcast app. See [getting-started](../../docs/getting-started.md) for reference.
+   Confirm the RSS feed, `feed_url`, and HTTP `206` audio range check pass.
+2. Share the ready-to-subscribe `feed_url` (`<delivery_base>/<show-id>/feed.xml`) reported by `castloop check` / `castloop show info` so the user can test it in a podcast app. See [getting-started](../../docs/getting-started.md) for reference.
 
 ## Secret hygiene
 

@@ -52,6 +52,51 @@ export async function reservedDraftIds(root: string, showId?: string): Promise<S
   return ids;
 }
 
+export async function resolveWorkspaceShows(root: string): Promise<string[]> {
+  const shows = new Set<string>();
+  try {
+    const entries = await readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !showIdPattern.test(entry.name)) continue;
+      try {
+        await readFile(join(root, entry.name, "show.toml"));
+        shows.add(entry.name);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  try {
+    const raw: unknown = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const state = raw as { version?: unknown; shows?: Record<string, { files?: Record<string, { deleted?: unknown }> }> };
+      if (state.version === 1 && state.shows && typeof state.shows === "object") {
+        for (const [id, entry] of Object.entries(state.shows)) {
+          if (showIdPattern.test(id) && entry?.files?.["show.toml"]?.deleted !== true) shows.add(id);
+        }
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return [...shows].sort();
+}
+
+export async function resolveShowId(root: string, explicitShow?: string): Promise<string> {
+  if (explicitShow !== undefined) {
+    if (!showIdPattern.test(explicitShow)) throw new UsageError("Invalid show ID");
+    return explicitShow;
+  }
+  const shows = await resolveWorkspaceShows(root);
+  if (shows.length === 1) return shows[0]!;
+  if (shows.length === 0) {
+    throw new UsageError("No Show found in workspace; specify <show> or run castloop show new / castloop show create / castloop pull");
+  }
+  throw new UsageError(`Multiple Shows found in workspace (${shows.join(", ")}); specify <show>`);
+}
+
 export async function newShow(root: string, generate: () => string = () => newId("show")): Promise<string> {
   await assertWorkspace(root);
   const reserved = await reservedDraftIds(root);

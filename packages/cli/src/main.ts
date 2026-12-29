@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 import { registerRedirects } from "./redirect";
 import {recoveryCommand} from "./restore";
+import { registerCreateCommands } from "./create";
 import { finishSubmission, localRecovery, printSubmission, registerManagement, printFailure } from "./management";
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
-import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, savePendingOperation } from "./workspace";
-import { credentialsDirectory, promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "./config";
+import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
+import { credentialsDirectory, feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, resolveDeliveryBase, resolveProfile, setConfigValue, setSecret } from "./config";
 import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
 import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
 import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
@@ -24,7 +25,7 @@ program.hook("preAction", async (_command, action) => {
   const message = "An ID change was interrupted; run castloop operation recover-local before this command";
   const group = action.parent?.name();
   if (action.opts().json && (group === "show" || group === "episode") &&
-      ["new", "info", "update", "publish", "unpublish", "schedule"].includes(action.name())) {
+      ["new", "create", "info", "update", "publish", "unpublish", "schedule"].includes(action.name())) {
     console.log(JSON.stringify({ version: 1, command: group + "." + action.name(), data: null,
       issues: [{ code: "local_recovery_required", message, path: "", severity: "error" }],
       next_action: "castloop operation recover-local", exit_code: 1 }));
@@ -32,10 +33,15 @@ program.hook("preAction", async (_command, action) => {
   else console.error(message);
   throw new CommanderError(1, "castloop.recoveryRequired", message);
 });
-program.command("import <rss-url>").description("Prepare a local podcast import or use import upload to register it privately")
+program.command("import <rss-url> [target]").description("Prepare a local podcast import, upload it privately (import upload), or verify old vs. new RSS (import verify)")
   .option("--verbose", "print each import finding")
   .option("--timezone <zone>", "IANA timezone for Show and Episodes")
   .option("--max-download-bytes <bytes>", "combined download limit (default 64 GiB)")
+  .option("--workspace <path>", "link non-secret installation settings from an existing configured workspace")
+  .option("--show <show>", "show ID for import verify")
+  .option("--old <path-or-url>", "old RSS path or URL for import verify")
+  .option("--new <url>", "new Castloop RSS URL for import verify")
+  .option("--sample <count>", "number of enclosures for HTTP 206 Range checks (default 3, 0 to skip, or 'all')")
   .option("--json", "output a machine-readable report")
   .action(importCommand);
 program.command("init").description("Initialize a local workspace").action(async () => {
@@ -46,14 +52,22 @@ const shows = program.command("show").description("Manage shows");
 registerRedirects(shows);
 shows.command("list").description("List shows discovered in the management bucket").option("--include-deleted", "include deleted shows").option("--json", "output a machine-readable result").action(async (options: { includeDeleted?: boolean; json?: boolean }) => {
   try {
-  const config = await readConfig(process.cwd()), secrets = await readSecrets(credentialsDirectory());
+  const root = process.cwd();
+  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   const result = await fetchShows(config.management_url, secrets.admin_token);
-  const listed = result.shows.filter(show => !show.deleted || options.includeDeleted);
+  const deliveryBase = await resolveDeliveryBase(root, config);
+  const listed = result.shows.filter(show => !show.deleted || options.includeDeleted).map(show => {
+    const feedUrl = !show.deleted ? feedUrlFor(deliveryBase, show.show_id) : null;
+    return feedUrl ? { ...show, feed_url: feedUrl } : show;
+  });
   if (result.issues.length) process.exitCode = 1;
   if (options.json) console.log(JSON.stringify({ version: 1, shows: listed, issues: result.issues, incomplete: result.issues.length > 0, exit_code: process.exitCode ?? 0 }));
   else {
-    for (const show of listed) console.log(`${show.show_id} revision=${show.revision}${show.deleted ? " deleted" : show.restore_hold ? " (restore hold)" : ""}`);
+    for (const show of listed) {
+      const suffix = "feed_url" in show && show.feed_url ? `  ${show.feed_url}` : "";
+      console.log(`${show.show_id} revision=${show.revision}${show.deleted ? " deleted" : show.restore_hold ? " (restore hold)" : ""}${suffix}`);
+    }
     for (const item of result.issues) console.error(`${item.path}: ${item.message}`);
     if (result.issues.length) console.error("Show listing is incomplete.");
   }
@@ -68,37 +82,76 @@ shows.command("new").description("Create a local show draft").option("--json").a
   if (options.json) console.log(JSON.stringify({ version: 1, command: "show.new", data: {show_id: id}, issues: [], next_action: null, exit_code: 0 }));
   else console.log(`Created ${id}/show.toml`);
 });
-shows.command("delete <show>").description("Delete a show and request withdrawal").option("--yes", "confirm deletion").option("--json", "output a machine-readable result").action(async (show: string, options: { yes?: boolean; json?: boolean }) => {
+shows.command("delete [show]").description("Delete a show and request withdrawal").option("--yes", "confirm deletion").option("--json", "output a machine-readable result").action(async (show: string | undefined, options: { yes?: boolean; json?: boolean }) => {
   await deleteEntity(process.cwd(), show, undefined, options.yes, options.json);
 });
-shows.command("upload-cover <show> <path>").description("Inspect and upload show artwork").option("--json", "output a machine-readable result").action(async (show: string, path: string, options: { json?: boolean }) => {
+shows.command("upload-cover <arg1> [arg2]").description("Inspect and upload show artwork").option("--json", "output a machine-readable result").action(async (arg1: string, arg2: string | undefined, options: { json?: boolean }) => {
+  if (arg2 === undefined && showIdPattern.test(arg1) && !(await Bun.file(arg1).exists())) {
+    if (options.json) {
+      process.exitCode = 2;
+      console.log(JSON.stringify({ version: 1, show_id: arg1, episode_id: null, acceptance: "not_submitted", receipt_retained: false, error: { message: "Missing cover image path" }, exit_code: 2 }));
+      return;
+    }
+    throw new UsageError("Missing cover image path");
+  }
+  const [show, path] = arg2 !== undefined ? [arg1, arg2] : [undefined, arg1];
   await uploadCover(process.cwd(), show, path, options.json);
 });
 const episodes = program.command("episode").description("Manage episodes");
 registerManagement(shows, episodes);
-episodes.command("new <show>").description("Create a local episode draft").option("--json").action(async (show: string, options: {json?: boolean}) => {
+registerCreateCommands(shows, episodes);
+episodes.command("new [show]").description("Create a local episode draft").option("--json").action(async (explicitShow: string | undefined, options: {json?: boolean}) => {
+  const show = await resolveShowId(process.cwd(), explicitShow);
   const id = await newEpisode(process.cwd(), show);
   if (options.json) console.log(JSON.stringify({ version: 1, command: "episode.new", data: {show_id: show, episode_id: id}, issues: [], next_action: null, exit_code: 0 }));
   else console.log(`Created ${show}/${id}/episode.toml`);
 });
-episodes.command("upload-cover <show> <episode> <path>").option("--if-hash <sha256>").option("--json")
-  .action(async (show:string,episode:string,path:string,opts:{json?:boolean;ifHash?:string}) =>
-    uploadCover(process.cwd(),show,path,opts.json,episode,opts.ifHash));
-episodes.command("upload-audio <show> <episode> <path>").description("Inspect and upload episode audio").option("--json", "output a machine-readable result").action(async (show: string, episode: string, path: string, options: { json?: boolean }) => {
+episodes.command("upload-cover <arg1> <arg2> [arg3]").option("--if-hash <sha256>").option("--json")
+  .action(async (arg1: string, arg2: string, arg3: string | undefined, opts: {json?: boolean; ifHash?: string}) => {
+    const [show, episode, path] = arg3 !== undefined ? [arg1, arg2, arg3] : [undefined, arg1, arg2];
+    return uploadCover(process.cwd(), show, path, opts.json, episode, opts.ifHash);
+  });
+episodes.command("upload-audio <arg1> <arg2> [arg3]").description("Inspect and upload episode audio").option("--json", "output a machine-readable result").action(async (arg1: string, arg2: string, arg3: string | undefined, options: { json?: boolean }) => {
+  const [show, episode, path] = arg3 !== undefined ? [arg1, arg2, arg3] : [undefined, arg1, arg2];
   await uploadAudio(process.cwd(), show, episode, path, options.json);
 });
-episodes.command("delete <show> <episode>").description("Delete an episode and request withdrawal").option("--yes", "confirm deletion").option("--json", "output a machine-readable result").action(async (show: string, episode: string, options: { yes?: boolean; json?: boolean }) => {
+episodes.command("delete <arg1> [arg2]").description("Delete an episode and request withdrawal").option("--yes", "confirm deletion").option("--json", "output a machine-readable result").action(async (arg1: string, arg2: string | undefined, options: { yes?: boolean; json?: boolean }) => {
+  const [show, episode] = arg2 !== undefined ? [arg1, arg2] : [undefined, arg1];
   await deleteEntity(process.cwd(), show, episode, options.yes, options.json);
 });
 program.command("config").description("Manage nonsecret workspace settings").command("set <key> <value>").action(async (key: string, value: string) => {
   await setConfigValue(process.cwd(), key, value);
   console.log(`Updated ${key}.`);
 });
-program.command("auth").description("Manage user credentials").command("set <name>").action(async (name: string) => {
+const auth = program.command("auth").description("Manage user credentials");
+auth.command("set <name>").option("--profile <name>", "credential profile name (defaults to workspace profile or legacy top-level)").action(async (name: string, options: { profile?: string }) => {
   if (!["admin_token", "r2_access_key_id", "r2_secret_access_key"].includes(name)) throw new UsageError("Unknown credential name");
-  const value = await promptSecret(name);
-  await setSecret(credentialsDirectory(), name, value);
-  console.log(`Saved ${name}.`);
+  let workspaceConfig;
+  try { workspaceConfig = await readConfig(process.cwd()); } catch { workspaceConfig = undefined; }
+  const profile = resolveProfile(workspaceConfig, process.env, options.profile);
+  const value = await promptSecret(profile ? `${name} (${profile})` : name);
+  await setSecret(credentialsDirectory(), name, value, profile);
+  console.log(profile ? `Saved ${name} for profile ${profile}.` : `Saved ${name}.`);
+});
+auth.command("list").description("List configured credential profiles without displaying secret values").option("--json", "output a machine-readable result").action(async (options: { json?: boolean }) => {
+  let workspaceConfig;
+  try { workspaceConfig = await readConfig(process.cwd()); } catch { workspaceConfig = undefined; }
+  const activeProfile = resolveProfile(workspaceConfig, process.env);
+  const listed = await listSecretProfiles(credentialsDirectory());
+  if (options.json) {
+    console.log(JSON.stringify({ version: 1, active_profile: activeProfile ?? null, legacy: listed.legacy, profiles: listed.profiles, exit_code: 0 }));
+    return;
+  }
+  if (!listed.legacy && !listed.profiles.length) {
+    console.log("No saved credentials.");
+    return;
+  }
+  if (listed.legacy) {
+    console.log(`${activeProfile === undefined ? "* " : "  "}(default)  ${listed.legacy.join(", ")}`);
+  }
+  for (const profile of listed.profiles) {
+    console.log(`${activeProfile === profile.name ? "* " : "  "}${profile.name}  ${profile.keys.join(", ")}`);
+  }
 });
 program.command("pull").description("Fetch accepted TOML metadata without downloading media").option("--show <show>", "show ID; omit to discover shows").option("--json", "output a machine-readable result").action(async (options: { show?: string; json?: boolean }) => {
   const reports: Record<string, unknown>[] = [];
@@ -106,7 +159,7 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
   if (options.show !== undefined && !showIdPattern.test(options.show)) throw new UsageError("Invalid show ID");
   const root = process.cwd();
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Configure the management URL and token");
   if (options.show) await requireGuards(config.management_url,secrets.admin_token,options.show);
   {
@@ -160,18 +213,18 @@ program.command("cleanup").description("Preview or remove old unreferenced priva
     }
     await cleanupShows(process.cwd(), Number(options.olderThan), options.show, options.apply, options.yes, options.json);
   });
-program.command("restore <show>").description("Inspect, start or undo SQLite point-in-time recovery").option("--time <iso>").option("--bookmark <bookmark>").option("--get-bookmark").option("--status").option("--cancel").option("--undo").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore",options));
-program.command("restore-resume <show>").description("Verify and rebuild after a rewind").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore-resume",options));
-program.command("recover <show>").description("Retry delivery from current intent").option("--episode <episode>").option("--rebuild","Clear and rebuild all public media").option("--yes").option("--json").action(async (show:string,options:{episode?:string;rebuild?:boolean;json?:boolean;yes?:boolean})=>{
+program.command("restore [show]").description("Inspect, start or undo SQLite point-in-time recovery").option("--time <iso>").option("--bookmark <bookmark>").option("--get-bookmark").option("--status").option("--cancel").option("--undo").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore",options));
+program.command("restore-resume [show]").description("Verify and rebuild after a rewind").option("--yes").option("--json").action((show,options)=>recoveryCommand(show,"restore-resume",options));
+program.command("recover [show]").description("Retry delivery from current intent").option("--episode <episode>").option("--rebuild","Clear and rebuild all public media").option("--yes").option("--json").action(async (show:string|undefined,options:{episode?:string;rebuild?:boolean;json?:boolean;yes?:boolean})=>{
   if(options.rebuild && options.episode) throw new UsageError("Choose --rebuild or --episode");
   if(options.rebuild) return recoveryCommand(show,"recover",options);
   await recoverShow(process.cwd(), show, options.episode, options.json);
 });
 const delivery = program.command("delivery").description("Manage per-show delivery origins");
-delivery.command("migrate <show>").requiredOption("--to <origin>", "configured HTTPS delivery origin").option("--yes", "confirm migration without a prompt").option("--json", "output a machine-readable result")
-  .action(async (show: string, options: { to: string; yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, options.to, options.yes, options.json));
-delivery.command("rollback <show>").option("--yes", "confirm rollback without a prompt").option("--json", "output a machine-readable result")
-  .action(async (show: string, options: { yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, undefined, options.yes, options.json));
+delivery.command("migrate [show]").requiredOption("--to <origin>", "configured HTTPS delivery origin").option("--yes", "confirm migration without a prompt").option("--json", "output a machine-readable result")
+  .action(async (show: string | undefined, options: { to: string; yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, options.to, options.yes, options.json));
+delivery.command("rollback [show]").option("--yes", "confirm rollback without a prompt").option("--json", "output a machine-readable result")
+  .action(async (show: string | undefined, options: { yes?: boolean; json?: boolean }) => changeDelivery(process.cwd(), show, undefined, options.yes, options.json));
 program.command("push").description("Upload changed TOML metadata").option("--show <show>", "show ID").option("--yes", "confirm a show stop").option("--force", "withdraw published Episodes moved into the future").option("--json", "output a machine-readable result").action(async (options: { show?: string; force?: boolean; yes?: boolean; json?: boolean }) => {
   const reports: Record<string, unknown>[] = [], normalizations: { path: string; timezone: string; backup: string | null }[] = [], idChanges: { show_id: string; old_episode_id: string; new_episode_id: string; backup: string }[] = [];
   const showIdChanges: { old_show_id: string; new_show_id: string; backups: string[] }[] = [];
@@ -188,7 +241,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
   const plans = await planMetadataPush(root, options.show);
   await assertNoPendingOperations(root, plans.filter(plan => plan.show || plan.episodes.length).map(plan => plan.showId));
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Configure the management URL and token");
   await requireGuards(config.management_url,secrets.admin_token);
   let failures = 0;

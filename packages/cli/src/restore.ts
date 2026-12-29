@@ -3,6 +3,7 @@ import { managementRequest, requireGuards } from "./api";
 import { readConfig, readSecrets, credentialsDirectory } from "./config";
 import { confirmAction, CancelledOperation } from "./operations";
 import { UsageError } from "./errors";
+import { resolveShowId } from "./workspace";
 
 type Options = {
   approved?: { revision:number; copies:number; episodes:string[] };
@@ -15,10 +16,11 @@ type Options = {
   cancel?: boolean;
   getBookmark?: boolean;
 };
-export async function recoveryCommand(show: string, mode: "restore" | "restore-resume" | "recover", options: Options) {
-  if (!showIdPattern.test(show)) throw new UsageError("Invalid Show ID");
-  const { management_url: url } = await readConfig(process.cwd());
-  const { admin_token: token } = await readSecrets(credentialsDirectory());
+export async function recoveryCommand(explicitShow: string | undefined, mode: "restore" | "restore-resume" | "recover", options: Options) {
+  const show = await resolveShowId(process.cwd(), explicitShow);
+  const config = await readConfig(process.cwd());
+  const url = config.management_url;
+  const { admin_token: token } = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!url || !token) throw Error("Configure the management URL and admin token");
   await requireGuards(url, token, show);
   const post = async (route: string, input: object) => {

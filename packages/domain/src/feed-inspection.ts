@@ -1,6 +1,6 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { importDescription } from "./html";
-import { rssPublicationTime } from "./time";
+import { resolvePublicationTime, rssPublicationTime } from "./time";
 
 type Element = Record<string, unknown>;
 function element(value: unknown): Element {
@@ -133,4 +133,64 @@ export function readImportFeed(xml: string, timezone: string) {
     }
   });
   return { show, cover, notices, warnings, episodes };
+}
+
+export interface VerificationFeedItem {
+  position: number;
+  title?: string;
+  guid?: string;
+  is_permalink: boolean;
+  pub_date_raw?: string;
+  pub_date_ms: number | null;
+  enclosure: {
+    url?: string;
+    length: number | null;
+    type?: string;
+  };
+}
+
+export interface VerificationFeed {
+  title?: string;
+  items: VerificationFeedItem[];
+}
+
+export function readVerificationFeed(xml: string): VerificationFeed {
+  const { channel, items } = readChannel(xml);
+  const parsedItems: VerificationFeedItem[] = items.map((item, index) => {
+    const guidRaw = raw(item.guid).trim();
+    const guid = guidRaw || undefined;
+    const attr = text(element(item.guid)["@_isPermaLink"])?.toLowerCase();
+    const is_permalink = !!guid && attr !== "false";
+    const pub_date_raw = text(item.pubDate);
+    let pub_date_ms: number | null = null;
+    if (pub_date_raw) {
+      try {
+        pub_date_ms = resolvePublicationTime(rssPublicationTime(pub_date_raw, "UTC"), "UTC");
+      } catch {
+        const fallback = Date.parse(pub_date_raw);
+        if (Number.isFinite(fallback)) pub_date_ms = fallback;
+      }
+    }
+    const enc = element(item.enclosure);
+    const lengthRaw = text(enc["@_length"]);
+    const length = lengthRaw && /^\d+$/.test(lengthRaw) && Number.isSafeInteger(Number(lengthRaw))
+      ? Number(lengthRaw) : null;
+    return {
+      position: index + 1,
+      title: text(item.title) ?? text(item["itunes:title"]),
+      guid,
+      is_permalink,
+      pub_date_raw,
+      pub_date_ms,
+      enclosure: {
+        url: text(enc["@_url"]),
+        length,
+        type: text(enc["@_type"]),
+      },
+    };
+  });
+  return {
+    title: text(channel.title) ?? text(channel["itunes:title"]),
+    items: parsedItems,
+  };
 }

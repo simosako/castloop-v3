@@ -1,18 +1,20 @@
 import { summary, reportIssues, type ImportIssue as Issue } from "./import-diagnostics";
 import { uploadImport } from "./import-upload";
+import { verifyImportCommand } from "./import-verify";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   canonicalToml, audioFilename, audioTypes, checkEpisodeReadiness, checkShowReadiness, episodeIdPattern, episodeSchema,
   newGuid, newId, parseToml, readImportFeed, resolvePublicationTime, showIdPattern, showSchema, stringifyToml,
   type Show,
 } from "@castloop/domain";
+import { readConfig, resolveDeliveryBase, setConfigValue, type ConfigKey } from "./config";
 import { Downloads, limits } from "./download";
 import { UsageError } from "./errors";
 import { inspectAudio, inspectCover } from "./media";
 import { MetadataPreflightError, preflightMetadata } from "./metadata";
-import { installPulledFile } from "./workspace";
+import { initWorkspace, installPulledFile, reservedDraftIds } from "./workspace";
 
 type Asset = { path: string; sha256: string; size: number };
 type Item = { position: number; episode_id: string; guid: string; is_permalink: boolean; toml: string; audio?: Asset; cover?: Asset; same_cover?: string };
@@ -20,7 +22,18 @@ type Inventory = {
   version: 2; source: string; timezone: string; snapshot_sha256: string;
   show_id: string; toml: string; cover?: Asset; items: Item[];
 };
-type Options = { verbose?:boolean; timezone?: string; maxDownloadBytes?: string; json?: boolean; show?: string; delivery?: boolean };
+type Options = {
+  verbose?: boolean;
+  timezone?: string;
+  maxDownloadBytes?: string;
+  json?: boolean;
+  show?: string;
+  delivery?: boolean;
+  workspace?: string;
+  old?: string;
+  new?: string;
+  sample?: string;
+};
 type Feed = ReturnType<typeof readImportFeed>;
 
 function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -32,8 +45,66 @@ function validateZone(zone?: string): asserts zone is string {
   } catch { throw new UsageError("Specify --timezone with a valid IANA name"); }
 }
 
-function inventoryFor(source: string, timezone: string, bytes: Buffer, feed: Feed): Inventory {
-  const show_id = newId("show");
+const linkableConfigKeys: readonly ConfigKey[] = [
+  "management_url",
+  "account_id",
+  "management_bucket",
+  "delivery_bucket",
+  "r2_endpoint",
+  "delivery_base",
+  "profile",
+];
+
+/** Copy non-secret installation configuration from an existing configured workspace without copying secrets. */
+export async function linkWorkspaceConfig(targetRoot: string, sourceWorkspace: string): Promise<void> {
+  const sourcePath = resolve(sourceWorkspace);
+  const targetPath = resolve(targetRoot);
+  if (sourcePath === targetPath) return;
+  let sourceConfig;
+  try { sourceConfig = await readConfig(sourcePath); }
+  catch (error) {
+    throw new UsageError(`Could not read installation configuration from ${sourceWorkspace}: ${message(error)}`);
+  }
+  const deliveryBase = sourceConfig.delivery_base ?? await resolveDeliveryBase(sourcePath, sourceConfig);
+  const mergedSource = { ...sourceConfig, ...(deliveryBase ? { delivery_base: deliveryBase } : {}) };
+  const targetConfigPath = join(targetPath, ".castloop", "config.toml");
+  let existingTarget: Partial<Record<ConfigKey, string>> = {};
+  if (await Bun.file(targetConfigPath).exists()) {
+    existingTarget = await readConfig(targetPath);
+    for (const key of linkableConfigKeys) {
+      if (mergedSource[key] !== undefined && existingTarget[key] !== undefined && existingTarget[key] !== mergedSource[key]) {
+        throw new UsageError(`Target workspace already has conflicting ${key} (${existingTarget[key]}); refusing to overwrite from ${sourceWorkspace}`);
+      }
+    }
+  } else {
+    await initWorkspace(targetPath);
+  }
+  for (const key of linkableConfigKeys) {
+    if (mergedSource[key] !== undefined && existingTarget[key] === undefined) {
+      await setConfigValue(targetPath, key, mergedSource[key]!);
+    }
+  }
+}
+
+async function allocateImportShowId(root: string): Promise<string> {
+  const taken = new Set<string>();
+  try {
+    for (const entry of await readdir(root)) {
+      if (showIdPattern.test(entry)) taken.add(entry);
+    }
+  } catch { /* Directory may not exist yet. */ }
+  try {
+    for (const id of await reservedDraftIds(root)) taken.add(id);
+  } catch { /* Offline directory without state.json yet. */ }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const candidate = newId("show");
+    if (!taken.has(candidate)) return candidate;
+  }
+  throw new Error("Could not allocate an unused show ID for import");
+}
+
+async function inventoryFor(root: string, source: string, timezone: string, bytes: Buffer, feed: Feed): Promise<Inventory> {
+  const show_id = await allocateImportShowId(root);
   const ids = new Set<string>();
   const items = feed.episodes.map((episode, index) => {
     let episode_id = newId("episode");
@@ -70,7 +141,7 @@ async function writeDraft(path: string, data: Record<string, unknown>) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
 }
 
-async function snapshot(dir: string, downloads: Downloads, source?: string, timezone?: string) {
+async function snapshot(root: string, dir: string, downloads: Downloads, source?: string, timezone?: string) {
   const path = join(dir, "inventory.json"), rss = join(dir, "source.xml");
   const save = (plan: Inventory) => installPulledFile(path, Buffer.from(JSON.stringify(plan, null, 2) + "\n"), false);
   const parse = (bytes: Buffer, zone: string) => readImportFeed(new TextDecoder("utf8", { fatal: true }).decode(bytes), zone);
@@ -96,7 +167,7 @@ async function snapshot(dir: string, downloads: Downloads, source?: string, time
   try {
     const bytes = await readFile(temp);
     const feed = parse(bytes, timezone);
-    const plan = inventoryFor(source, timezone, bytes, feed);
+    const plan = await inventoryFor(root, source, timezone, bytes, feed);
     await rename(temp, rss);
     await save(plan);
     return { plan, feed, save };
@@ -115,7 +186,7 @@ export async function prepareImport(root: string, source: string | undefined, op
   // Offline checks and upload only inspect existing files. An archive prepared
   // with a larger download budget must remain verifiable without that option.
   const downloads = new Downloads(preparing ? +max : Number.MAX_SAFE_INTEGER, request);
-  const { plan, feed, save } = await snapshot(join(root, ".castloop", "import"), downloads, source, options.timezone);
+  const { plan, feed, save } = await snapshot(root, join(root, ".castloop", "import"), downloads, source, options.timezone);
   const showId = plan.show_id;
   if (options.show && options.show !== showId) throw new UsageError("Show ID differs from the import");
   function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error",code="import_invalid") {
@@ -149,14 +220,15 @@ export async function prepareImport(root: string, source: string | undefined, op
 
   let failedDownload = false;
   async function media<T extends Awaited<ReturnType<typeof inspectCover | typeof inspectAudio>>>(
-    item: Item | undefined, url: string | undefined, inspect: (path: string) => Promise<T>, name: (facts: T) => string, kind:"audio"|"cover" = item?"audio":"cover",
+    item: Item | undefined, url: string | undefined, inspect: (path: string, displayPath?: string) => Promise<T>, name: (facts: T) => string, kind:"audio"|"cover" = item?"audio":"cover",
   ): Promise<T | undefined> {
     const base = showId + "/" + (item ? item.episode_id + "/" : "");
     const existing = item ? item[kind] : plan.cover;
     const original = join(root, base, kind + ".original");
+    const relativeOriginal = base + kind + ".original";
     try {
       if (existing && retained.has(existing.path)) {
-        const facts = await inspect(join(root, existing.path));
+        const facts = await inspect(join(root, existing.path), existing.path);
         if (facts.sha256 !== existing.sha256 || facts.size !== existing.size || base + name(facts) !== existing.path)
           throw new UsageError("File differs from the verified download. Move it aside and retry import.");
         return facts;
@@ -167,7 +239,7 @@ export async function prepareImport(root: string, source: string | undefined, op
       const temp = join(root, base, "." + crypto.randomUUID() + ".tmp");
       const size = await downloads.receive(url, temp, limits[kind]);
       let facts;
-      try { facts = await inspect(temp); }
+      try { facts = await inspect(temp, relativeOriginal); }
       catch (error) {
         await rename(temp, original);
         throw new UsageError(message(error) + ". Original saved at " + original);
@@ -264,12 +336,54 @@ export async function prepareImport(root: string, source: string | undefined, op
   return { records, audioFiles, coverFiles, cover, plan, issues, total_bytes: downloads.used, exit_code: failedDownload ? 1 : issues.some(i => i.severity === "error") ? 2 : 0 };
 }
 
-export async function importCommand(source: string | undefined, options: Options) {
-  if (source === "upload") return uploadImport(process.cwd(), options);
+export async function importCommand(source: string | undefined, targetOrOptions?: string | Options, maybeOptions?: Options) {
+  const target = typeof targetOrOptions === "string" ? targetOrOptions : undefined;
+  const options: Options = (targetOrOptions && typeof targetOrOptions === "object" ? targetOrOptions : maybeOptions) ?? {};
+  if (source === "verify") {
+    if (options.timezone || options.maxDownloadBytes) {
+      const msg = "Download options cannot be used with import verify";
+      process.exitCode = 2;
+      if (options.json) console.log(JSON.stringify({ version: 1, stage: "import.verify", passed: false, issues: [{ severity: "error", code: "invalid_options", message: msg }], exit_code: 2 }));
+      else console.error(msg);
+      return;
+    }
+    return verifyImportCommand(target, options);
+  }
+  if (target !== undefined) {
+    const msg = `Unexpected argument: ${target}`;
+    process.exitCode = 2;
+    if (options.json) console.log(JSON.stringify({ version: 1, stage: source === "upload" ? "import.upload" : "import", issues: [{ severity: "error", code: "invalid_options", path: "", message: msg }], exit_code: 2 }));
+    else console.error(msg);
+    return;
+  }
+  if (options.old || options.new || options.sample) {
+    const msg = "--old, --new, and --sample can only be used with castloop import verify";
+    process.exitCode = 2;
+    if (options.json) console.log(JSON.stringify({ version: 1, stage: source === "upload" ? "import.upload" : "import", issues: [{ severity: "error", code: "invalid_options", path: "", message: msg }], exit_code: 2 }));
+    else console.error(msg);
+    return;
+  }
+  if (source === "upload") {
+    if (options.workspace) {
+      try { await linkWorkspaceConfig(process.cwd(), options.workspace); }
+      catch (error) {
+        const msg = message(error);
+        const code = error instanceof UsageError ? 2 : 1;
+        process.exitCode = code;
+        if (options.json) console.log(JSON.stringify({ version: 1, stage: "import.upload", issues: [{ severity: "error", code: "workspace_link_failed", path: ".castloop/config.toml", message: msg }], exit_code: code }));
+        else console.error(msg);
+        return;
+      }
+    }
+    return uploadImport(process.cwd(), options);
+  }
   const stage = source === undefined ? "check.local" : "import";
   const issues:Issue[]=[];
   let result;
-  try { result = await prepareImport(process.cwd(),source,options,undefined,issues); }
+  try {
+    if (options.workspace && source !== undefined) await linkWorkspaceConfig(process.cwd(), options.workspace);
+    result = await prepareImport(process.cwd(),source,options,undefined,issues);
+  }
   catch (error) {
     issues.push({severity:"error",code:"import_failed",path:".castloop/import",message:message(error)});
     process.exitCode = error instanceof UsageError ? 2 : 1;

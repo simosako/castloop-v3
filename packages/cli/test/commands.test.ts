@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmod, stat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, stat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { initWorkspace, newEpisode, newShow, savePendingOperation } from "../src/workspace";
-import { setConfigValue } from "../src/config";
+import { setConfigValue, setSecret } from "../src/config";
 import { recordAcceptedOperation } from "../src/metadata";
 import type { MutationV4 as Operation } from "@castloop/domain";
 import { PNG } from "pngjs";
@@ -44,9 +44,12 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
   try {
     expect((await run("--help")).code).toBe(0);
     expect(await run("--version")).toMatchObject({ code: 0, output: "0.5.0\n" });
-    const missing = await run("episode", "new");
+    const missing = await run("episode", "info");
     expect(missing.code).toBe(2);
     expect(missing.error.match(/missing required argument/g)).toHaveLength(1);
+    const missingShow = await run("episode", "new");
+    expect(missingShow.code).toBe(2);
+    expect(missingShow.error).toContain("No Show found in workspace");
     expect((await run("no-such-command")).code).toBe(2);
     expect((await run("init")).code).toBe(0);
     const config = join(root, ".castloop/config.toml");
@@ -1322,5 +1325,153 @@ test("import upload reports unsupported_worker before writing to an old installa
   } finally {
     server.stop(true);
     await rm(root, {recursive:true, force:true});
+  }
+});
+
+test("phase 2 CLI UX: profiles, auth list, feed URLs, single-Show omission, and import verify", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-phase2-cli-"));
+  const xdg = join(root, "xdg");
+  const credDir = join(xdg, "castloop");
+  const showId = "s-01234567";
+  const epId = "e-01234567";
+  const showToml = `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Demo"\ndescription = "About"\nwebsite = "https://example.org"\nlanguage = "ja"\nartwork = "cover.jpg"\ncategories = [{ name = "Technology" }]\nexplicit = false\ntimezone = "UTC"\ntype = "episodic"\n`;
+  const showSha = createHash("sha256").update(showToml).digest("hex");
+  const epToml = `schema_version = 1\nid = "${epId}"\nshow_id = "${showId}"\npublish = true\ntitle = "Ep 1"\ndescription = "Body"\ntimezone = "UTC"\npublished_at = 2020-03-24T22:00:00\nepisode_type = "full"\n`;
+  const epSha = createHash("sha256").update(epToml).digest("hex");
+  const audioBytes = Buffer.alloc(512, 7);
+
+  let serverOrigin = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === `/${showId}/feed.xml`) {
+        const xml = `<rss version="2.0"><channel><title>Demo</title>
+          <item><title>Ep 1</title><guid isPermaLink="false">g-ep1</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+            <enclosure url="${serverOrigin}/${showId}/${epId}/audio.mp3" length="${audioBytes.length}" type="audio/mpeg"/></item>
+        </channel></rss>`;
+        return new Response(xml, { status: 200, headers: { "Content-Type": "application/rss+xml" } });
+      }
+      if (url.pathname === `/${showId}/${epId}/audio.mp3`) {
+        if (req.method === "HEAD") {
+          return new Response(null, { status: 200, headers: { "Content-Length": String(audioBytes.length), "Content-Type": "audio/mpeg" } });
+        }
+        if (req.headers.get("range") === "bytes=0-0") {
+          return new Response(audioBytes.subarray(0, 1), {
+            status: 206,
+            headers: { "Content-Range": `bytes 0-0/${audioBytes.length}`, "Content-Length": "1" },
+          });
+        }
+        return new Response(audioBytes, { status: 200 });
+      }
+      if (req.headers.get("authorization") !== "Bearer prod-secret-token") {
+        return Response.json({ issues: [{ code: "unauthorized", message: "Unauthorized" }] }, { status: 401 });
+      }
+      if (url.pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
+      if (url.pathname === "/v1/shows") {
+        return Response.json({ protocol_version: 4, shows: [{ show_id: showId, revision: 2, deleted: false }], issues: [], incomplete: false, next_cursor: null });
+      }
+      if (url.pathname === `/v1/shows/${showId}/info`) {
+        return Response.json({
+          protocol_version: 4, show_id: showId, revision: 2, publish: true, restore_hold: false, withdrawal: null,
+          sha256: showSha, toml: showToml, feed_url: null,
+          counts: { draft: 0, unpublished: 0, scheduled: 0, publishing: 0, published: 1, error: 0 },
+          next_reservation: null, issues: [],
+        });
+      }
+      if (url.pathname === `/v1/shows/${showId}/episodes`) {
+        return Response.json({
+          protocol_version: 4, show_id: showId, revision: 2, publish: true, restore_hold: false, withdrawal: null,
+          observed_at_ms: Date.now(), next_cursor: null,
+          episodes: [{ episode_id: epId, title: "Ep 1", episode_number: 1, status: "published", published_at_ms: Date.UTC(2020, 2, 24, 22, 0, 0), sha256: epSha }],
+        });
+      }
+      if (url.pathname === `/v1/shows/${showId}/episodes/${epId}`) {
+        return Response.json({
+          protocol_version: 4, show_id: showId, revision: 2, publish: true, restore_hold: false, withdrawal: null,
+          episode_id: epId, title: "Ep 1", episode_number: 1, status: "published", published_at_ms: Date.UTC(2020, 2, 24, 22, 0, 0),
+          sha256: epSha, toml: epToml, guid: "g-ep1",
+          audio: { mime: "audio/mpeg", size: audioBytes.length, duration_ms: 1000 },
+          author: { value: null, source: "show" }, artwork: { value: null, source: "show" },
+          audio_url: `${serverOrigin}/${showId}/${epId}/audio.mp3`, feed_url: `${serverOrigin}/${showId}/feed.xml`, issues: [],
+        });
+      }
+      if (url.pathname === `/v1/shows/${showId}/check`) {
+        return Response.json({
+          protocol_version: 4, show_id: showId, revision: 2, incomplete: false, next_cursor: null, probes: 0,
+          delivery_base: serverOrigin, delivery_paths: [`/${showId}/feed.xml`],
+          issues: [], outcomes: [], cleanup_claims: [],
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    },
+  });
+  serverOrigin = server.url.origin;
+
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", serverOrigin);
+    await setConfigValue(root, "delivery_base", serverOrigin);
+    await setConfigValue(root, "profile", "prod");
+    await setSecret(credDir, "admin_token", "legacy-secret-token");
+    await setSecret(credDir, "admin_token", "prod-secret-token", "prod");
+    await setSecret(credDir, "r2_access_key_id", "prod-key", "prod");
+    await mkdir(join(root, showId), { recursive: true });
+    await writeFile(join(root, showId, "show.toml"), showToml);
+
+    const env = { XDG_CONFIG_HOME: xdg };
+
+    // 1. auth list shows active profile and keys without leaking secret values
+    const authRes = await runCli(root, env, "auth", "list", "--json");
+    expect(authRes.code).toBe(0);
+    expect(authRes.output).not.toContain("prod-secret-token");
+    expect(authRes.output).not.toContain("legacy-secret-token");
+    expect(JSON.parse(authRes.output)).toMatchObject({
+      active_profile: "prod",
+      legacy: ["admin_token"],
+      profiles: [{ name: "prod", keys: ["admin_token", "r2_access_key_id"] }],
+    });
+
+    // 2. show list uses profile token and displays ready-to-subscribe feed_url
+    const listRes = await runCli(root, env, "show", "list", "--json");
+    expect(listRes.code).toBe(0);
+    expect(JSON.parse(listRes.output).shows[0].feed_url).toBe(`${serverOrigin}/${showId}/feed.xml`);
+
+    // 3. Single-Show omission works for show info, episode list, episode info, and episode new
+    const infoRes = await runCli(root, env, "show", "info");
+    expect(infoRes.code).toBe(0);
+    expect(infoRes.output).toContain(`Feed URL: ${serverOrigin}/${showId}/feed.xml`);
+
+    const epListRes = await runCli(root, env, "episode", "list", "--json");
+    expect(epListRes.code).toBe(0);
+    expect(JSON.parse(epListRes.output).data.episodes[0].episode_id).toBe(epId);
+
+    const epInfoRes = await runCli(root, env, "episode", "info", epId, "--json");
+    expect(epInfoRes.code).toBe(0);
+    expect(JSON.parse(epInfoRes.output).data.show_id).toBe(showId);
+
+    const checkRes = await runCli(root, env, "check");
+    expect(checkRes.code).toBe(0);
+    expect(checkRes.output).toContain(`Feed URL: ${serverOrigin}/${showId}/feed.xml`);
+
+    // 4. import verify --json via compiled CLI
+    const oldXml = join(root, "old-source.xml");
+    await writeFile(oldXml, `<rss version="2.0"><channel><title>Demo</title>
+      <item><title>Ep 1</title><guid isPermaLink="false">g-ep1</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+        <enclosure url="https://old.example/ep1.mp3" length="${audioBytes.length}" type="audio/mpeg"/></item>
+    </channel></rss>`);
+    const verifyRes = await runCli(root, env, "import", "verify", "--old", oldXml, "--json");
+    expect(verifyRes.code).toBe(0);
+    expect(JSON.parse(verifyRes.output)).toMatchObject({
+      stage: "import.verify",
+      show_id: showId,
+      passed: true,
+      counts: { old: 1, new: 1, matched: true },
+      range_probes: [{ guid: "g-ep1", range_status: 206, ok: true }],
+    });
+  } finally {
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
   }
 });

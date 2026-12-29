@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
-import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, savePendingOperation } from "../src/workspace";
+import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, resolveShowId, resolveWorkspaceShows, savePendingOperation } from "../src/workspace";
 import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
 import type { MutationV4 as Operation } from "@castloop/domain";
 
@@ -415,4 +415,29 @@ test("inline receipts retain exact TOML and refuse incompatible replay without d
   expect(await readPendingOperation(root, id, 2)).toEqual(saved);
   expect(await readFile(path, "utf8")).toBe(toml);
   await removePendingOperation(root, id);
+});
+
+test("resolveShowId omits <show> only when the workspace unambiguously contains one Show", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-single-show-")); dirs.push(root);
+  await initWorkspace(root);
+  expect(await resolveWorkspaceShows(root)).toEqual([]);
+  await expect(resolveShowId(root)).rejects.toThrow("No Show found in workspace");
+  expect(await resolveShowId(root, "s-01234567")).toBe("s-01234567");
+  await expect(resolveShowId(root, "bad")).rejects.toThrow("Invalid show ID");
+
+  const first = await newShow(root);
+  expect(await resolveWorkspaceShows(root)).toEqual([first]);
+  expect(await resolveShowId(root)).toBe(first);
+
+  // Deleted Show in state.json does not break single-Show detection.
+  await writeFile(join(root, ".castloop", "state.json"), JSON.stringify({
+    version: 1,
+    shows: { "s-99999999": { revision: 2, files: { "show.toml": { sha256: "a".repeat(64), deleted: true } } } },
+  }));
+  expect(await resolveShowId(root)).toBe(first);
+
+  // A second active Show (in state or on disk) makes omission ambiguous.
+  const second = await newShow(root);
+  expect((await resolveWorkspaceShows(root)).sort()).toEqual([first, second].sort());
+  await expect(resolveShowId(root)).rejects.toThrow("Multiple Shows found in workspace");
 });

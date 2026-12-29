@@ -55,7 +55,7 @@ async function register(root: string, input: Prepared,
   const {plan, records, audioFiles, coverFiles, cover} = input;
   const id = plan.show_id;
   const config = await readConfig(root);
-  const {admin_token: token, r2_access_key_id, r2_secret_access_key} = await readSecrets(credentialsDirectory());
+  const {admin_token: token, r2_access_key_id, r2_secret_access_key} = await readSecrets(credentialsDirectory(), process.env, config.profile);
   const {management_url, management_bucket: bucket, account_id, delivery_bucket} = config;
   if (!management_url || !bucket || !account_id || !delivery_bucket || !token || !r2_access_key_id || !r2_secret_access_key)
     throw new UsageError("Configure the installation, admin token and CLI R2 credentials first");

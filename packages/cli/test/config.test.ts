@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
-import { promptSecret, readConfig, readSecrets, setConfigValue, setSecret } from "../src/config";
+import { feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, resolveDeliveryBase, resolveProfile, setConfigValue, setSecret } from "../src/config";
 import { initWorkspace } from "../src/workspace";
 
 test("workspace configuration excludes credentials; credentials use a separate protected file", async () => {
@@ -62,4 +62,79 @@ test("secret prompt never echoes input and restores terminal mode on completion 
   const failedRestore = promptSecret("token", broken.read, broken.write);
   broken.input.write(Buffer.from("secret\r"));
   await expect(failedRestore).rejects.toThrow("Terminal closed");
+});
+
+test("per-profile credentials isolate environments while preserving legacy keys and env overrides", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-profiles-"));
+  try {
+    const dir = join(root, "config");
+    await setSecret(dir, "admin_token", "legacy-token");
+    await setSecret(dir, "r2_secret_access_key", "legacy-r2-secret");
+    await setSecret(dir, "admin_token", "prod-token", "prod");
+    await setSecret(dir, "r2_access_key_id", "prod-key", "prod");
+    await setSecret(dir, "admin_token", "staging-token", "staging");
+
+    expect(await readSecrets(dir, {})).toEqual({
+      admin_token: "legacy-token",
+      r2_access_key_id: undefined,
+      r2_secret_access_key: "legacy-r2-secret",
+    });
+    expect(await readSecrets(dir, {}, "prod")).toEqual({
+      admin_token: "prod-token",
+      r2_access_key_id: "prod-key",
+      r2_secret_access_key: undefined,
+    });
+    // Active profile must never leak legacy top-level keys.
+    expect(await readSecrets(dir, {}, "staging")).toEqual({
+      admin_token: "staging-token",
+      r2_access_key_id: undefined,
+      r2_secret_access_key: undefined,
+    });
+    // CASTLOOP_PROFILE overrides workspace profile; CASTLOOP_* secrets override profile file values.
+    expect(await readSecrets(dir, { CASTLOOP_PROFILE: "staging" }, "prod")).toEqual({
+      admin_token: "staging-token",
+      r2_access_key_id: undefined,
+      r2_secret_access_key: undefined,
+    });
+    expect(await readSecrets(dir, { CASTLOOP_ADMIN_TOKEN: "env-override" }, "prod")).toEqual({
+      admin_token: "env-override",
+      r2_access_key_id: "prod-key",
+      r2_secret_access_key: undefined,
+    });
+    expect(await listSecretProfiles(dir)).toEqual({
+      legacy: ["admin_token", "r2_secret_access_key"],
+      profiles: [
+        { name: "prod", keys: ["admin_token", "r2_access_key_id"] },
+        { name: "staging", keys: ["admin_token"] },
+      ],
+    });
+    if (process.platform !== "win32") {
+      expect((await stat(join(dir, "credentials.toml"))).mode & 0o777).toBe(0o600);
+    }
+    await expect(setSecret(dir, "admin_token", "bad", "Invalid Profile!")).rejects.toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("delivery_base and profile config values validate and resolve feed URLs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-delivery-base-"));
+  try {
+    await initWorkspace(root);
+    await writeFile(join(root, ".castloop", "installation.json"), JSON.stringify({ version: 1, delivery_base: "https://manifest.example" }));
+    expect(await resolveDeliveryBase(root)).toBe("https://manifest.example");
+    expect(feedUrlFor(await resolveDeliveryBase(root), "s-01234567")).toBe("https://manifest.example/s-01234567/feed.xml");
+
+    await setConfigValue(root, "delivery_base", "https://podcast.example");
+    await setConfigValue(root, "profile", "prod-1");
+    const config = await readConfig(root);
+    expect(config.delivery_base).toBe("https://podcast.example");
+    expect(config.profile).toBe("prod-1");
+    expect(await resolveDeliveryBase(root, config)).toBe("https://podcast.example");
+    expect(resolveProfile(config, {})).toBe("prod-1");
+    expect(resolveProfile(config, { CASTLOOP_PROFILE: "env-prof" })).toBe("env-prof");
+    expect(resolveProfile(config, { CASTLOOP_PROFILE: "env-prof" }, "flag-prof")).toBe("flag-prof");
+
+    await expect(setConfigValue(root, "delivery_base", "http://remote.example")).rejects.toThrow();
+    await expect(setConfigValue(root, "delivery_base", "https://podcast.example/path")).rejects.toThrow();
+    await expect(setConfigValue(root, "profile", "UPPER")).rejects.toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

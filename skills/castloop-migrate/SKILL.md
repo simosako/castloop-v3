@@ -9,25 +9,29 @@ Use this skill to import an existing podcast RSS feed into Castloop, verify feed
 
 ## Prerequisites
 
-1. Verify the target Castloop installation exists and note its `.castloop/config.toml` values (`management_url`, `account_id`, `management_bucket`, `delivery_bucket`) and `delivery_base` from `.castloop/installation.json`.
-2. Choose a **fresh, empty directory** for the offline import (do not run `castloop import` inside an existing populated workspace).
-3. Confirm an explicit IANA timezone (e.g. `Asia/Tokyo`, `UTC`) for imported episode timestamps and confirm the source RSS feed URL (or local snapshot file).
+1. Verify the target Castloop workspace is configured (`castloop show list --json`). You can run `castloop import` **directly inside that configured workspace** (Castloop allocates a non-colliding Show ID and blocks accidental `castloop push` on the unuploaded import), OR prepare in a fresh offline directory and link it later with `--workspace <configured-workspace>`.
+2. Confirm an explicit IANA timezone (e.g. `Asia/Tokyo`, `UTC`) for imported episode timestamps and confirm the source RSS feed URL.
 
 ## Confirmation gates
 
 Always obtain explicit user approval before:
-- Applying edits (especially bulk edits) to imported `show.toml` or `episode.toml` files.
+- Applying edits (especially bulk edits) to imported `show.toml` or `episode.toml` files, or running local `ffmpeg`/`magick` media conversion commands.
 - Running a >101-copy full rebuild (`--yes` on `show publish` or `castloop recover <show-id> --rebuild`), explaining potential temporary delivery downtime.
 - Publishing the imported Show (`castloop show publish <show-id>`).
 - Executing any outgoing host-transfer redirect transition (`start`, `cancel`, `finish`), stating the exact destination URLs and timing.
 
 ## Step-by-step workflow
 
-### 1. Run offline RSS import in a fresh directory
+### 1. Prepare RSS import locally
 
+Directly inside the configured workspace (recommended):
+```sh
+castloop import <rss-url> --timezone <IANA-timezone> --json
+```
+Or in a separate offline staging directory (linked now or at upload time with `--workspace <configured-workspace>`):
 ```sh
 mkdir -p <import-dir> && cd <import-dir>
-castloop import <rss-url-or-file> --timezone <IANA-timezone> --json
+castloop import <rss-url> --timezone <IANA-timezone> --workspace <configured-workspace> --json
 ```
 
 - If interrupted while the source feed is unchanged, retry against the saved snapshot in the same directory.
@@ -41,21 +45,21 @@ castloop check --local --json
 
 1. Read both `summary` counts and individual `issues`.
 2. Separate **informational warnings** (normalized tags, stripped unsupported elements, `author_email_removed`) from **blocking errors** (missing required Show/Episode fields, invalid Apple category against [apple-categories.json](../../packages/domain/src/apple-categories.json), unsupported audio formats, invalid cover images).
-3. When explaining `author_email_removed`, summarize the count and meaning **without quoting or printing any private email addresses**.
-4. **Confirmation gate**: present a concise summary of warnings, blocking errors, and proposed TOML fixes (or media conversion commands for incompatible files) and obtain explicit user approval before modifying files.
-5. Re-run `castloop check --local --json` until zero blocking errors remain.
+3. Media validation failures include tailored `ffmpeg`/`magick` hints referencing the saved `cover.original` / `audio.original` path.
+4. When explaining `author_email_removed`, summarize the count and meaning **without quoting or printing any private email addresses**.
+5. **Confirmation gate**: present a concise summary of warnings, blocking errors, and proposed TOML fixes (or media conversion commands) and obtain explicit user approval before modifying files.
+6. Re-run `castloop check --local --json` until zero blocking errors remain.
 
-### 3. Connect workspace and run resumable upload
+### 3. Run resumable private upload
 
-1. Configure the import directory with the target installation settings (`castloop config set management_url ...`, `account_id`, `management_bucket`, `delivery_bucket`) matching the configured installation.
-2. Upload metadata and media using **`castloop import upload --json`**—**never substitute ordinary `castloop push` for `castloop import upload`**.
+1. Upload metadata and media using **`castloop import upload --json`** (pass `--workspace <configured-workspace>` if prepared in an unlinked offline directory)—**never substitute ordinary `castloop push` for `castloop import upload`**.
    ```sh
    castloop import upload --json
    ```
-3. Require exit code `0` and zero unresolved items:
+2. Require exit code `0` and zero unresolved items:
    - On network/interruption failure, retry the exact same `castloop import upload --json` command in the original import directory.
    - Stop immediately on changed targets, conflicts, or uncertain Show/Episode identities and ask the user before taking action.
-4. Keep Show publication **OFF** until upload verification passes.
+3. Keep Show publication **OFF** until upload verification passes.
 
 ### 4. Verify staged Show and plan publication
 
@@ -74,16 +78,18 @@ castloop check --local --json
 
 ### 5. Verify old-vs-new feed parity before switching hosts
 
-1. Verify Castloop delivery:
+1. Run automated feed parity and HTTP `206` Range verification:
    ```sh
-   castloop check --show <show-id> --delivery --json
+   castloop import verify --json
    ```
-2. Compare the original RSS feed against `<delivery_base>/<show-id>/feed.xml` and report a checklist covering:
-   - Total published Episode count
-   - Exact `<guid>` preservation for every Episode
-   - `<pubDate>` consistency
-   - Enclosure MIME type and byte lengths
-   - HTTP `206` Range support on sampled audio enclosures
+   (Pass `--sample all` to probe every audio enclosure, or `--old <path-or-url>` / `--new <url>` to compare custom feeds.)
+   Report the verification checklist covering:
+   - Total published Episode count (`counts`)
+   - Exact `<guid>` and `isPermaLink` preservation (`guids`)
+   - `<pubDate>` instant equality (`dates`)
+   - Enclosure MIME type and byte lengths (`enclosures`)
+   - HTTP `206` Range probe results (`range_probes`)
+2. Also confirm live delivery with `castloop check --show <show-id> --delivery --json` and share `feed_url`.
 3. Only after the user confirms playback in a podcast app, guide them to configure the redirect on the old host (or, if moving to a custom domain on Castloop first, follow [delivery-domains](../../docs/delivery-domains.md) and [custom-domain migration](../../docs/migration-and-restore.md#custom-domain-migration)).
 
 ### 6. Outgoing host transfer (moving away from Castloop)

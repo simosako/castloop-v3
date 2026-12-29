@@ -282,7 +282,22 @@ export function prepareMetadataBatch(plan: ShowPushPlan,
 export async function planMetadataPush(root: string, onlyShow?: string): Promise<ShowPushPlan[]> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
   const state = parseState(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")));
-  const ids = onlyShow ? [onlyShow] : (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory() && showIdPattern.test(entry.name)).map(entry => entry.name).sort();
+  let activeImportShowId: string | null = null;
+  try {
+    const raw = JSON.parse(await readFile(join(root, ".castloop", "import", "inventory.json"), "utf8")) as { show_id?: unknown };
+    if (typeof raw?.show_id === "string" && showIdPattern.test(raw.show_id) && !state.shows[raw.show_id]) {
+      activeImportShowId = raw.show_id;
+    }
+  } catch { /* No active import inventory. */ }
+  if (activeImportShowId && onlyShow === activeImportShowId) {
+    throw new UsageError(`Show ${activeImportShowId} is an in-progress import; run castloop import upload instead of castloop push`);
+  }
+  const ids = onlyShow
+    ? [onlyShow]
+    : (await readdir(root, { withFileTypes: true }))
+        .filter(entry => entry.isDirectory() && showIdPattern.test(entry.name) && entry.name !== activeImportShowId)
+        .map(entry => entry.name)
+        .sort();
   const files: MetadataFile[] = [];
   for (const showId of ids) {
     const showDir = join(root, showId);

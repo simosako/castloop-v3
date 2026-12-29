@@ -100,3 +100,58 @@ test("detects original AAC formats despite misleading filenames and rejects trun
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("media validation errors include shell-safe copy-pasteable ffmpeg and magick hints", async () => {
+  const root = await mkdtemp(join(tmpdir(), "castloop-media-hints-"));
+  try {
+    // Fake WAV file with spaces and quotes in path
+    const wavPath = join(root, "my 'episode' 01.wav");
+    const wav = Buffer.alloc(44);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(36, 4);
+    wav.write("WAVEfmt ", 8, "ascii");
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20); // PCM
+    wav.writeUInt16LE(1, 22); // mono
+    wav.writeUInt32LE(44100, 24);
+    wav.writeUInt32LE(88200, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36, "ascii");
+    wav.writeUInt32LE(0, 40);
+    await writeFile(wavPath, wav);
+    await expect(inspectAudio(wavPath)).rejects.toThrow(/Expected MP3 or AAC in MP4 or ADTS[\s\S]*ffmpeg -i '.*my '\\''episode'\\'' 01\.wav'[\s\S]*-c:a aac/);
+
+    // Display path override (as used by import for *.original)
+    await expect(inspectAudio(wavPath, "s-01234567/e-01234567/audio.original")).rejects.toThrow(
+      /ffmpeg -i s-01234567\/e-01234567\/audio\.original[\s\S]*s-01234567\/e-01234567\/audio-castloop\.m4a/,
+    );
+
+    // Empty audio should NOT emit a misleading ffmpeg conversion hint
+    const empty = join(root, "empty.mp3");
+    await writeFile(empty, "");
+    try {
+      await inspectAudio(empty);
+      throw new Error("Expected empty audio to fail");
+    } catch (error) {
+      expect(String(error)).toContain("nonempty file");
+      expect(String(error)).not.toContain("ffmpeg");
+    }
+
+    // PNG with alpha channel -> magick -alpha remove -alpha off hint
+    const alphaPng = new PNG({ width: 1400, height: 1400 });
+    alphaPng.data.fill(255);
+    const alphaPath = join(root, "my cover.png");
+    await writeFile(alphaPath, PNG.sync.write(alphaPng, { colorType: 6 }));
+    await expect(inspectCover(alphaPath)).rejects.toThrow(/PNG must use RGB without an alpha channel[\s\S]*magick '.*my cover\.png' -background white -alpha remove -alpha off/);
+
+    // Non-square / small PNG -> magick resize + extent hint with displayPath override
+    const smallPng = new PNG({ width: 800, height: 600 });
+    smallPng.data.fill(255);
+    const smallPath = join(root, "small.png");
+    await writeFile(smallPath, PNG.sync.write(smallPng, { colorType: 2 }));
+    await expect(inspectCover(smallPath, "s-01234567/cover.original")).rejects.toThrow(
+      /Cover must be a square 1400–3000 pixel JPEG or PNG \(got png 800x600\)[\s\S]*magick s-01234567\/cover\.original[\s\S]*-resize 1400x1400\^ -gravity center -extent 1400x1400 s-01234567\/cover-castloop\.jpg/,
+    );
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

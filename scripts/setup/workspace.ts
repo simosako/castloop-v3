@@ -1,7 +1,6 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseToml } from "../../packages/domain/src/index";
-import { credentialsDirectory, readConfig, setConfigValue, setSecret } from "../../packages/cli/src/config";
+import { credentialsDirectory, readConfig, readCredentialsFile, setConfigValue, setSecret } from "../../packages/cli/src/config";
 import type { ResourceNames } from "./args";
 
 export interface InstallationManifest {
@@ -102,6 +101,8 @@ export async function initializeWorkspaceFiles(
     accountId: string;
     managementBucket: string;
     deliveryBucket: string;
+    deliveryBase?: string;
+    profile?: string;
   },
 ): Promise<void> {
   const dir = join(workspace, ".castloop");
@@ -127,6 +128,8 @@ export async function initializeWorkspaceFiles(
   await setConfigValue(workspace, "account_id", config.accountId);
   await setConfigValue(workspace, "management_bucket", config.managementBucket);
   await setConfigValue(workspace, "delivery_bucket", config.deliveryBucket);
+  if (config.deliveryBase) await setConfigValue(workspace, "delivery_base", config.deliveryBase);
+  if (config.profile) await setConfigValue(workspace, "profile", config.profile);
 }
 
 export async function readWorkspaceFallbackConfig(workspace: string): Promise<{
@@ -134,6 +137,8 @@ export async function readWorkspaceFallbackConfig(workspace: string): Promise<{
   managementUrl?: string;
   managementBucket?: string;
   deliveryBucket?: string;
+  deliveryBase?: string;
+  profile?: string;
 } | null> {
   try {
     const cfg = await readConfig(workspace);
@@ -142,6 +147,8 @@ export async function readWorkspaceFallbackConfig(workspace: string): Promise<{
       managementUrl: cfg.management_url,
       managementBucket: cfg.management_bucket,
       deliveryBucket: cfg.delivery_bucket,
+      deliveryBase: cfg.delivery_base,
+      profile: cfg.profile,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -151,19 +158,15 @@ export async function readWorkspaceFallbackConfig(workspace: string): Promise<{
 
 export async function readRawCredentialsFile(
   credDir: string,
+  profile?: string,
 ): Promise<Partial<Record<"admin_token" | "r2_access_key_id" | "r2_secret_access_key", string>>> {
-  const path = join(credDir, "credentials.toml");
-  try {
-    const raw = await readFile(path, "utf8");
-    return parseToml(raw) as Partial<Record<"admin_token" | "r2_access_key_id" | "r2_secret_access_key", string>>;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
+  const parsed = await readCredentialsFile(credDir);
+  return profile !== undefined ? (parsed.profiles[profile] ?? {}) : parsed.legacy;
 }
 
 export async function writeLocalCredentials(options: {
   credDir: string;
+  profile?: string;
   secrets: {
     admin_token: string;
     r2_access_key_id: string;
@@ -173,7 +176,7 @@ export async function writeLocalCredentials(options: {
   confirmOverwrite?: (path: string) => Promise<boolean>;
 }): Promise<{ written: boolean; path: string }> {
   const path = join(options.credDir, "credentials.toml");
-  const existing = await readRawCredentialsFile(options.credDir);
+  const existing = await readRawCredentialsFile(options.credDir, options.profile);
   const hasExisting = Boolean(existing.admin_token || existing.r2_access_key_id || existing.r2_secret_access_key);
   const differs =
     hasExisting &&
@@ -184,15 +187,16 @@ export async function writeLocalCredentials(options: {
   if (differs && !options.force) {
     const confirmed = options.confirmOverwrite ? await options.confirmOverwrite(path) : false;
     if (!confirmed) {
+      const target = options.profile ? `profile "${options.profile}" in ${path}` : path;
       throw new Error(
-        `Refusing to overwrite existing credentials at ${path}. Re-run with --force to replace them, or set CASTLOOP_ADMIN_TOKEN / CASTLOOP_CLI_R2_* environment variables manually.`,
+        `Refusing to overwrite existing credentials for ${target}. Re-run with --force to replace them, or set CASTLOOP_ADMIN_TOKEN / CASTLOOP_CLI_R2_* environment variables manually.`,
       );
     }
   }
 
-  await setSecret(options.credDir, "admin_token", options.secrets.admin_token);
-  await setSecret(options.credDir, "r2_access_key_id", options.secrets.r2_access_key_id);
-  await setSecret(options.credDir, "r2_secret_access_key", options.secrets.r2_secret_access_key);
+  await setSecret(options.credDir, "admin_token", options.secrets.admin_token, options.profile);
+  await setSecret(options.credDir, "r2_access_key_id", options.secrets.r2_access_key_id, options.profile);
+  await setSecret(options.credDir, "r2_secret_access_key", options.secrets.r2_secret_access_key, options.profile);
   return { written: true, path };
 }
 
@@ -245,7 +249,8 @@ export function formatSetupSummary(options: {
   ];
   if (options.mode === "create") {
     lines.push(
-      `  Credentials:     ${options.credentialsPath} (mode 0600, R2 mode: ${options.credentialMode ?? "auto"})`,
+      `  Profile:         ${manifest.prefix}`,
+      `  Credentials:     ${options.credentialsPath} [profiles.${manifest.prefix}] (mode 0600, R2 mode: ${options.credentialMode ?? "auto"})`,
       "",
       "Next steps:",
       `  cd ${options.workspace}`,

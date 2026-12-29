@@ -7,9 +7,9 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV4 as Operation } from "@castloop/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
-import { credentialsDirectory, readConfig, readSecrets } from "./config";
+import { credentialsDirectory, feedUrlFor, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
-import { RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, savePendingOperation } from "./workspace";
+import { RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
 import { inspectAudio, inspectCover } from "./media";
 import { createR2Client, listR2ShowObjects, putR2Audio, putR2Cover } from "./r2";
 import { UsageError } from "./errors";
@@ -41,13 +41,14 @@ function mutationFailure(error: unknown, showId: string, episodeId: string | und
     receipt_retained: receiptSaved, error: { message: error instanceof Error ? error.message : String(error), ...(rejection ? { code: rejection.code, status: rejection.status, ...(rejection.path ? { path: rejection.path } : {}) } : {}) }, exit_code: code }));
 }
 
-function mutationSuccess(json: boolean, label: string, showId: string, episodeId: string | undefined, result: OperationResponse, baselineUpdated: boolean): void {
+function mutationSuccess(json: boolean, label: string, showId: string, episodeId: string | undefined, result: OperationResponse, baselineUpdated: boolean, feedUrl?: string | null): void {
   if (result.validation_issues.some(issue => issue.severity === "error")) process.exitCode = 2;
   else if (result.delivery === "failed" || result.delivery === "blocked" || result.delivery === "pending") process.exitCode = 1;
-  if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, result, baseline_updated: baselineUpdated,
+  if (json) console.log(JSON.stringify({ version: 1, show_id: showId, episode_id: episodeId ?? null, ...(feedUrl ? { feed_url: feedUrl } : {}), result, baseline_updated: baselineUpdated,
     ...(result.delivery === "pending" ? { next_action: deliveryCheck(showId) } : {}), exit_code: process.exitCode ?? 0 }));
   else {
     console.log(`${label} accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}.`);
+    if (feedUrl) console.log(`Feed URL: ${feedUrl}`);
     if (result.delivery === "pending") console.log(pendingAdvice(showId));
     if (!baselineUpdated) console.log("Local metadata baseline is older; run pull before editing or pushing.");
     for (const issue of result.validation_issues) console.error(`${issue.path}: ${issue.message}`);
@@ -56,7 +57,7 @@ function mutationSuccess(json: boolean, label: string, showId: string, episodeId
 
 export async function inventoryShows(root: string, onlyShow?: string, json = false): Promise<void> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
-  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
+  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
   if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
@@ -100,14 +101,16 @@ export async function inventoryShows(root: string, onlyShow?: string, json = fal
   } finally { client.destroy(); }
 }
 
-export async function uploadAudio(root: string, showId: string, episodeId: string, path: string, json = false): Promise<void> {
+export async function uploadAudio(root: string, explicitShowId: string | undefined, episodeId: string, path: string, json = false): Promise<void> {
   let operationId: string | undefined, result: OperationResponse | undefined, receiptSaved = false;
+  let showId = explicitShowId ?? "";
   try {
-  if (!showIdPattern.test(showId) || !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
+  showId = await resolveShowId(root, explicitShowId);
+  if (!episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
   const inspected = await inspectAudio(path);
 
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
   await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
@@ -145,12 +148,14 @@ export async function confirmAction(message: string, yes: boolean | undefined): 
 }
 
 /** Deletion commits a tombstone; the server reports delivery withdrawal separately. */
-export async function deleteEntity(root: string, showId: string, episodeId: string | undefined, yes?: boolean, json = false): Promise<void> {
+export async function deleteEntity(root: string, explicitShowId: string | undefined, episodeId: string | undefined, yes?: boolean, json = false): Promise<void> {
   let operationId: string | undefined, result: OperationResponse | undefined, receiptSaved = false;
+  let showId = explicitShowId ?? "";
   try {
-  if (!showIdPattern.test(showId) || (episodeId !== undefined && !episodeIdPattern.test(episodeId))) throw new UsageError("Invalid show or episode ID");
+  showId = await resolveShowId(root, explicitShowId);
+  if (episodeId !== undefined && !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   await requireGuards(config.management_url,secrets.admin_token,showId);
   const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
@@ -178,16 +183,17 @@ export async function deleteEntity(root: string, showId: string, episodeId: stri
   }
 }
 
-export async function uploadCover(root: string, showId: string, path: string, json = false, episodeId?:string, ifHash?:string): Promise<void> {
+export async function uploadCover(root: string, explicitShowId: string | undefined, path: string, json = false, episodeId?:string, ifHash?:string): Promise<void> {
   let operationId: string | undefined, result: OperationResponse | undefined, receiptSaved = false;
+  let showId = explicitShowId ?? "";
   try {
-  if (!showIdPattern.test(showId)) throw new UsageError("Invalid show ID");
+  showId = await resolveShowId(root, explicitShowId);
   if (episodeId !== undefined && !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid Episode ID");
   const inspected = await inspectCover(path);
   const bytes = await readFile(path);
   if (bytes.length !== inspected.size || createHash("sha256").update(bytes).digest("hex") !== inspected.sha256) throw new Error("Cover changed after inspection; retry");
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
   await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
@@ -260,12 +266,12 @@ async function probeDelivery(result: CheckResult, log: (message: string) => void
 export async function checkShows(root: string, onlyShow?: string, delivery = false, json = false): Promise<void> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
   let status = 0;
-  const checks: { show_id: string; result?: CheckResult; delivery_probes?: Awaited<ReturnType<typeof probeDelivery>>; error?: string }[] = [];
+  const checks: { show_id: string; feed_url?: string | null; result?: CheckResult; delivery_probes?: Awaited<ReturnType<typeof probeDelivery>>; error?: string }[] = [];
   const log = (message: string) => { if (!json) console.log(message); };
   const report = (message: string) => { if (!json) console.error(message); };
   for (const showId of shows) {
@@ -273,9 +279,12 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
     checks.push(entry);
     try {
       const result = await fetchCheck(config.management_url, secrets.admin_token, showId);
+      const feedUrl = feedUrlFor(result.delivery_base, showId);
+      entry.feed_url = feedUrl;
       entry.result = result;
       log(`${showId}: revision ${result.revision}`);
       log(`Delivery: ${result.delivery_base}${result.pending_delivery_base ? ` (pending: ${result.pending_delivery_base})` : ""}`);
+      if (feedUrl) log(`Feed URL: ${feedUrl}`);
       for (const item of result.issues) { report(`${item.path}: ${item.message}`); if (item.severity === "error") status = Math.max(status, /^(show|episodes)\./.test(item.path) && !["source_missing","check_incomplete"].includes(item.code) ? 2 : 1); }
       for (const outcome of result.outcomes) {
         log(`${outcome.target}: ${outcome.state}`);
@@ -294,11 +303,12 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
 }
 
 /** Accept a confirmed per-show migration; retry uses the saved immutable operation. */
-export async function changeDelivery(root: string, showId: string, target: string | undefined, yes?: boolean, json = false): Promise<void> {
+export async function changeDelivery(root: string, explicitShowId: string | undefined, target: string | undefined, yes?: boolean, json = false): Promise<void> {
   let operationId: string | undefined, result: OperationResponse | undefined, receiptSaved = false;
+  let showId = explicitShowId ?? "";
   try {
-  if (!showIdPattern.test(showId)) throw new UsageError("Invalid show ID");
-  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
+  showId = await resolveShowId(root, explicitShowId);
+  const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   await requireGuards(config.management_url,secrets.admin_token,showId);
   const check = await fetchCheck(config.management_url, secrets.admin_token, showId);
@@ -323,16 +333,18 @@ export async function changeDelivery(root: string, showId: string, target: strin
   const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);
   await removePendingOperation(root, operation.operation_id);
   receiptSaved = false;
-  mutationSuccess(json, "Delivery change", showId, undefined, result, baselineUpdated);
+  mutationSuccess(json, "Delivery change", showId, undefined, result, baselineUpdated, feedUrlFor(destination, showId));
   } catch (error) { if (!json) { reportAcceptedLocalFailure(result, receiptSaved); throw error; } mutationFailure(error, showId, undefined, operationId, result, receiptSaved); }
 }
 
-export async function recoverShow(root: string, showId: string, episodeId?: string, json = false): Promise<void> {
+export async function recoverShow(root: string, explicitShowId: string | undefined, episodeId?: string, json = false): Promise<void> {
   let operationId: string | undefined;
+  let showId = explicitShowId ?? "";
   try {
-  if (!showIdPattern.test(showId) || (episodeId !== undefined && !episodeIdPattern.test(episodeId))) throw new UsageError("Invalid show or episode ID");
+  showId = await resolveShowId(root, explicitShowId);
+  if (episodeId !== undefined && !episodeIdPattern.test(episodeId)) throw new UsageError("Invalid show or episode ID");
   const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory());
+  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
   await requireGuards(config.management_url,secrets.admin_token,showId);
   const snapshot = await detail(config.management_url,secrets.admin_token,showId).catch(error=>{

@@ -6,11 +6,38 @@ Use this guide for a **new podcast**. A Show is the podcast and an Episode is on
 
 Finish [installation](installation.md) first. Open your workspace (the folder containing `.castloop`). Have a cover image, an audio file and your podcast website URL ready. Use files you have permission to publish.
 
-Replace `<show-id>` and `<episode-id>` with the IDs Castloop prints, **including** the `s-` and `e-` prefixes. Remove the angle brackets. Replace example paths with your own and quote paths containing spaces. Run one command at a time.
+Replace `<show-id>` and `<episode-id>` with the IDs Castloop prints, **including** the `s-` and `e-` prefixes. Remove the angle brackets. When your workspace contains a single Show, you can omit `<show-id>` on Show and Episode commands. Replace example paths with your own and quote paths containing spaces. Run one command at a time.
 
 ## 1. Create and prepare a Show
 
-From your Castloop workspace, create a Show:
+From your Castloop workspace, create a Show and upload its cover in one unpublished step (interactive when run in a terminal, or one-shot with flags):
+
+```sh
+castloop show create \
+  --title "My Podcast" \
+  --description "Conversations about independent music." \
+  --website "https://example.com/podcast" \
+  --language "en" \
+  --author "Alex Example" \
+  --category "Music" \
+  --explicit false \
+  --timezone "America/Los_Angeles" \
+  --cover /path/to/cover.png
+```
+
+`show create` validates metadata and cover artwork locally before writing anything, absorbs expected intermediate missing-cover steps, leaves `publish = false`, and prints copy-pasteable `magick` hints if cover validation fails. You can also use the manual draft flow (`castloop show new` -> edit `<show-id>/show.toml` -> `castloop push` -> `castloop show upload-cover`).
+
+Once the Show is ready, enable it:
+
+```sh
+castloop show publish
+```
+
+This makes the Show public. Keep the Episode in draft until you are ready for listeners to hear it.
+
+### Manual draft alternative
+
+If you prefer editing `show.toml` directly:
 
 ```sh
 castloop show new
@@ -62,64 +89,39 @@ This makes the Show public. Keep the Episode in draft until you are ready for li
 
 ## 2. Create an Episode and add its audio
 
-Create an Episode for the Show:
+Create an Episode and upload its audio (and optional `--cover`) in one unpublished step (run without flags in a terminal for interactive prompts, or pass flags directly):
 
 ```sh
-castloop episode new <show-id>
+castloop episode create \
+  --title "Episode 1: Getting started" \
+  --description "An introduction to the podcast and what to expect." \
+  --audio /path/to/episode.mp3
 ```
 
-The command prints an Episode ID such as `e-abcdefgh` and creates `<show-id>/<episode-id>/episode.toml`. Edit the file, keeping the generated `schema_version`, `id`, and `show_id`. Fill in the title and description. For immediate publication, leave the generated `published_at` line commented out. Castloop can set the date when you publish.
+`episode create` validates metadata and audio locally first (printing copy-pasteable `ffmpeg` conversion hints if needed), absorbs expected intermediate exit-code-2 states, and leaves the Episode unpublished (`publish = false`). For manual TOML editing, `castloop episode new` -> edit -> `castloop push` -> `castloop episode upload-audio` remains available.
 
-```toml
-schema_version = 1
-id = "e-abcdefgh"
-show_id = "s-abcdefgh"
-publish = false
-title = "Episode 1: Getting started"
-description = "An introduction to the podcast and what to expect."
-episode_type = "full"
-```
-
-Save the draft first.
+To schedule this Episode, skip to [step 4](#4-schedule-another-episode). To publish now, preview the change (you can omit `<show-id>` when the workspace contains a single Show):
 
 ```sh
-castloop push --show <show-id>
-```
-
-Look for `Saved` and a revision number. Missing audio and a missing publication time are expected here (exit code `2`). Castloop may add the Show timezone and save a backup ending in `.bak`. Check for other issues before uploading. Use MP3, AAC in audio-only MP4 (`.m4a`) or ADTS AAC (`.aac`). Castloop serves the original bytes.
-
-```sh
-castloop episode upload-audio <show-id> <episode-id> /path/to/episode.mp3
-```
-
-If you see `Audio accepted` and the only remaining issue is `published_at`, continue even with exit code `2`. The audio is private. The next step supplies the missing time.
-
-To schedule this Episode, skip to [step 4](#4-schedule-another-episode). To publish now, preview the change.
-
-```sh
-castloop episode publish <show-id> <episode-id> --dry-run
+castloop episode publish <episode-id> --dry-run
 ```
 
 Check the IDs and the preview. The actual publication time is set when you run the command again. **The next command makes the Episode public.**
 
 ```sh
-castloop episode publish <show-id> <episode-id>
+castloop episode publish <episode-id>
 ```
 
 ## 3. Check the feed and listen
 
-Look for `published` in the Episode details. The delivery check tests the public feed and one audio range. On a Show with several Episodes, play the specific one you just published as well.
+Look for `published` in the Episode details. The delivery check tests the public feed and one audio range, and prints the ready-to-subscribe `Feed URL` directly. On a Show with several Episodes, play the specific one you just published as well.
 
 ```sh
-castloop episode info <show-id> <episode-id>
-castloop check --show <show-id> --delivery
+castloop episode info <episode-id>
+castloop check --delivery
 ```
 
-Find the delivery Worker URL printed during installation. The feed URL is:
-
-```text
-https://<delivery-worker>.<workers-subdomain>.workers.dev/<show-id>/feed.xml
-```
+`castloop check`, `castloop show info`, and `castloop show publish` print the ready-to-subscribe `Feed URL` (`<delivery_base>/<show-id>/feed.xml`). If you set up Castloop manually without `bun run setup`, you can save the delivery origin once with `castloop config set delivery_base <https-origin>`.
 
 Open the URL in a browser to inspect the RSS XML, or paste it into your podcast app's Add by URL / Subscribe by URL flow. Replace all placeholders with the Worker name, `workers.dev` subdomain, and Show ID from your installation. The feed, cover, and published audio are public.
 

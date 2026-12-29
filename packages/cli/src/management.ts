@@ -6,10 +6,10 @@ import { MANAGEMENT_PROTOCOL, episodeIdPattern, showIdPattern, episodePageSchema
   MAX_REQUEST_BYTES, oversizedToml, previewV4Schema, previewResponseSchema, metadataV4Schema, parseToml, stringifyToml, episodeSchema,
   showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
 import { detail, managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
-import { credentialsDirectory, readConfig, readSecrets } from "./config";
+import { credentialsDirectory, feedUrlFor, readConfig, readSecrets, resolveDeliveryBase } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
 
-import { assertNoPendingOperations, savePendingOperation, removePendingOperation, removeRejectedReceipt, type PendingOperation } from "./workspace";
+import { assertNoPendingOperations, resolveShowId, savePendingOperation, removePendingOperation, removeRejectedReceipt, type PendingOperation } from "./workspace";
 import { deliveryCheck, CancelledOperation, confirmAction } from "./operations";
 import { UsageError } from "./errors";
 
@@ -150,7 +150,7 @@ export function printFailure(command: string, error: unknown, json: boolean, ope
   process.exitCode = exit;
 }
 
-async function manage(action: string, show: string, episode: string | undefined, opts: Options) {
+async function manage(action: string, explicitShow: string | undefined, episode: string | undefined, opts: Options) {
   const command = (episode || action === "list" ? "episode." : "show.") + action;
   const root = process.cwd();
   const output = (data: unknown, exit_code = 0, next_action: string | null = null, issues: unknown[] = []) => {
@@ -159,8 +159,9 @@ async function manage(action: string, show: string, episode: string | undefined,
   };
   let pending: string | undefined;
   try {
-    if (!showIdPattern.test(show) || (episode !== undefined && !episodeIdPattern.test(episode))) throw new UsageError("Invalid Show or Episode ID");
-    const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory());
+    const show = await resolveShowId(root, explicitShow);
+    if (episode !== undefined && !episodeIdPattern.test(episode)) throw new UsageError("Invalid Show or Episode ID");
+    const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
     const origin = config.management_url, token = secrets.admin_token;
     if (!origin || !token) throw new Error("Configure the management URL and admin token");
     await requireGuards(origin,token,show);
@@ -177,13 +178,17 @@ async function manage(action: string, show: string, episode: string | undefined,
     const observed = action === "info" ? null : await localObservation(root, show, relative);
     const current = await detail(origin, token, show, episode);
     if (!observed) {
+      const feedUrl = "episode_id" in current ? current.feed_url : (current.feed_url ?? feedUrlFor(await resolveDeliveryBase(root, config), show));
       if (!opts.json) {
         printShow(current);
         if ("episode_id" in current) {
           console.log(current.status, episodeTime(current), current.episode_id);
+          if (current.audio_url) console.log("Audio URL:", current.audio_url);
+          if (feedUrl) console.log("Feed URL:", feedUrl);
           for (const field of ["author","artwork"] as const) console.log(field, current[field].value ?? "-", "("+current[field].source+")");
         }
         else {
+          if (feedUrl) console.log("Feed URL:", feedUrl);
           const next = current.next_reservation;
           console.log("Next scheduled episode:", next ? [next.episode_id, episodeTime(next), next.title].join(" ") : "none");
           console.log(current.counts);
@@ -191,7 +196,7 @@ async function manage(action: string, show: string, episode: string | undefined,
         console.log(current.toml);
         for (const issue of current.issues) console.error(issue.path, issue.message);
       }
-      return output("episode_id" in current ? withDate(current) : { ...current,
+      return output("episode_id" in current ? withDate(current) : { ...current, ...(feedUrl ? { feed_url: feedUrl } : {}),
         next_reservation: current.next_reservation && withDate(current.next_reservation) }, 0, null, current.issues);
     }
     await assertNoPendingOperations(root, [show]);
@@ -236,9 +241,13 @@ async function manage(action: string, show: string, episode: string | undefined,
     const metadata = episode ? episodeSchema.parse(raw) : showSchema.parse(raw);
     const toml = stringifyToml(raw);
     const unchanged = toml === stringifyToml(parseToml(current.toml));
+    const publishFeedUrl = !episode && action === "publish" ? feedUrlFor(await resolveDeliveryBase(root, config), show) : null;
     if (unchanged) {
-      const result = { acceptance: "unchanged", operation_id: crypto.randomUUID(), revision: current.revision, receipt_retained: false };
-      if (!opts.json) console.log(`No changes. Operation ${result.operation_id}, revision ${result.revision}.`);
+      const result = { acceptance: "unchanged", operation_id: crypto.randomUUID(), revision: current.revision, receipt_retained: false, ...(publishFeedUrl ? { feed_url: publishFeedUrl } : {}) };
+      if (!opts.json) {
+        console.log(`No changes. Operation ${result.operation_id}, revision ${result.revision}.`);
+        if (publishFeedUrl) console.log("Feed URL:", publishFeedUrl);
+      }
       return output(result);
     }
     if (metadata.id !== (episode ?? show)) throw new Error("Metadata identity mismatch");
@@ -295,28 +304,32 @@ async function manage(action: string, show: string, episode: string | undefined,
       local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
     if (!opts.json) {
       printSubmission(result, local);
+      if (publishFeedUrl && !issue && !exit) console.log("Feed URL:", publishFeedUrl);
       if (next && !issue) console.error(next);
     }
-    const data = result.acceptance === "unchanged" ? { acceptance: result.acceptance, operation_id, revision: result.revision } :
-      { ...result, show_id: show, episode_id: episode, proposed_at_ms, proposed_at, sha256: result.targets[0]!.sha256, local_refresh };
+    const data = result.acceptance === "unchanged" ? { acceptance: result.acceptance, operation_id, revision: result.revision, ...(publishFeedUrl ? { feed_url: publishFeedUrl } : {}) } :
+      { ...result, show_id: show, episode_id: episode, ...(publishFeedUrl ? { feed_url: publishFeedUrl } : {}), proposed_at_ms, proposed_at, sha256: result.targets[0]!.sha256, local_refresh };
     output({ ...data, receipt_retained }, exit, next, issue ? [...validation, issue] : validation);
   } catch (error) { printFailure(command, error, !!opts.json, pending); }
 }
 
 export function registerManagement(shows: Command, episodes: Command) {
-  episodes.command("list <show>").option("--episode-id <id>").option("--episode-number <number>").option("--status <status>")
+  episodes.command("list [show]").option("--episode-id <id>").option("--episode-number <number>").option("--status <status>")
     .option("--search <title>").option("--before <date>").option("--after <date>").option("--sort <order>")
-    .option("--limit <number>").option("--json").action((show: string, opts: Options) => manage("list", show, undefined, opts));
+    .option("--limit <number>").option("--json").action((show: string | undefined, opts: Options) => manage("list", show, undefined, opts));
   for (const group of [shows, episodes]) {
     for (const action of ["info", "update", "publish", "unpublish", ...(group === episodes ? ["schedule"] : [])]) {
-      const cmd = group.command(action + (group === episodes ? " <show> <episode>" : " <show>")).option("--json");
+      const cmd = group.command(action + (group === episodes ? " <arg1> [arg2]" : " [show]")).option("--json");
       if (action !== "info") cmd.option("--if-hash <sha256>").option("--dry-run");
       if (action === "schedule") cmd.requiredOption("--at <datetime>").option("--force");
       if (action === "update") cmd.option("--title <title>").option("--description <text>").option("--description-file <path>");
       if (group === episodes && action === "update") cmd.option("--author <name>").option("--clear-author").option("--clear-artwork");
       if (group === shows && (action === "unpublish" || action === "publish")) cmd.option("--yes");
-      if (group === shows) cmd.action((show: string, opts: Options) => manage(action, show, undefined, opts));
-      else cmd.action((show: string, episode: string, opts: Options) => manage(action, show, episode, opts));
+      if (group === shows) cmd.action((show: string | undefined, opts: Options) => manage(action, show, undefined, opts));
+      else cmd.action((arg1: string, arg2: string | undefined, opts: Options) => {
+        const [show, episode] = arg2 !== undefined ? [arg1, arg2] : [undefined, arg1];
+        return manage(action, show, episode, opts);
+      });
     }
   }
 }

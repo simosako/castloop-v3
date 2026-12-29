@@ -145,7 +145,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         log,
       });
 
-      const localSecrets = await readSecrets(credDir, env).catch(() => ({} as { admin_token?: string }));
+      const localSecrets = await readSecrets(credDir, env, fallbackCfg?.profile).catch(() => ({} as { admin_token?: string }));
       secretsToRedact.push(localSecrets.admin_token);
       log("Verifying management endpoint reachability...");
       await verifyManagementAuth(managementUrl, localSecrets.admin_token, fetchFn);
@@ -239,6 +239,8 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       accountId: account.accountId,
       managementBucket: names.managementBucket,
       deliveryBucket: names.deliveryBucket,
+      deliveryBase,
+      profile: names.prefix,
     });
     const manifest = buildManifest({
       accountId: account.accountId,
@@ -250,6 +252,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
 
     await writeLocalCredentials({
       credDir,
+      profile: names.prefix,
       secrets: {
         admin_token: adminToken,
         r2_access_key_id: r2Credentials.cli.accessKeyId,
@@ -257,7 +260,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       },
       force: options.force,
       confirmOverwrite: (path) =>
-        askConfirm(`Existing credentials found at ${path}. Overwrite with the new installation credentials?`),
+        askConfirm(`Existing credentials found for profile "${names.prefix}" in ${path}. Overwrite with the new installation credentials?`),
     });
 
     log(

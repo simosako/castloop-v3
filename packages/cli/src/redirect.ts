@@ -7,6 +7,7 @@ import { UsageError } from "./errors";
 import { printFailure } from "./management";
 import { confirmAction, CancelledOperation } from "./operations";
 import { RedirectRule } from "./redirect-rule";
+import { resolveShowId } from "./workspace";
 
 type Status = ReturnType<typeof redirectStatusSchema.parse>;
 type Action = "start"|"cancel"|"status"|"finish";
@@ -66,14 +67,15 @@ export async function repairForwardingRule(rule: RedirectRule, message: string,
   return true;
 }
 
-async function redirect(action:Action,show:string,raw:string|undefined,opts:{json?:boolean;yes?:boolean}) {
+async function redirect(action:Action,explicitShow:string|undefined,raw:string|undefined,opts:{json?:boolean;yes?:boolean}) {
   const command = "show.redirect"+(action==="start"?"":"-"+action);
   let op:string|undefined;
   let state:Status|undefined;
   try {
-    if (!showIdPattern.test(show)) throw new UsageError("Invalid Show ID");
-    const {management_url:origin} = await readConfig(process.cwd());
-    const {admin_token:token} = await readSecrets(credentialsDirectory());
+    const show = await resolveShowId(process.cwd(), explicitShow);
+    const config = await readConfig(process.cwd());
+    const origin = config.management_url;
+    const {admin_token:token} = await readSecrets(credentialsDirectory(), process.env, config.profile);
     if (!origin || !token) throw Error("Configure the management URL and admin token");
     await requireGuards(origin,token,show);
     async function request(input:object) {
@@ -185,11 +187,14 @@ async function redirect(action:Action,show:string,raw:string|undefined,opts:{jso
 }
 
 export function registerRedirects(shows:Command) {
-  shows.command("redirect <show> <destination>").description("Forward the feed to another host and freeze edits")
-    .option("--yes").option("--json").action((show,url,opts)=>redirect("start",show,url,opts));
+  shows.command("redirect <arg1> [arg2]").description("Forward the feed to another host and freeze edits")
+    .option("--yes").option("--json").action((arg1: string, arg2: string | undefined, opts: {json?: boolean; yes?: boolean}) => {
+      const [show, url] = arg2 !== undefined ? [arg1, arg2] : [undefined, arg1];
+      return redirect("start", show, url, opts);
+    });
   for (const action of ["status","cancel","finish"] as const) {
-    const cmd=shows.command("redirect-"+action+" <show>").option("--json");
+    const cmd=shows.command("redirect-"+action+" [show]").option("--json");
     if (action!=="status") cmd.option("--yes");
-    cmd.action((show,opts)=>redirect(action,show,undefined,opts));
+    cmd.action((show: string | undefined, opts: {json?: boolean; yes?: boolean}) => redirect(action, show, undefined, opts));
   }
 }

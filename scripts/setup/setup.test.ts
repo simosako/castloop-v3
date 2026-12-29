@@ -502,13 +502,15 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       account_id: ACCOUNT_A,
       management_bucket: "my-pod-m",
       delivery_bucket: "my-pod-d",
+      delivery_base: "https://my-pod-d.acct.workers.dev",
+      profile: "my-pod",
     });
 
     const stateJson = JSON.parse(await readFile(join(workspace, ".castloop", "state.json"), "utf8"));
     expect(stateJson).toEqual({ version: 1, shows: {} });
 
     const credDir = join(xdg, "castloop");
-    const cliSecrets = await readSecrets(credDir, {});
+    const cliSecrets = await readSecrets(credDir, {}, cliConfig.profile);
     expect(cliSecrets).toEqual({
       admin_token: generatedAdmin,
       r2_access_key_id: "cli-tok-id",
@@ -544,11 +546,12 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create"))).toBe(false);
   });
 
-  test("credentials overwrite guard protects existing credentials unless confirmed or --force", async () => {
+  test("per-profile credentials avoid collisions across prefixes and guard same-profile overwrites", async () => {
     const tmp = await makeTempDir();
     const xdg = join(tmp, "xdg");
     const credDir = join(xdg, "castloop");
-    await setSecret(credDir, "admin_token", "existing-prod-admin-token");
+    await setSecret(credDir, "admin_token", "existing-legacy-admin-token");
+    await setSecret(credDir, "admin_token", "existing-prod-admin-token", "my-pod");
 
     const generatedAdmin = "b".repeat(64);
     const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -559,6 +562,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
+    // Same prefix collides with [profiles.my-pod] and refuses without --force
     const mock1 = createMockEnvironment();
     const errors1: string[] = [];
     const code1 = await runSetup(["--prefix", "my-pod", "--workspace", join(tmp, "ws1")], {
@@ -572,11 +576,12 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
     expect(code1).toBe(1);
     expect(errors1.join("\n")).toContain("Refusing to overwrite existing credentials");
-    expect((await readSecrets(credDir, {})).admin_token).toBe("existing-prod-admin-token");
+    expect((await readSecrets(credDir, {}, "my-pod")).admin_token).toBe("existing-prod-admin-token");
+    expect((await readSecrets(credDir, {})).admin_token).toBe("existing-legacy-admin-token");
 
-    // With --force it overwrites
+    // Different prefix writes to [profiles.staging] WITHOUT colliding or touching prod/legacy!
     const mock2 = createMockEnvironment();
-    const code2 = await runSetup(["--prefix", "my-pod-2", "--workspace", join(tmp, "ws2"), "--force"], {
+    const code2 = await runSetup(["--prefix", "staging", "--workspace", join(tmp, "ws2")], {
       client: new CloudflareClient({ cfBin: "cf", runner: mock2.runner, retryDelayMs: 0 }),
       env: { XDG_CONFIG_HOME: xdg },
       log: () => {},
@@ -585,7 +590,24 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       generateAdminToken: () => generatedAdmin,
     });
     expect(code2).toBe(0);
-    expect((await readSecrets(credDir, {})).admin_token).toBe(generatedAdmin);
+    expect((await readSecrets(credDir, {}, "staging")).admin_token).toBe(generatedAdmin);
+    expect((await readSecrets(credDir, {}, "my-pod")).admin_token).toBe("existing-prod-admin-token");
+    expect((await readSecrets(credDir, {})).admin_token).toBe("existing-legacy-admin-token");
+
+    // Same prefix with --force overwrites [profiles.my-pod] while preserving [profiles.staging] and legacy
+    const mock3 = createMockEnvironment();
+    const code3 = await runSetup(["--prefix", "my-pod", "--workspace", join(tmp, "ws3"), "--force"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: mock3.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: xdg },
+      log: () => {},
+      errorLog: () => {},
+      fetchFn: fakeFetch,
+      generateAdminToken: () => generatedAdmin,
+    });
+    expect(code3).toBe(0);
+    expect((await readSecrets(credDir, {}, "my-pod")).admin_token).toBe(generatedAdmin);
+    expect((await readSecrets(credDir, {}, "staging")).admin_token).toBe(generatedAdmin);
+    expect((await readSecrets(credDir, {})).admin_token).toBe("existing-legacy-admin-token");
   });
 
   test("--update preserves existing runtime vars, custom domain bindings, and secrets without touching buckets or credentials", async () => {

@@ -3,9 +3,13 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
+import { readConfig, setConfigValue } from "../src/config";
 import { Downloads, limits, publicResponse } from "../src/download";
-import { prepareImport } from "../src/import";
-import { initWorkspace } from "../src/workspace";
+import { linkWorkspaceConfig, prepareImport } from "../src/import";
+import { compareFeeds, runImportVerify, selectSampleIndices } from "../src/import-verify";
+import { planMetadataPush } from "../src/metadata";
+import { initWorkspace, newShow } from "../src/workspace";
+import { readVerificationFeed } from "@castloop/domain";
 
 const source = "https://example.org/rss";
 const zone = { timezone: "Asia/Tokyo" };
@@ -245,4 +249,167 @@ test("HTML and credit notices point to the affected Show and Episode fields", as
       expect(issues).toContainEqual(expect.objectContaining({ code: "author_email_removed", path: file + ":author" }));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("import runs directly within an existing configured workspace and protects against accidental push", async () => {
+  const root = await temp();
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", "https://mgmt.example");
+    await setConfigValue(root, "account_id", "a".repeat(32));
+    await setConfigValue(root, "management_bucket", "mgmt-bucket");
+    await setConfigValue(root, "delivery_bucket", "deliv-bucket");
+    await setConfigValue(root, "delivery_base", "https://deliv.example");
+    await setConfigValue(root, "profile", "prod");
+    const existingShow = await newShow(root);
+
+    const { plan, exit_code } = await prepareImport(root, source, zone, async url =>
+      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+    expect(exit_code).toBe(0);
+    expect(plan.show_id).not.toBe(existingShow);
+
+    // Ordinary push without --show must skip the unuploaded imported Show.
+    const plans = await planMetadataPush(root);
+    expect(plans.map(p => p.showId)).toEqual([existingShow]);
+    // Explicit push targeting the unuploaded imported Show must fail with UsageError.
+    await expect(planMetadataPush(root, plan.show_id)).rejects.toThrow("castloop import upload");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("linkWorkspaceConfig copies non-secret installation settings and refuses conflicting targets", async () => {
+  const configured = await temp();
+  const offline = await temp();
+  try {
+    await initWorkspace(configured);
+    await setConfigValue(configured, "management_url", "https://mgmt.example");
+    await setConfigValue(configured, "account_id", "b".repeat(32));
+    await setConfigValue(configured, "management_bucket", "b-mgmt");
+    await setConfigValue(configured, "delivery_bucket", "b-deliv");
+    await setConfigValue(configured, "delivery_base", "https://b-deliv.example");
+    await setConfigValue(configured, "profile", "staging");
+
+    await linkWorkspaceConfig(offline, configured);
+    const linked = await readConfig(offline);
+    expect(linked).toEqual({
+      management_url: "https://mgmt.example",
+      account_id: "b".repeat(32),
+      management_bucket: "b-mgmt",
+      delivery_bucket: "b-deliv",
+      delivery_base: "https://b-deliv.example",
+      profile: "staging",
+    });
+
+    // Idempotent re-link succeeds, conflicting config fails cleanly.
+    await linkWorkspaceConfig(offline, configured);
+    await setConfigValue(offline, "profile", "other");
+    await expect(linkWorkspaceConfig(offline, configured)).rejects.toThrow("conflicting profile");
+  } finally {
+    await rm(configured, { recursive: true, force: true });
+    await rm(offline, { recursive: true, force: true });
+  }
+});
+
+test("import verify checks counts, GUIDs, dates, enclosure sizes/types, and HTTP 206 Range probes", async () => {
+  const root = await temp();
+  const audio1 = Buffer.alloc(1000, 1);
+  const audio2 = Buffer.alloc(2000, 2);
+  let breakRange = false;
+  let newXml = "";
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/s-01234567/feed.xml") {
+        return new Response(newXml, { status: 200, headers: { "Content-Type": "application/rss+xml" } });
+      }
+      const data = url.pathname === "/s-01234567/ep1.mp3" ? audio1 : url.pathname === "/s-01234567/ep2.m4a" ? audio2 : null;
+      if (!data) return new Response("Not found", { status: 404 });
+      if (req.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "Content-Length": String(data.length), "Content-Type": "audio/mpeg" } });
+      }
+      if (req.headers.get("range") === "bytes=0-0") {
+        if (breakRange) return new Response(data, { status: 200 });
+        return new Response(data.subarray(0, 1), {
+          status: 206,
+          headers: { "Content-Range": `bytes 0-0/${data.length}`, "Content-Length": "1" },
+        });
+      }
+      return new Response(data, { status: 200 });
+    },
+  });
+
+  try {
+    const oldXml = `<rss version="2.0"><channel><title>Show</title>
+      <item><title>Ep 1</title><guid isPermaLink="false">g-1</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+        <enclosure url="https://old.example/1.mp3" length="1000" type="audio/mpeg"/></item>
+      <item><title>Ep 2</title><guid>https://old.example/2</guid><pubDate>Wed, 25 Mar 2020 07:00:00 +0900</pubDate>
+        <enclosure url="https://old.example/2.m4a" length="2000" type="audio/x-m4a"/></item>
+    </channel></rss>`;
+    const oldFile = join(root, "old.xml");
+    await writeFile(oldFile, oldXml);
+
+    newXml = `<rss version="2.0"><channel><title>Show</title>
+      <item><title>Ep 1</title><guid isPermaLink="false">g-1</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+        <enclosure url="${server.url.origin}/s-01234567/ep1.mp3" length="1000" type="audio/mpeg"/></item>
+      <item><title>Ep 2</title><guid>https://old.example/2</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+        <enclosure url="${server.url.origin}/s-01234567/ep2.m4a" length="2000" type="audio/mp4"/></item>
+    </channel></rss>`;
+
+    // 1. Passing parity + HTTP 206 Range probes (including audio/x-m4a -> audio/mp4 normalization)
+    const ok = await runImportVerify(root, "s-01234567", { old: oldFile, new: `${server.url.origin}/s-01234567/feed.xml`, sample: "all" });
+    expect(ok.passed).toBe(true);
+    expect(ok.exit_code).toBe(0);
+    expect(ok.counts).toEqual({ old: 2, new: 2, matched: true });
+    expect(ok.guids).toEqual({ matched: 2, missing: [], extra: [], permalink_mismatches: [] });
+    expect(ok.dates).toEqual({ matched: 2, mismatches: [] });
+    expect(ok.range_probes.every(p => p.ok && p.range_status === 206)).toBe(true);
+    expect(ok.issues).toContainEqual(expect.objectContaining({ code: "enclosure_type_normalized", severity: "info" }));
+
+    // 2. Non-206 Range response fails with exit_code 1
+    breakRange = true;
+    const badRange = await runImportVerify(root, "s-01234567", { old: oldFile, new: `${server.url.origin}/s-01234567/feed.xml`, sample: "1" });
+    expect(badRange.passed).toBe(false);
+    expect(badRange.exit_code).toBe(1);
+    expect(badRange.range_probes[0]?.ok).toBe(false);
+    breakRange = false;
+
+    // 3. Missing GUID + date drift fails with exit_code 2
+    newXml = `<rss version="2.0"><channel><title>Show</title>
+      <item><title>Ep 1</title><guid isPermaLink="false">g-1</guid><pubDate>Tue, 24 Mar 2020 23:00:00 GMT</pubDate>
+        <enclosure url="${server.url.origin}/s-01234567/ep1.mp3" length="999" type="audio/mpeg"/></item>
+    </channel></rss>`;
+    const mismatch = await runImportVerify(root, "s-01234567", { old: oldFile, new: `${server.url.origin}/s-01234567/feed.xml`, sample: "0" });
+    expect(mismatch.passed).toBe(false);
+    expect(mismatch.exit_code).toBe(2);
+    expect(mismatch.counts.matched).toBe(false);
+    expect(mismatch.guids.missing).toEqual(["https://old.example/2"]);
+    expect(mismatch.dates.mismatches).toHaveLength(1);
+    expect(mismatch.enclosures.size_mismatches).toHaveLength(1);
+
+    // 4. Stale old RSS length is treated as warning when verified inventory size matches new feed
+    const staleCompare = compareFeeds(
+      readVerificationFeed(oldXml.replace('length="1000"', 'length="9999"')),
+      readVerificationFeed(`<rss version="2.0"><channel><title>Show</title>
+        <item><title>Ep 1</title><guid isPermaLink="false">g-1</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+          <enclosure url="https://cdn.example/1.mp3" length="1000" type="audio/mpeg"/></item>
+        <item><title>Ep 2</title><guid>https://old.example/2</guid><pubDate>Tue, 24 Mar 2020 22:00:00 GMT</pubDate>
+          <enclosure url="https://cdn.example/2.m4a" length="2000" type="audio/mp4"/></item>
+      </channel></rss>`),
+      {
+        show_id: "s-01234567",
+        items: [
+          { position: 1, episode_id: "e-00000001", guid: "g-1", is_permalink: false, audio: { path: "s-01234567/e-00000001/audio.mp3", sha256: "a".repeat(64), size: 1000 } },
+          { position: 2, episode_id: "e-00000002", guid: "https://old.example/2", is_permalink: true, audio: { path: "s-01234567/e-00000002/audio.m4a", sha256: "b".repeat(64), size: 2000 } },
+        ],
+      },
+    );
+    expect(staleCompare.issues.some(i => i.severity === "error")).toBe(false);
+    expect(staleCompare.issues).toContainEqual(expect.objectContaining({ code: "old_enclosure_length_stale", severity: "warning" }));
+    expect(selectSampleIndices(10, 3)).toEqual([0, 5, 9]);
+  } finally {
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
 });

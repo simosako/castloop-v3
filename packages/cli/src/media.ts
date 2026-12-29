@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 import { parseStream, parseBlob } from "music-metadata";
 import { imageSize } from "image-size";
 import jpeg from "jpeg-js";
@@ -9,9 +10,51 @@ import type { AudioMime } from "@castloop/domain";
 import { UsageError } from "./errors";
 
 const MAX_AUDIO_BYTES = 1024 * 1024 * 1024;
+const MAX_COVER_BYTES = 20 * 1024 * 1024;
+
+export function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@+-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function suggestedOutput(inputPath: string, suffix: string, extension: string): string {
+  const dir = dirname(inputPath);
+  const ext = extname(inputPath);
+  const stem = basename(inputPath, ext) || "output";
+  const filename = `${stem}-${suffix}.${extension}`;
+  return dir === "." ? filename : join(dir, filename);
+}
+
+function withAudioHint(message: string, displayPath: string, reason: "video" | "format" | "corrupt" | "size"): UsageError {
+  const input = shellQuote(displayPath);
+  const output = shellQuote(suggestedOutput(displayPath, "castloop", "m4a"));
+  const command = reason === "video"
+    ? `ffmpeg -i ${input} -vn -c:a aac -b:a 128k -movflags +faststart ${output}`
+    : reason === "size"
+      ? `ffmpeg -i ${input} -vn -c:a aac -b:a 96k -movflags +faststart ${output}`
+      : reason === "corrupt"
+        ? `ffmpeg -i ${input} -vn -c:a aac -b:a 128k -movflags +faststart ${output}`
+        : `ffmpeg -i ${input} -c:a aac -b:a 128k -movflags +faststart ${output}`;
+  return new UsageError(`${message}\nHint: convert with:\n  ${command}`);
+}
+
+function withCoverHint(message: string, displayPath: string, reason: "dimensions" | "alpha" | "colorspace" | "size" | "decode"): UsageError {
+  const input = shellQuote(displayPath);
+  const output = reason === "alpha"
+    ? shellQuote(suggestedOutput(displayPath, "castloop", "png"))
+    : shellQuote(suggestedOutput(displayPath, "castloop", "jpg"));
+  const command = reason === "alpha"
+    ? `magick ${input} -background white -alpha remove -alpha off -colorspace sRGB -type TrueColor ${output}`
+    : reason === "colorspace"
+      ? `magick ${input} -colorspace sRGB -type TrueColor ${output}`
+      : reason === "size"
+        ? `magick ${input} -background white -alpha remove -alpha off -colorspace sRGB -resize '3000x3000>' -quality 85 ${output}`
+        : `magick ${input} -background white -alpha remove -alpha off -colorspace sRGB -resize 1400x1400^ -gravity center -extent 1400x1400 ${output}`;
+  return new UsageError(`${message}\nHint: convert with:\n  ${command}`);
+}
 
 /** Check an authoritative Xing/Info byte count when present in the first frame. */
-async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<void> {
+async function checkDeclaredMpegSize(path: string, fileSize: number, displayPath: string): Promise<void> {
   const file = await open(path, "r");
   try {
     const header = Buffer.alloc(10);
@@ -50,7 +93,7 @@ async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<vo
       const marker = Buffer.alloc(3);
       if ((await file.read(marker, 0, marker.length, fileSize - 128)).bytesRead === 3 && marker.equals(Buffer.from("TAG"))) audioEnd -= 128;
     }
-    if (declaredSize > audioEnd - start) throw new UsageError("MP3 is truncated: its declared audio data exceeds the file size");
+    if (declaredSize > audioEnd - start) throw withAudioHint("MP3 is truncated: its declared audio data exceeds the file size", displayPath, "corrupt");
     const declaredFrames = flags & 1 ? first.readUInt32BE(offset + 8) : 0;
     if (declaredFrames >= 4 && declaredSize > frameSize) {
       // The metadata reader normally stops after the Xing header and cannot see damaged
@@ -63,7 +106,7 @@ async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<vo
         const samplesPerFrame = version === 3 ? 1152 : 576;
         if (scanned.format.container === "MPEG" && /^MPEG .* Layer 3$/.test(scanned.format.codec ?? "") && scanned.format.sampleRate === sampleHz &&
             Number.isSafeInteger(samples) && samples! < declaredFrames * samplesPerFrame) {
-          throw new UsageError("Invalid MP3: fewer MPEG audio frames were found than declared in its Xing/Info header");
+          throw withAudioHint("Invalid MP3: fewer MPEG audio frames were found than declared in its Xing/Info header", displayPath, "corrupt");
         }
       } finally { source.destroy(); }
     }
@@ -71,7 +114,7 @@ async function checkDeclaredMpegSize(path: string, fileSize: number): Promise<vo
 }
 
 // A fast-start MP4 can retain duration metadata even after losing media bytes.
-async function checkMp4Size(path: string, size: number) {
+async function checkMp4Size(path: string, size: number, displayPath: string) {
   const file = await open(path, "r");
   const header = Buffer.alloc(16);
   let media = false;
@@ -81,18 +124,19 @@ async function checkMp4Size(path: string, size: number) {
       const n = header.readUInt32BE();
       const length = n === 1 ? Number(header.readBigUInt64BE(8)) : n || size - i;
       const min = n === 1 ? 16 : 8;
-      if (bytesRead < min || length < min || i + length > size) throw new UsageError("Truncated MP4 box");
+      if (bytesRead < min || length < min || i + length > size) throw withAudioHint("Truncated MP4 box", displayPath, "corrupt");
       if (header.toString("ascii", 4, 8) === "mdat" && length > min) media = true;
       i += length;
     }
-    if (!media) throw new UsageError("Missing MP4 media data");
+    if (!media) throw withAudioHint("Missing MP4 media data", displayPath, "corrupt");
   } finally { await file.close(); }
 }
 
 /** Inspect metadata and hash a local file; upload must verify the same digest again. */
-export async function inspectAudio(path: string): Promise<{ mime: AudioMime; size: number; duration_ms: number; sha256: string }> {
+export async function inspectAudio(path: string, displayPath = path): Promise<{ mime: AudioMime; size: number; duration_ms: number; sha256: string }> {
   const before = await stat(path);
-  if (!before.isFile() || before.size <= 0 || before.size > MAX_AUDIO_BYTES) throw new UsageError("Audio must be a nonempty file no larger than 1 GiB");
+  if (!before.isFile() || before.size <= 0) throw new UsageError("Audio must be a nonempty file no larger than 1 GiB");
+  if (before.size > MAX_AUDIO_BYTES) throw withAudioHint("Audio must be a nonempty file no larger than 1 GiB", displayPath, "size");
   let format: Awaited<ReturnType<typeof parseBlob>>["format"];
   let warnings: Awaited<ReturnType<typeof parseBlob>>["quality"]["warnings"];
   // Omit the filename so the reader probes the bytes even for a misleading suffix.
@@ -103,26 +147,26 @@ export async function inspectAudio(path: string): Promise<{ mime: AudioMime; siz
   }
   catch (error) {
     if (error && typeof error === "object" && "syscall" in error) throw error;
-    throw new UsageError(`Invalid audio: ${error instanceof Error ? error.message : String(error)}`);
+    throw withAudioHint(`Invalid audio: ${error instanceof Error ? error.message : String(error)}`, displayPath, "corrupt");
   }
   const tracks = format.trackInfo;
   let mime: AudioMime;
-  if (!format.hasAudio || format.hasVideo) throw new UsageError("Expected audio without video");
+  if (!format.hasAudio || format.hasVideo) throw withAudioHint("Expected audio without video", displayPath, "video");
   if (format.container === "MPEG" && /^MPEG .* Layer 3$/.test(format.codec ?? "")) mime = "audio/mpeg";
   else if (format.container?.startsWith("ADTS/") && format.codec === "AAC") mime = "audio/aac";
   else if (tracks.length && tracks.every(t => t.codecId === "mp4a" && t.codecName === "MPEG-4/AAC" && t.audio)) mime = "audio/mp4";
-  else throw new UsageError("Expected MP3 or AAC in MP4 or ADTS");
+  else throw withAudioHint("Expected MP3 or AAC in MP4 or ADTS", displayPath, "format");
 
   // music-metadata can recover a partial duration after an invalid MPEG frame.
   // Do not ignore this specific audio-header error; unrelated tag warnings may
   // still describe playable audio and must not be treated as frame corruption.
   if (warnings.some(warning => warning.message === "Parse error: Cannot determine bit-rate" || /^Frame \d+corrupt: negative frameDataLeft$/.test(warning.message))) {
-    throw new UsageError("Invalid MP3: an invalid or unsupported MPEG audio frame was detected");
+    throw withAudioHint("Invalid MP3: an invalid or unsupported MPEG audio frame was detected", displayPath, "corrupt");
   }
-  if (mime === "audio/mpeg") await checkDeclaredMpegSize(path, before.size);
-  if (mime === "audio/mp4") await checkMp4Size(path, before.size);
+  if (mime === "audio/mpeg") await checkDeclaredMpegSize(path, before.size, displayPath);
+  if (mime === "audio/mp4") await checkMp4Size(path, before.size, displayPath);
   const duration_ms = Math.round((format.duration ?? 0) * 1000);
-  if (!Number.isSafeInteger(duration_ms) || duration_ms <= 0) throw new UsageError("Audio duration is missing or invalid");
+  if (!Number.isSafeInteger(duration_ms) || duration_ms <= 0) throw withAudioHint("Audio duration is missing or invalid", displayPath, "corrupt");
   const hash = createHash("sha256");
   let remaining = 0;
   let header = Buffer.alloc(0);
@@ -133,13 +177,13 @@ export async function inspectAudio(path: string): Promise<{ mime: AudioMime; siz
     let i = remaining;
     while (i + 7 <= data.length) {
       const length = ((data[i+3] & 3) << 11) | (data[i+4] << 3) | (data[i+5] >> 5);
-      if (data[i] !== 255 || (data[i+1] & 0xf6) !== 0xf0 || length < 7) throw new UsageError("Invalid ADTS frame");
+      if (data[i] !== 255 || (data[i+1] & 0xf6) !== 0xf0 || length < 7) throw withAudioHint("Invalid ADTS frame", displayPath, "corrupt");
       i += length;
     }
     header = data.subarray(i);
     remaining = Math.max(0, i - data.length);
   }
-  if (remaining || header.length) throw new UsageError("Truncated ADTS frame");
+  if (remaining || header.length) throw withAudioHint("Truncated ADTS frame", displayPath, "corrupt");
   const after = await stat(path);
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
     throw new Error("Audio file changed during inspection; try again");
@@ -168,9 +212,10 @@ function jpegComponents(bytes: Buffer): number {
   throw new Error("JPEG frame not found");
 }
 
-export async function inspectCover(path: string): Promise<{ mime: "image/jpeg" | "image/png"; width: number; height: number; color: "rgb"; alpha: false; size: number; sha256: string }> {
+export async function inspectCover(path: string, displayPath = path): Promise<{ mime: "image/jpeg" | "image/png"; width: number; height: number; color: "rgb"; alpha: false; size: number; sha256: string }> {
   const before = await stat(path);
-  if (!before.isFile() || before.size <= 0 || before.size > 20 * 1024 * 1024) throw new UsageError("Cover must be a nonempty file no larger than 20 MiB");
+  if (!before.isFile() || before.size <= 0) throw new UsageError("Cover must be a nonempty file no larger than 20 MiB");
+  if (before.size > MAX_COVER_BYTES) throw withCoverHint("Cover must be a nonempty file no larger than 20 MiB", displayPath, "size");
   const bytes = await readFile(path);
   const after = await stat(path);
   if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || bytes.length !== before.size) {
@@ -178,25 +223,31 @@ export async function inspectCover(path: string): Promise<{ mime: "image/jpeg" |
   }
   let dimensions: ReturnType<typeof imageSize>;
   try { dimensions = imageSize(bytes); }
-  catch (error) { throw new UsageError(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`); }
+  catch (error) { throw withCoverHint(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`, displayPath, "decode"); }
   const { type, width, height } = dimensions;
-  if ((type !== "jpg" && type !== "png") || width !== height || width < 1400 || width > 3000) throw new UsageError("Cover must be a square 1400–3000 pixel JPEG or PNG");
-  try {
+  if ((type !== "jpg" && type !== "png") || width !== height || width < 1400 || width > 3000) {
+    const detail = width && height ? ` (got ${type ?? "unknown"} ${width}x${height})` : "";
+    throw withCoverHint(`Cover must be a square 1400–3000 pixel JPEG or PNG${detail}`, displayPath, "dimensions");
+  }
   if (type === "jpg") {
-    if (jpegComponents(bytes) !== 3) throw new Error("JPEG must have three color components");
-    jpeg.decode(bytes, { maxMemoryUsageInMB: 256 });
+    let components: number;
+    try { components = jpegComponents(bytes); }
+    catch (error) { throw withCoverHint(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`, displayPath, "decode"); }
+    if (components !== 3) throw withCoverHint("Invalid cover image: JPEG must have three color components", displayPath, "colorspace");
+    try { jpeg.decode(bytes, { maxMemoryUsageInMB: 256 }); }
+    catch (error) { throw withCoverHint(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`, displayPath, "decode"); }
   } else {
     // PNG truecolor without an alpha channel. tRNS can add transparency to truecolor.
-    if (bytes[25] !== 2) throw new Error("PNG must use RGB without an alpha channel");
+    if (bytes[25] !== 2) throw withCoverHint("Invalid cover image: PNG must use RGB without an alpha channel", displayPath, "alpha");
     let pos = 8;
     while (pos + 12 <= bytes.length) {
       const length = bytes.readUInt32BE(pos);
-      if (pos + length + 12 > bytes.length) throw new Error("Invalid PNG chunk");
-      if (bytes.toString("ascii", pos + 4, pos + 8) === "tRNS") throw new Error("PNG transparency is unsupported");
+      if (pos + length + 12 > bytes.length) throw withCoverHint("Invalid cover image: Invalid PNG chunk", displayPath, "decode");
+      if (bytes.toString("ascii", pos + 4, pos + 8) === "tRNS") throw withCoverHint("Invalid cover image: PNG transparency is unsupported", displayPath, "alpha");
       pos += length + 12;
     }
-    PNG.sync.read(bytes, { checkCRC: true });
+    try { PNG.sync.read(bytes, { checkCRC: true }); }
+    catch (error) { throw withCoverHint(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`, displayPath, "decode"); }
   }
-  } catch (error) { throw new UsageError(`Invalid cover image: ${error instanceof Error ? error.message : String(error)}`); }
   return { mime: type === "jpg" ? "image/jpeg" : "image/png", width, height, color: "rgb", alpha: false, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
