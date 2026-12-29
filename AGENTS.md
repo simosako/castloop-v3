@@ -36,4 +36,8 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Use the [approved Episode metadata design](docs/designs/episode-metadata.md) for the v0.5.0 changes to credits, artwork, import diagnostics, protocol 4 and storage schema 4. See the [review decisions](docs/designs/reviews/episode-metadata/goldfish_review_report.md).
 - When moving or adding documentation, update relative Markdown links and this guide so agents can find the current source of truth.
 
-- Follow the [Castloop agent guide](skills/castloop/SKILL.md) when managing an installation through the CLI.
+- Use the lifecycle agent skills for Castloop workflows:
+  - [castloop-setup](skills/castloop-setup/SKILL.md) for initial Cloudflare deployment (`bun run setup`) and Worker updates (`--update`).
+  - [castloop-onboarding](skills/castloop-onboarding/SKILL.md) for creating a new Show and publishing the first Episode.
+  - [castloop-migrate](skills/castloop-migrate/SKILL.md) for RSS import, warning triage, upload verification and host transfer.
+  - [castloop](skills/castloop/SKILL.md) for day-2 Show/Episode operations, schedules and recovery through the CLI.

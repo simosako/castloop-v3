@@ -23,10 +23,10 @@ Castloop は開発初期のプロジェクトです。Cloudflare の無料プラ
 
 | やりたいこと | 最初に読むガイド |
 | --- | --- |
-| 配信環境を作る | [v0.5.0 のインストール](docs/installation_ja.md)。Cloudflare アカウントとターミナルが必要です。無料枠を超えると料金が発生する場合があります。 |
-| 新しい番組を始める | [最初の番組とエピソードを公開する](docs/getting-started_ja.md)。公開後にアプリで再生を確認します。 |
-| 既存の番組を移す | [RSS フィードの取り込み（英語）](docs/migration-and-restore.md#prepare-a-podcast-from-another-host)で各回の識別子を引き継ぎます。新しい配信を確認するまで、元のサービスを継続してください。 |
-| 導入済みの番組を管理する | [公開状況の確認、編集、公開停止（英語）](docs/operations.md)を参照してください。 |
+| 配信環境を作る | [インストールガイド](docs/installation_ja.md)の `bun run setup` で一括構築（または[セットアップスキル](skills/castloop-setup/SKILL.md)）。Cloudflare アカウントとターミナルが必要です。無料枠を超えると料金が発生する場合があります。 |
+| 新しい番組を始める | [最初の番組とエピソードを公開する](docs/getting-started_ja.md)（または[オンボーディングスキル](skills/castloop-onboarding/SKILL.md)）。公開後にアプリで再生を確認します。 |
+| 既存の番組を移す | [RSS フィードの取り込み（英語）](docs/migration-and-restore.md#prepare-a-podcast-from-another-host)（または[移行スキル](skills/castloop-migrate/SKILL.md)）で各回の識別子を引き継ぎます。新しい配信を確認するまで、元のサービスを継続してください。 |
+| 導入済みの番組を管理する | [公開状況の確認、編集、公開停止（英語）](docs/operations.md)（または[運用スキル](skills/castloop/SKILL.md)）を参照してください。 |
 
 [Installation](docs/installation.md) · [Getting started](docs/getting-started.md)
 
@@ -40,7 +40,7 @@ castloop episode list <show-id> --status scheduled --sort oldest
 castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。自動化には[エージェント向けガイド（英語）](skills/castloop/SKILL.md)を参照してください。
+プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。AI エージェントでの自動化にはライフサイクル別のスキル（英語）を参照してください：[セットアップ](skills/castloop-setup/SKILL.md)・[初回公開](skills/castloop-onboarding/SKILL.md)・[移行](skills/castloop-migrate/SKILL.md)・[日常運用](skills/castloop/SKILL.md)。
 
 ## ドキュメント
 

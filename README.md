@@ -23,10 +23,10 @@ Castloop is an early-stage project. It has been exercised in a Cloudflare Free-p
 
 | What do you want to do? | Start here |
 | --- | --- |
-| Set up hosting | [Install v0.5.0](docs/installation.md) once. You’ll need a Cloudflare account and a terminal. Usage beyond free allowances may incur charges. |
-| Start a new podcast | [Publish your first Show and Episode](docs/getting-started.md), then listen in your app. |
-| Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
-| Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md). |
+| Set up hosting | Run `bun run setup` via the [installation guide](docs/installation.md) once (or use the [setup skill](skills/castloop-setup/SKILL.md)). You’ll need a Cloudflare account and a terminal. Usage beyond free allowances may incur charges. |
+| Start a new podcast | [Publish your first Show and Episode](docs/getting-started.md) (or use the [onboarding skill](skills/castloop-onboarding/SKILL.md)), then listen in your app. |
+| Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) (or use the [migration skill](skills/castloop-migrate/SKILL.md)) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
+| Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md) (or use the [operations skill](skills/castloop/SKILL.md)). |
 
 [日本語のインストール手順](docs/installation_ja.md) · [最初の番組とエピソードを公開する](docs/getting-started_ja.md)
 
@@ -40,7 +40,7 @@ castloop episode list <show-id> --status scheduled --sort oldest
 castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-Check the UTC time in the preview. Remove `--dry-run` to save. For automation see the [agent guide](skills/castloop/SKILL.md).
+Check the UTC time in the preview. Remove `--dry-run` to save. For AI agent workflows see the lifecycle skills: [setup](skills/castloop-setup/SKILL.md), [onboarding](skills/castloop-onboarding/SKILL.md), [migration](skills/castloop-migrate/SKILL.md), and [day-2 operations](skills/castloop/SKILL.md).
 
 ## Documentation
 

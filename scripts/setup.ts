@@ -1,0 +1,283 @@
+import { randomBytes } from "node:crypto";
+import { credentialsDirectory, readSecrets } from "../packages/cli/src/config";
+import {
+  deriveResourceNames,
+  formatDryRunPlan,
+  parseArgs,
+  promptConfirm,
+  promptText,
+  SetupUsageError,
+  usageText,
+  validatePrefix,
+  type ResourceNames,
+} from "./setup/args";
+import { CloudflareClient, verifyManagementAuth, type WorkerRuntimeVars } from "./setup/cloudflare";
+import { provisionR2Credentials, redactSecrets } from "./setup/r2-tokens";
+import {
+  buildManifest,
+  credentialsFilePath,
+  formatSetupSummary,
+  initializeWorkspaceFiles,
+  readInstallationManifest,
+  readWorkspaceFallbackConfig,
+  writeInstallationManifest,
+  writeLocalCredentials,
+} from "./setup/workspace";
+
+export interface SetupDependencies {
+  client?: CloudflareClient;
+  env?: Readonly<Record<string, string | undefined>>;
+  log?: (message: string) => void;
+  errorLog?: (message: string) => void;
+  promptText?: (label: string, defaultValue?: string) => Promise<string>;
+  promptSecret?: (label: string) => Promise<string>;
+  promptConfirm?: (label: string) => Promise<boolean>;
+  fetchFn?: typeof fetch;
+  generateAdminToken?: () => string;
+}
+
+function inferPrefixFromBuckets(managementBucket?: string, deliveryBucket?: string): string | undefined {
+  if (managementBucket?.endsWith("-m") && deliveryBucket?.endsWith("-d")) {
+    const mPrefix = managementBucket.slice(0, -2);
+    const dPrefix = deliveryBucket.slice(0, -2);
+    if (mPrefix && mPrefix === dPrefix) return mPrefix;
+  }
+  return undefined;
+}
+
+export async function runSetup(argv: readonly string[], deps: SetupDependencies = {}): Promise<number> {
+  const env = deps.env ?? process.env;
+  const log = deps.log ?? console.log;
+  const errorLog = deps.errorLog ?? console.error;
+  const askText = deps.promptText ?? ((label, def) => promptText(label, def));
+  const askConfirm = deps.promptConfirm ?? ((label) => promptConfirm(label));
+  const fetchFn = deps.fetchFn ?? fetch;
+  const generateAdminToken = deps.generateAdminToken ?? (() => randomBytes(32).toString("hex"));
+
+  const secretsToRedact: Array<string | undefined> = [
+    env.CLOUDFLARE_API_TOKEN,
+    env.CASTLOOP_ADMIN_TOKEN,
+    env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY,
+    env.CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY,
+  ];
+
+  try {
+    const options = parseArgs(argv, env);
+    if (options.help) {
+      log(usageText());
+      return 0;
+    }
+
+    const client = deps.client ?? new CloudflareClient({ env: env as NodeJS.ProcessEnv });
+    const credDir = credentialsDirectory(env);
+    const credPath = credentialsFilePath(env);
+
+    if (options.mode === "update") {
+      const existingManifest = await readInstallationManifest(options.workspace);
+      const fallbackCfg = existingManifest ? null : await readWorkspaceFallbackConfig(options.workspace);
+
+      const requestedAccountId =
+        options.accountId ?? existingManifest?.account_id ?? fallbackCfg?.accountId;
+      const account = await client.resolveAccount(requestedAccountId);
+
+      let names: ResourceNames;
+      if (existingManifest && !options.prefix) {
+        names = {
+          prefix: existingManifest.prefix,
+          managementWorker: existingManifest.workers.management,
+          deliveryWorker: existingManifest.workers.delivery,
+          copierWorker: existingManifest.workers.copier,
+          managementBucket: existingManifest.buckets.management,
+          deliveryBucket: existingManifest.buckets.delivery,
+        };
+      } else {
+        const inferred =
+          options.prefix ??
+          inferPrefixFromBuckets(fallbackCfg?.managementBucket, fallbackCfg?.deliveryBucket) ??
+          validatePrefix(await askText("Installation prefix"));
+        names = deriveResourceNames(inferred);
+      }
+
+      const missing = await client.checkMissingForUpdate(names);
+      if (missing.length > 0) {
+        throw new Error(
+          `Cannot update installation "${names.prefix}": missing Cloudflare resources:\n  - ${missing.join("\n  - ")}`,
+        );
+      }
+
+      const [managementRuntime, deliveryRuntime] = await Promise.all([
+        client.inspectWorkerRuntime(names.managementWorker),
+        client.inspectWorkerRuntime(names.deliveryWorker),
+      ]);
+      const effectiveManagementRuntime: WorkerRuntimeVars = {
+        ...managementRuntime,
+        deliveryBase: managementRuntime.deliveryBase || existingManifest?.delivery_base || "",
+      };
+
+      if (options.dryRun) {
+        log(
+          formatDryRunPlan({
+            mode: "update",
+            accountId: account.accountId,
+            accountName: account.accountName,
+            names,
+            workspace: options.workspace,
+            credentialMode: "preserve",
+            credentialsPath: credPath,
+            preservedVars: {
+              deliveryBase: effectiveManagementRuntime.deliveryBase,
+              customDeliveryBase:
+                effectiveManagementRuntime.customDeliveryBase || deliveryRuntime.customDeliveryBase,
+              customZoneId: effectiveManagementRuntime.customZoneId,
+              emailFrom: effectiveManagementRuntime.emailFrom,
+              emailTo: effectiveManagementRuntime.emailTo,
+            },
+          }),
+        );
+        return 0;
+      }
+
+      const { managementUrl, deliveryBase } = await client.deployUpdate({
+        accountId: account.accountId,
+        names,
+        managementRuntime: effectiveManagementRuntime,
+        deliveryRuntime,
+        log,
+      });
+
+      const localSecrets = await readSecrets(credDir, env).catch(() => ({} as { admin_token?: string }));
+      secretsToRedact.push(localSecrets.admin_token);
+      log("Verifying management endpoint reachability...");
+      await verifyManagementAuth(managementUrl, localSecrets.admin_token, fetchFn);
+
+      const manifest = buildManifest({
+        accountId: account.accountId,
+        names,
+        managementUrl,
+        deliveryBase,
+      });
+      await writeInstallationManifest(options.workspace, manifest);
+      log(
+        formatSetupSummary({
+          mode: "update",
+          manifest,
+          workspace: options.workspace,
+          credentialsPath: credPath,
+        }),
+      );
+      return 0;
+    }
+
+    // Create mode
+    const prefix = options.prefix ?? validatePrefix(await askText("Installation prefix (e.g. my-podcast)"));
+    const names = deriveResourceNames(prefix);
+    const account = await client.resolveAccount(options.accountId);
+
+    const collisions = await client.checkCollisions(names);
+    if (collisions.length > 0) {
+      throw new Error(
+        `Resource collision detected for prefix "${names.prefix}". Existing Cloudflare resources:\n  - ${collisions.join("\n  - ")}\nChoose a different --prefix or use --update to redeploy an existing installation.`,
+      );
+    }
+
+    if (options.dryRun) {
+      log(
+        formatDryRunPlan({
+          mode: "create",
+          accountId: account.accountId,
+          accountName: account.accountName,
+          names,
+          workspace: options.workspace,
+          credentialMode: options.manualR2Keys ? "manual" : "auto",
+          credentialsPath: credPath,
+        }),
+      );
+      return 0;
+    }
+
+    // 1. Provision R2 buckets + safety defaults
+    log(`Creating R2 buckets (${names.managementBucket}, ${names.deliveryBucket})...`);
+    await client.createR2Bucket(names.managementBucket);
+    await client.createR2Bucket(names.deliveryBucket);
+    log("Verifying r2.dev public access is disabled on both buckets...");
+    await client.verifyR2ManagedDomainDisabled(names.managementBucket);
+    await client.verifyR2ManagedDomainDisabled(names.deliveryBucket);
+    log(`Configuring 7-day incomplete-multipart lifecycle rule on ${names.managementBucket}...`);
+    await client.configureIncompleteMultipartLifecycle(names.managementBucket, 7);
+
+    // 2. Provision least-privilege R2 S3 credentials (auto with manual fallback)
+    const r2Credentials = await provisionR2Credentials({
+      accountId: account.accountId,
+      names,
+      manualR2Keys: options.manualR2Keys,
+      provisioner: client,
+      env,
+      prompt: deps.promptSecret,
+      log,
+    });
+    secretsToRedact.push(r2Credentials.cli.secretAccessKey, r2Credentials.copier.secretAccessKey);
+
+    // 3. Generate ADMIN_TOKEN and deploy Workers in dependency order
+    const adminToken = generateAdminToken();
+    secretsToRedact.push(adminToken);
+
+    const { managementUrl, deliveryBase } = await client.deployCreate({
+      accountId: account.accountId,
+      names,
+      copierR2: r2Credentials.copier,
+      adminToken,
+      log,
+    });
+
+    // 4. Verify 401 unauthenticated / 200 authenticated
+    log("Verifying management API authentication (401 unauthenticated, 200 authenticated)...");
+    await verifyManagementAuth(managementUrl, adminToken, fetchFn);
+
+    // 5. Initialize workspace files, non-secret manifest, and local credentials
+    await initializeWorkspaceFiles(options.workspace, {
+      managementUrl,
+      accountId: account.accountId,
+      managementBucket: names.managementBucket,
+      deliveryBucket: names.deliveryBucket,
+    });
+    const manifest = buildManifest({
+      accountId: account.accountId,
+      names,
+      managementUrl,
+      deliveryBase,
+    });
+    await writeInstallationManifest(options.workspace, manifest);
+
+    await writeLocalCredentials({
+      credDir,
+      secrets: {
+        admin_token: adminToken,
+        r2_access_key_id: r2Credentials.cli.accessKeyId,
+        r2_secret_access_key: r2Credentials.cli.secretAccessKey,
+      },
+      force: options.force,
+      confirmOverwrite: (path) =>
+        askConfirm(`Existing credentials found at ${path}. Overwrite with the new installation credentials?`),
+    });
+
+    log(
+      formatSetupSummary({
+        mode: "create",
+        manifest,
+        workspace: options.workspace,
+        credentialsPath: credPath,
+        credentialMode: r2Credentials.mode,
+      }),
+    );
+    return 0;
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    errorLog(redactSecrets(rawMessage, secretsToRedact));
+    return error instanceof SetupUsageError ? 2 : 1;
+  }
+}
+
+if (import.meta.main) {
+  const exitCode = await runSetup(process.argv.slice(2));
+  process.exit(exitCode);
+}

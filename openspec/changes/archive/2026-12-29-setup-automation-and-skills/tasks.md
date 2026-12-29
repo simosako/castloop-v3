@@ -1,0 +1,36 @@
+# Tasks
+
+## 1. Setup CLI Foundations & Preflight Checks
+
+- [x] 1.1 Create `scripts/setup/args.ts` for CLI flag parsing (`--prefix`, `--account-id`, `--workspace`, `--manual-r2-keys`, `--update`, `--dry-run`, `--force`, `--help`), interactive TTY prompts for missing inputs, and strict prefix/resource-name validation (`<prefix>-m`, `<prefix>-d`, `<prefix>-c`); add unit tests in `scripts/setup/setup.test.ts` covering valid/invalid prefixes, flag combinations, and error exits, and verify with `bun test scripts/setup`.
+- [x] 1.2 Create `scripts/setup/cloudflare.ts` wrapping `cf` CLI calls for `auth whoami` account auto-detection/multi-account rejection, paginated Worker / Durable Object namespace / R2 bucket inventory checks, collision detection (create mode), and existence checks (update mode); verify with unit tests using a mocked command runner via `bun test scripts/setup`.
+- [x] 1.3 Implement `--dry-run` plan formatting and execution path in `scripts/setup.ts` and register `"setup": "bun scripts/setup.ts"` in `package.json`; verify `bun run setup --help` and unit tests confirming `--dry-run` performs zero mutating calls and zero local writes.
+
+## 2. R2 Bucket Provisioning & Least-Privilege Credentials
+
+- [x] 2.1 Implement R2 bucket creation (`<prefix>-m`, `<prefix>-d`), `r2.dev` managed domain verification (`cf r2 buckets domains managed get`, aborting if enabled), and 7-day incomplete-multipart lifecycle configuration (`cf r2 buckets lifecycle replace`) in `scripts/setup/cloudflare.ts`; verify payloads and error paths with unit tests via `bun test scripts/setup`.
+- [x] 2.2 Create `scripts/setup/r2-tokens.ts` implementing permission-group discovery (`cf accounts tokens permission-groups list`), least-privilege policy construction for CLI (management R/W) and Copier (management R + delivery R/W) tokens via `cf accounts tokens create`, S3 credential derivation (`id` + lowercase hex `sha256(value)`), and manual credential fallback (`--manual-r2-keys`, env vars, no-echo TTY prompt, permission-error fallback); verify token policies, SHA-256 derivation, secret redaction, and fallback behavior via `bun test scripts/setup`.
+
+## 3. Ordered Worker Deployment, Updates & Local Workspace Initialization
+
+- [x] 3.1 Create `scripts/setup/cloudflare.config.ts.template` and ordered deployment orchestration (`placeholder` -> `copier` -> `management` -> `delivery`) with transient `[10007]` retry, immediate `finally` cleanup of temporary `0600` secret files, and HTTP `401`/`200` verification against `<managementUrl>/v1/shows` (with `Castloop-Protocol` header); add unit tests asserting binding/var/compatibility-date parity against `packages/worker/wrangler.jsonc`, `packages/worker/wrangler.copier.jsonc`, and `packages/delivery/wrangler.jsonc`, and verify with `bun test scripts/setup`.
+- [x] 3.2 Implement `--update` mode in `scripts/setup/cloudflare.ts` and `scripts/setup.ts` to read `.castloop/installation.json` / `.castloop/config.toml`, inspect currently deployed Worker plain-text vars and secret bindings via `cf workers versions`, verify `cf deploy` preserves existing secrets without `--secrets-file`, and redeploy `copier` -> `management` -> `delivery` without recreating buckets or rotating credentials; verify with mocked unit tests and `cf deploy --dry-run` parity checks via `bun test scripts/setup`.
+- [x] 3.3 Create `scripts/setup/workspace.ts` to write `.castloop/config.toml` (compatible with `packages/cli/src/config.ts`), non-secret `.castloop/installation.json`, and `credentials.toml` (respecting `XDG_CONFIG_HOME`, mode `0600`) with overwrite protection unless confirmed or `--force` is passed, plus non-secret summary output including management URL, delivery base URL, and `<delivery-base>/<show-id>/feed.xml` pattern; verify with unit tests covering fresh writes, overwrite guard, secret absence from manifests/output, and `packages/cli` `readConfig`/`readSecrets` compatibility via `bun test scripts/setup`.
+- [x] 3.4 Update `docs/installation.md`, `docs/installation_ja.md`, `README.md`, and `README_ja.md` to lead with `bun run setup` (create, `--dry-run`, `--manual-r2-keys`, and `--update`) while retaining `docs/deployment.md` as the manual reference; verify all relative Markdown links resolve to existing files and anchors.
+
+## 4. Lifecycle Agent Skills
+
+- [x] 4.1 Create `skills/castloop-setup/SKILL.md` with valid YAML frontmatter (`name`, `description`), prerequisites check, `--dry-run` preview workflow, manual R2 fallback handling without chat secrets, explicit confirmation gates (Cloudflare login, free-tier awareness, cloud mutations, credential overwrite), and `--update` guidance; verify frontmatter and referenced links.
+- [x] 4.2 Create `skills/castloop-onboarding/SKILL.md` with valid YAML frontmatter, configured-workspace checks, Show metadata & Apple category lookup (`packages/domain/src/apple-categories.json`), cover/audio validation and `ffmpeg`/`magick` conversion hints, expected intermediate exit-code-2 explanations, `--dry-run --json` preview, explicit confirmation gates for `show publish` and `episode publish`, and post-publish `check --delivery --json`; verify frontmatter and referenced links.
+- [x] 4.3 Create `skills/castloop-migrate/SKILL.md` with valid YAML frontmatter, fresh-directory offline `castloop import` workflow with explicit IANA timezone, `check --local --json` issue triage without exposing `author_email_removed` PII, confirmed TOML edits, resumable `import upload --json`, old-vs-new feed verification checklist, and explicit confirmation gates for >101-copy full rebuilds (`--yes`/`recover --rebuild`), publication, and host-transfer redirects; verify frontmatter and referenced links.
+- [x] 4.4 Update `AGENTS.md` and `README.md` / `README_ja.md` to cross-link `skills/castloop-setup/SKILL.md`, `skills/castloop-onboarding/SKILL.md`, and `skills/castloop-migrate/SKILL.md` alongside `skills/castloop/SKILL.md`; verify all links resolve cleanly.
+
+## 5. End-to-End Verification
+
+- [x] 5.1 Run full local checks (`bun test scripts/setup`, `bun run typecheck`, `bun run test:domain`, `bun run test:cli`, `bun run test:workers`, `bun run verify:bundles`) and ensure zero errors or regressions.
+- [x] 5.2 Run a disposable Cloudflare verification (or guided live test of `bun run setup --dry-run`, create, `--update`, and cleanup if Cloudflare credentials are available in the session) and record the verification outcome without exposing any secrets. *(Verified live with disposable prefix `cl-live-e83a8f` in isolated workspace/`XDG_CONFIG_HOME`: `bun run setup` provisioned R2 buckets with `r2.dev` disabled + 7-day lifecycle, auto-created least-privilege CLI/Copier R2 tokens, deployed all 3 Workers, verified `401`/`200` on `/v1/shows`, connected via `castloop show list --json`, confirmed CLI R2 S3 `200` on management bucket & `403` on delivery bucket, verified `bun run setup --update --dry-run` and `--update` preserved secrets/bindings, and cleaned up all Workers, R2 buckets, Account Owned API tokens, and temp files with 0 leftovers.)*
+
+## Workflow follow-up
+
+- Run design / implementation review per `AGENTS.md` criteria and resolve any P0/P1 findings.
+- Archive the `setup-automation-and-skills` OpenSpec change (`openspec archive setup-automation-and-skills`) once implementation and verification are complete.

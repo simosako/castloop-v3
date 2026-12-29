@@ -15,7 +15,9 @@
     "build:cli": "bun build packages/cli/src/main.ts --compile --outfile dist/castloop",
     "build:release": "bun packages/cli/scripts/build.ts",
     "verify:bundles": "wrangler deploy --dry-run -c packages/worker/wrangler.copier.jsonc && wrangler deploy --dry-run -c packages/worker/wrangler.jsonc && wrangler deploy --dry-run -c packages/delivery/wrangler.jsonc",
-    "verify:deployed": "bun scripts/deployed-smoke.ts"
+    "verify:deployed": "bun scripts/deployed-smoke.ts",
+    "setup": "bun scripts/setup.ts",
+    "test:setup": "bun test scripts/setup"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "latest",

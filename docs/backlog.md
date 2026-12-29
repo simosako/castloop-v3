@@ -13,3 +13,31 @@ The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-mana
 | P2 | H1 | Interrupted `restore-resume` can leave imported Episodes marked published before delivery is rebuilt. Verify the actual feed and audio, then use [delivery recovery](operations.md) if needed. | Extending restore or investigating an interrupted rebuild. |
 | P2 | M1 | Resuming a restored Show can label a ready disabled Episode as draft. Check its metadata and audio before editing. | Updating restore readiness checks. |
 | P3 | L2 | Some withdrawal and executor failure logs lack scheduling or operation context. Correlate by Show and event time. | Improving diagnostics or investigating a failure with missing context. |
+
+## Onboarding, setup and migration roadmap
+
+Phased plan to reduce manual user effort for initial deployment, starting a new podcast and migrating an existing feed to Castloop while keeping the single-administrator, Cloudflare free-tier architecture.
+
+### Phase 1: Setup automation and lifecycle agent skills (Completed)
+
+Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-29-setup-automation-and-skills/`, main specs in `openspec/specs/installation-setup/spec.md` and `openspec/specs/agent-skills/spec.md`).
+
+- **One-command setup & update script (`scripts/setup.ts` / `bun run setup`)**: Promote the `cf` CLI provisioning flow from `scripts/live/cloud.ts` into a user-facing setup tool that auto-detects the Cloudflare Account ID, derives Worker/bucket names from a single prefix with collision checks, creates R2 buckets (verifying `r2.dev` is disabled and configuring the 7-day incomplete-multipart lifecycle rule), automatically issues least-privilege R2 S3 credentials for CLI and Copier via `cf accounts tokens create` (with a manual-input fallback), generates `ADMIN_TOKEN`, deploys the 3 Workers in dependency order (`placeholder` → `copier` → `management` → `delivery`), verifies the `401` auth check, configures the local CLI workspace/credentials, prints the delivery base URL and supports `--update` for redeployments.
+- **Lifecycle agent skills**: Add `skills/castloop-setup/SKILL.md`, `skills/castloop-onboarding/SKILL.md` and `skills/castloop-migrate/SKILL.md` alongside the existing operational skill (`skills/castloop/SKILL.md`), with explicit user confirmation gates for authentication, billing/free-tier awareness, destructive actions, >101-copy rebuilds and publication.
+
+### Phase 2: CLI UX improvements (Planned, no protocol changes)
+
+- Display ready-to-subscribe feed URLs (storing or resolving the delivery base URL).
+- Support per-installation / per-profile credential storage in `credentials.toml` to prevent collisions across test and production environments.
+- Omit `<show>` when the workspace contains a single Show.
+- Add interactive / one-shot `show create` and `episode create` workflows that absorb expected intermediate exit-code-2 steps.
+- Allow RSS import directly within or linked to an existing configured workspace, and add `castloop import verify` to compare old vs. new RSS feeds (GUIDs, counts, dates, enclosure sizes, 206 Range checks).
+- Include copy-pasteable `ffmpeg` / `magick` conversion hints when media validation fails.
+
+### Phase 3: Custom domain automation (Planned)
+
+- Extend the setup tool with `--custom-domain <host>` to automate R2 Custom Domain attachment, Cache Rule creation (including AAC `206` Range behavior), `ZONE_PURGE_TOKEN` provisioning, dual-Worker redeploy and guided `delivery migrate`.
+
+### Phase 4: Client-side R2 credential elimination (Future consideration, v0.6+)
+
+- Evaluate removing CLI R2 S3 keys after real-world usage by moving `inventory`/`cleanup` to Management Worker R2 bindings and using short-lived presigned upload URLs, reducing client secrets to `ADMIN_TOKEN` alone.
