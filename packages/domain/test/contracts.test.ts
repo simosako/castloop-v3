@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { canonicalJson, operationFingerprint, operationSchema, guardedOperationSchema, guardedResponseSchema,
   previewRequestSchema, previewResponseSchema, episodePageRequestSchema, episodePageSchema, capabilitiesSchema, showInfoSchema, episodeInfoSchema } from "../src";
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { audioTypes, audioFilename, audioMimeForFilename, publicAudioKey, publicAudioMime } from "../src";
 
 test("public audio keys use exact names and never match private paths", () => {

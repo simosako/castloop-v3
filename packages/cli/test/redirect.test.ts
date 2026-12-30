@@ -1,4 +1,4 @@
-import {expect,test} from "bun:test";
+import {expect,test} from "vitest";
 import {validateDestination, verifyRoutes} from "../src/redirect";
 import {RedirectRule} from "../src/redirect-rule";
 

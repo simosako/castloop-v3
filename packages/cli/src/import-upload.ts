@@ -5,6 +5,7 @@ import { parseToml, episodeSchema, canonicalJson, MANAGEMENT_PROTOCOL, mutationV
 import { collectSnapshot, fetchCheck, fetchSnapshotPage, ManagementNotFoundError, RejectedOperationError, requireGuards, submitOperation } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { UsageError } from "./errors";
+import { fileExists } from "./fs";
 import { prepareImport } from "./import";
 import { saveImportBaseline, type ShowBaseline } from "./metadata";
 import { stageAudio } from "./operations";
@@ -65,7 +66,7 @@ async function register(root: string, input: Prepared,
   report.management_url = origin;
   if (!json) console.log(`${origin} ${id} — ${plan.items.length} Episodes, ${input.total_bytes} bytes, publish = false`);
   const path = join(root, ".castloop/import/upload.json");
-  const state: Journal = await Bun.file(path).exists() ? JSON.parse(await readFile(path,"utf8")) : {target,revision:0};
+  const state: Journal = await fileExists(path) ? JSON.parse(await readFile(path,"utf8")) : {target,revision:0};
   if (canonicalJson(state.target) !== canonicalJson(target) || !Number.isSafeInteger(state.revision) || state.revision < 0)
     throw new Conflict("Import target changed or upload journal is invalid. Inspect the original installation.");
   const save = () => installPulledFile(path, Buffer.from(JSON.stringify(state)), false);

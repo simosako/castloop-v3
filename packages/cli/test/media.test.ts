@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import jpeg from "jpeg-js";
 import { inspectAudio, inspectCover } from "../src/media";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 test("audio inspection refuses empty and invalid files", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-media-"));
@@ -21,7 +24,7 @@ test("audio inspection refuses empty and invalid files", async () => {
 test("audio inspection rejects truncated streams with a declared Xing/Info size", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-mp3-size-"));
   try {
-    const original = await readFile(resolve(import.meta.dir, "fixture.mp3"));
+    const original = await readFile(resolve(TEST_DIR, "fixture.mp3"));
     const valid = join(root, "valid.mp3");
     await writeFile(valid, original);
     expect((await inspectAudio(valid)).size).toBe(original.length);
@@ -88,7 +91,7 @@ test("detects original AAC formats despite misleading filenames and rejects trun
   const root = await mkdtemp(join(tmpdir(), "castloop-aac-"));
   try {
     for (const [suffix, mime] of [["m4a", "audio/mp4"], ["aac", "audio/aac"]] as const) {
-      const bytes = await readFile(join(import.meta.dir, "fixture." + suffix));
+      const bytes = await readFile(join(TEST_DIR, "fixture." + suffix));
       const path = join(root, "wrong.mp3");
       await writeFile(path, bytes);
       const result = await inspectAudio(path);

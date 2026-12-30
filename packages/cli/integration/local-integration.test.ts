@@ -1,11 +1,17 @@
 import {canonicalToml,parseToml,showSchema} from "@castloop/domain";
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { fileExists } from "../src/fs";
+import { serveFetch, spawnCapture } from "../test/helpers";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
 // Run only against the explicitly started local integration fixture. It exposes
 // an unauthenticated test S3 adapter and must never be deployed.
@@ -15,13 +21,12 @@ test("standalone CLI syncs revisions with the real local management Worker and R
   const canonical = (source:string)=>canonicalToml(showSchema.parse(parseToml(source)));
   const base = await mkdtemp(join(tmpdir(), "castloop-real-worker-"));
   const first = join(base, "first"), second = join(base, "second"), collision = join(base, "collision");
-  const binary = resolve(import.meta.dir, "../../../dist/castloop");
-  const env = { ...Bun.env, XDG_CONFIG_HOME: join(base, "config"), CASTLOOP_ADMIN_TOKEN: "local-integration-token", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "local-test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "local-test" };
+  const binary = resolve(SCRIPT_DIR, "../../../dist/castloop.mjs");
+  const env = { ...process.env, XDG_CONFIG_HOME: join(base, "config"), CASTLOOP_ADMIN_TOKEN: "local-integration-token", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "local-test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "local-test" };
   async function run(root: string, ...args: string[]) {
     const media = args.some(a=>["upload-audio","upload-cover","cleanup","inventory"].includes(a));
-    const child = Bun.spawn([binary, ...args], { cwd: root, env:media ? env : {...env,
-      CASTLOOP_CLI_R2_ACCESS_KEY_ID:"",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:""}, stdout: "pipe", stderr: "pipe" });
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, stdout: output, stderr: error } = await spawnCapture(process.execPath, [binary, ...args], { cwd: root, env:media ? env : {...env,
+      CASTLOOP_CLI_R2_ACCESS_KEY_ID:"",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:""} });
     return { code, output, error };
   }
   try {
@@ -96,7 +101,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     await writeFile(episodePath, `schema_version = 1\nid = "${episodeId}"\nshow_id = "${showId}"\npublish = true\ntitle = "Local episode"\ndescription = "Episode description"\npublished_at = 2020-01-01T00:00:00Z\n`);
     const episodePush = await run(first, "push", "--show", showId!, "--json");
     expect(JSON.parse(episodePush.output)).toMatchObject({ shows: [{ result: { acceptance: "accepted" } }] });
-    const audioPath = resolve(import.meta.dir, "../test/fixture.mp3");
+    const audioPath = resolve(SCRIPT_DIR, "../test/fixture.mp3");
     const audio = await run(first, "episode", "upload-audio", showId!, episodeId!, audioPath, "--json");
     {
       expect(JSON.parse(audio.output)).toMatchObject({result:{acceptance:"accepted"}});
@@ -115,7 +120,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     expect({ code: audio.code, error: audio.error, output: JSON.parse(audio.output) }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted", delivery: "applied" } } });
     if (process.env.CASTLOOP_LOCAL_LARGE_AUDIO === "1") {
       for (const name of ["50mib-silence.mp3", "100mib-silence.mp3"]) {
-        const largePath = resolve(import.meta.dir, `../../../.local-test/mp3-decoder/${name}`);
+        const largePath = resolve(SCRIPT_DIR, `../../../.local-test/mp3-decoder/${name}`);
         const uploaded = await run(first, "episode", "upload-audio", showId!, episodeId!, largePath, "--json");
         expect({ code: uploaded.code, error: uploaded.error, output: JSON.parse(uploaded.output) }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted", delivery: "applied" } } });
         const expected = createHash("sha256"), actual = createHash("sha256");
@@ -235,7 +240,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const deadline = Date.now() + 30000;
     let releasedFeed = "";
     do {
-      await Bun.sleep(300);
+      await delay(300);
       releasedFeed = await (await fetch(`${origin}/public/${showId}/feed.xml`)).text();
     } while (!releasedFeed.includes("Scheduled episode") && Date.now() < deadline);
     expect(releasedFeed).toContain("Scheduled episode");
@@ -320,7 +325,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
   const batches = new Map<string, Edit[]>();
   let afterPreview: (() => Promise<void>) | undefined;
   const audio = new Set<string>();
-  const proxy = Bun.serve({hostname:"127.0.0.1", port:0, async fetch(request) {
+  const proxy = await serveFetch(async (request) => {
     const url = new URL(request.url);
     const op = url.pathname.endsWith("/operations") ? await request.clone().json() as {action:string;operation_id:string;payload:{episodes?:Edit[]}} : null;
     const edits = op?.payload.episodes;
@@ -349,12 +354,11 @@ test("private import retries lost registrations and verifies mixed-format Episod
       return new Response("interrupted",{status:503});
     }
     return response;
-  }});
+  });
   const run = async (...args:string[]) => {
-    const child = Bun.spawn([resolve(import.meta.dir,"../../../dist/castloop"),...args], { cwd:root,
-      env:{...Bun.env,XDG_CONFIG_HOME:join(root,"config"),CASTLOOP_ADMIN_TOKEN:"local-integration-token",
-        CASTLOOP_CLI_R2_ACCESS_KEY_ID:"local-test",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:"local-test"}, stdout:"pipe",stderr:"pipe" });
-    const [code,out,err] = await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const { code, stdout: out, stderr: err } = await spawnCapture(process.execPath, [resolve(SCRIPT_DIR,"../../../dist/castloop.mjs"),...args], { cwd:root,
+      env:{...process.env,XDG_CONFIG_HOME:join(root,"config"),CASTLOOP_ADMIN_TOKEN:"local-integration-token",
+        CASTLOOP_CLI_R2_ACCESS_KEY_ID:"local-test",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:"local-test"} });
     return {code,out,err};
   };
   try {
@@ -362,7 +366,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
       if (url === source) return new Response(xml);
       if (url.endsWith("custom")) return new Response(new Uint8Array(custom));
       if (url.endsWith("pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
-      return new Response(await readFile(join(import.meta.dir,"../test/fixture."+["mp3","m4a","aac"][Number(url.split("/").pop())%3])));
+      return new Response(await readFile(join(SCRIPT_DIR,"../test/fixture."+["mp3","m4a","aac"][Number(url.split("/").pop())%3])));
     });
     expect(input.issues).toEqual([]);
     await initWorkspace(root);
@@ -378,7 +382,7 @@ delivery_bucket = "test-delivery"`;
     const unpublished = await readFile(showFile,"utf8");
     await writeFile(showFile,unpublished.replace(/publish\s*=\s*false/,"publish = true"));
     expect((await upload()).code).toBe(2);
-    expect(await Bun.file(join(root,".castloop/import/upload.json")).exists()).toBe(false);
+    expect(await fileExists(join(root,".castloop/import/upload.json"))).toBe(false);
     await writeFile(showFile,unpublished);
     if (count === 36) {
       // Four otherwise valid TOMLs exceed 900,000 UTF-8 bytes, but fit the 1 MiB request limit.
@@ -487,7 +491,7 @@ delivery_bucket = "test-delivery"`;
       expect((await episode("update","--clear-author")).code).toBe(0);
       expect(await (await fetch(feed)).text()).not.toContain("<dc:creator>Revised</dc:creator>");
     }
-    const changed = await run("episode","upload-audio",show,firstItem.episode_id,join(import.meta.dir,"../test/fixture.m4a"),"--json");
+    const changed = await run("episode","upload-audio",show,firstItem.episode_id,join(SCRIPT_DIR,"../test/fixture.m4a"),"--json");
     expect(changed.code,changed.out+changed.err).toBe(0);
     expect((await fetch(origin+"/public/"+firstItem.audio!.path)).status).toBe(404);
     const updated = await (await fetch(feed)).text();
@@ -523,5 +527,5 @@ delivery_bucket = "test-delivery"`;
     expect((await fetch(feed,{redirect:"manual"})).status).toBe(404);
     await transfer({...finish,step:"complete"});
     expect((await fetch(origin+"/public/"+input.plan.items[1]!.audio!.path)).status).toBe(404);
-  } finally { proxy.stop(true); await rm(root,{recursive:true,force:true}); }
+  } finally { await proxy.stop(true); await rm(root,{recursive:true,force:true}); }
 },900_000);

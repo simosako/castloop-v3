@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, openAsBlob } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { parseStream, parseBlob } from "music-metadata";
@@ -141,7 +141,7 @@ export async function inspectAudio(path: string, displayPath = path): Promise<{ 
   let warnings: Awaited<ReturnType<typeof parseBlob>>["quality"]["warnings"];
   // Omit the filename so the reader probes the bytes even for a misleading suffix.
   try {
-    const metadata = await parseBlob(Bun.file(path).slice(0, before.size, "application/octet-stream"), { duration: true, skipCovers: true });
+    const metadata = await parseBlob(await openAsBlob(path, { type: "application/octet-stream" }), { duration: true, skipCovers: true });
     format = metadata.format;
     warnings = metadata.quality.warnings;
   }

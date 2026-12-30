@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { collectSnapshot, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError } from "../src/api";
 import type { MutationV4 as Operation } from "@castloop/domain";
 

@@ -2,6 +2,7 @@ import { recoveryCommand } from "./restore";
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { MANAGEMENT_PROTOCOL, episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
   MAX_REQUEST_BYTES, oversizedToml, previewV4Schema, previewResponseSchema, metadataV4Schema, parseToml, stringifyToml, episodeSchema,
   showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
@@ -125,7 +126,7 @@ async function list(origin: string, token: string, show: string, opts: Options) 
 async function description(opts: Options) {
   if (opts.descriptionFile === undefined) return opts.description;
   if (opts.description !== undefined) throw new UsageError("Choose --description or --description-file");
-  return opts.descriptionFile === "-" ? Bun.stdin.text() : readFile(opts.descriptionFile, "utf8");
+  return opts.descriptionFile === "-" ? text(process.stdin) : readFile(opts.descriptionFile, "utf8");
 }
 
 function dateInput(value: string) {

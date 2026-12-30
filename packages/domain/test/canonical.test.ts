@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { canonicalToml, MAX_TOML_BYTES, parseMetadata, publicationText, publicationValue, resolveRelease, sha256Text } from "../src";
 
 const target = { show_id: "s-01234567" };

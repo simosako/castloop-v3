@@ -1,8 +1,12 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFile, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { copyFile, mkdir, open, readFile, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
-export const root = resolve(import.meta.dir, "../..");
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+export const root = resolve(SCRIPT_DIR, "../..");
 export const credentials = [
   "CLOUDFLARE_ACCOUNT_ID",
   "CLOUDFLARE_API_TOKEN",
@@ -58,15 +62,44 @@ export async function allKeys(list: (after?: string) => Promise<{ key: string }[
 }
 
 export async function command(args: string[], cwd: string, env: NodeJS.ProcessEnv, expected = 0) {
-  const child = Bun.spawn(args, {
-    cwd,
-    env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: args.some((arg) => arg === "check" || arg === "publish" || arg === "recover" || arg === "restore-resume") ? 900_000 : 180_000,
+  const [cmd, ...rest] = args;
+  if (!cmd) throw Error("Missing command");
+  const timeoutMs = args.some((arg) => arg === "check" || arg === "publish" || arg === "recover" || arg === "restore-resume") ? 900_000 : 180_000;
+  const { code, out, err } = await new Promise<{ code: number; out: string; err: string }>((resolveResult, reject) => {
+    const child = spawn(cmd, rest, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, 2_000);
+      killTimer.unref();
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      reject(error);
+    });
+    child.on("close", (exitCode, signal) => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      const outStr = Buffer.concat(stdoutChunks).toString("utf8");
+      const errStr = Buffer.concat(stderrChunks).toString("utf8");
+      if (timedOut) {
+        const timeoutMsg = `Command timed out after ${timeoutMs}ms`;
+        resolveResult({ code: exitCode ?? 124, out: outStr, err: errStr ? `${errStr}\n${timeoutMsg}` : timeoutMsg });
+        return;
+      }
+      resolveResult({ code: exitCode ?? (signal ? 1 : 0), out: outStr, err: errStr });
+    });
   });
-  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   if (code !== expected) {
     const label = args.slice(0, 3).join(" ");
     throw Error(`${label} exited ${code}, expected ${expected}. ${(err || out).slice(-900)}`);
@@ -108,8 +141,18 @@ export class Installation {
   async download(show: string) {
     const path = join(this.directory, "show.sqlite");
     await this.cf("durable-objects", "export", "--worker", this.management, "--class", "ShowDO", "--name", show, "--output", path);
-    if ((await Bun.file(path).slice(0, 15).text()) !== "SQLite format 3") throw Error("Invalid SQLite download");
-    console.log("SQLite download", Bun.file(path).size, "bytes");
+    const info = await stat(path);
+    const handle = await open(path, "r");
+    let magic = "";
+    try {
+      const header = Buffer.alloc(15);
+      const { bytesRead } = await handle.read(header, 0, 15, 0);
+      magic = header.subarray(0, bytesRead).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+    if (magic !== "SQLite format 3") throw Error("Invalid SQLite download");
+    console.log("SQLite download", info.size, "bytes");
   }
   deliveryUrl = "";
   managementUrl = "";
@@ -176,7 +219,7 @@ export class Installation {
         return await this.cf(...args);
       } catch (error) {
         if (!String(error).includes("[10007]")) throw error;
-        await Bun.sleep(4000);
+        await delay(4000);
         this.check();
         return await this.cf(...args);
       }
@@ -201,10 +244,10 @@ export class Installation {
       join(this.directory, "package.json"),
       JSON.stringify({
         type: "module",
-        devDependencies: { wrangler: (await Bun.file(join(root, "package.json")).json()).devDependencies.wrangler },
+        devDependencies: { wrangler: JSON.parse(await readFile(join(root, "package.json"), "utf8")).devDependencies.wrangler },
       }),
     );
-    await copyFile(join(import.meta.dir, "cloudflare.config.ts.template"), join(this.directory, "cloudflare.config.ts"));
+    await copyFile(join(SCRIPT_DIR, "cloudflare.config.ts.template"), join(this.directory, "cloudflare.config.ts"));
     for (const name of [this.management, this.delivery]) {
       this.check();
       await this.cf("r2", "buckets", "create", "--name", name);

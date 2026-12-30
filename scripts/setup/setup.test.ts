@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readConfig, readSecrets, setSecret } from "../../packages/cli/src/config";
 import {
   deriveResourceNames,
@@ -16,6 +17,7 @@ import {
 import {
   buildIncompleteMultipartLifecycleRules,
   CloudflareClient,
+  defaultCommandRunner,
   extractWorkerOrigin,
   parseWorkerRuntimeBindings,
   REPO_ROOT,
@@ -40,6 +42,7 @@ import {
   type InstallationManifest,
 } from "./workspace";
 
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
 
@@ -111,7 +114,7 @@ describe("setup args & prefix validation", () => {
       errorLog: () => {},
     });
     expect(code).toBe(0);
-    expect(logs.join("\n")).toContain("Usage: bun run setup");
+    expect(logs.join("\n")).toContain("Usage: npm run setup");
     expect(logs.join("\n")).toContain("--custom-domain");
     expect(logs.join("\n")).toContain("--zone-id");
   });
@@ -450,7 +453,7 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
   });
 
   test("cloudflare.config.ts.template stays in parity with all three wrangler*.jsonc files", async () => {
-    const template = await readFile(join(import.meta.dir, "cloudflare.config.ts.template"), "utf8");
+    const template = await readFile(join(TEST_DIR, "cloudflare.config.ts.template"), "utf8");
     const mgmt = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.jsonc"), "utf8"));
     const copier = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.copier.jsonc"), "utf8"));
     const delivery = JSON.parse(await readFile(join(REPO_ROOT, "packages/delivery/wrangler.jsonc"), "utf8"));
@@ -1566,5 +1569,32 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(leakCode).toBe(1);
     expect(leakErrors.join("\n")).toContain("[REDACTED]");
     expect(leakErrors.join("\n")).not.toContain(leakMock.purgeTokenSecret);
+  });
+});
+
+describe("defaultCommandRunner subprocess and timeout handling", () => {
+  test("captures stdout, stderr, and exit codes with ignored stdin", async () => {
+    const ok = await defaultCommandRunner(
+      [process.execPath, "-e", 'process.stdout.write("hello"); process.stderr.write("warn");'],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 5_000 },
+    );
+    expect(ok).toEqual({ code: 0, stdout: "hello", stderr: "warn" });
+
+    const fail = await defaultCommandRunner(
+      [process.execPath, "-e", 'process.stderr.write("boom"); process.exit(7);'],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 5_000 },
+    );
+    expect(fail).toEqual({ code: 7, stdout: "", stderr: "boom" });
+  });
+
+  test("terminates hanging subprocesses after timeoutMs", async () => {
+    const started = Date.now();
+    const result = await defaultCommandRunner(
+      [process.execPath, "-e", "setTimeout(() => {}, 30000);"],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 250 },
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("Command timed out after 250ms");
   });
 });

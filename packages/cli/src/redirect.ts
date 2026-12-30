@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { setTimeout as delay } from "node:timers/promises";
 import { MANAGEMENT_PROTOCOL, configuredHttpsOrigin, readImportFeed, redirectStatusSchema, showIdPattern } from "@castloop/domain";
 import { managementRequest, requireGuards } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
@@ -50,7 +51,7 @@ export async function verifyRoutes(aliases:string[],destination:string|null,offl
         break;
       }
       if (Date.now() >= deadline) throw Error(`Routing mismatch at ${url} (HTTP ${response.status}, Location ${location ?? "absent"}). Inspect redirect-status and retry.`);
-      await Bun.sleep(1000);
+      await delay(1000);
     }
   }
   return observed;

@@ -1,9 +1,14 @@
 import { largeArchive } from "./live-recovery";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { command, credentials, Installation, liveMode, root, validateEnvironment } from "../../../scripts/live/cloud";
 import { verifyDelivered } from "../../../scripts/deployed-smoke";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
 function requireResult(ok: unknown, message: string): asserts ok {
   if (!ok) throw Error(message);
@@ -16,14 +21,14 @@ async function exercise(run: Installation, mode: string) {
   for (const key of credentials) if (!key.startsWith("CASTLOOP_CLI_")) delete env[key];
   const cli = async (args: string[], code = 0) => {
     run.check();
-    const invoke = () => command([join(root, "dist/castloop"), ...args], cwd, env, code);
+    const invoke = () => command([process.execPath, join(root, "dist/castloop.mjs"), ...args], cwd, env, code);
     try {
       return await invoke();
     } catch (error) {
       // Only retry a failed compatibility preflight before changes are submitted.
       if (!String(error).includes('"code":"unsupported_worker"') || !["push", "show", "episode"].includes(args[0]!)) throw error;
       console.log("Retrying compatibility check after deployment");
-      await Bun.sleep(5000);
+      await sleep(5000);
       run.check();
       return invoke();
     }
@@ -39,7 +44,7 @@ async function exercise(run: Installation, mode: string) {
     do {
       run.check();
       if (await check()) return;
-      await Bun.sleep(1500);
+      await sleep(1500);
     } while (Date.now() < end);
     throw Error(message);
   };
@@ -61,7 +66,7 @@ async function exercise(run: Installation, mode: string) {
     await cli(["config", "set", key, value]);
 
   const list = await json(["show", "list"]).catch(async () => {
-    await Bun.sleep(3000);
+    await sleep(3000);
     return json(["show", "list"]);
   });
   requireResult(!list.incomplete && list.shows.length === 0, "Expected empty installation");
@@ -113,7 +118,7 @@ explicit = false
       const result = String(error);
       if (!result.includes('"acceptance":"accepted"') || !result.includes('"delivery":"failed"')) throw error;
       console.log("Accepted", args[1], "but delivery failed, attempting recovery once");
-      await Bun.sleep(39000);
+      await sleep(39000);
       await json(["recover", id]);
     }
   };
@@ -136,7 +141,7 @@ published_at = ${future}
 `,
   );
   await pushDraft("episodes." + episode + ".audio");
-  const audio = join(import.meta.dir, "../test/fixture.mp3");
+  const audio = join(SCRIPT_DIR, "../test/fixture.mp3");
   const op = (verb: string) => ["episode", verb, show, episode];
   const info = async () => (await json(op("info"))).data;
   const upload = await json([...op("upload-audio"), audio]);
@@ -146,7 +151,7 @@ published_at = ${future}
   await writeFile(join(cwd, "episode.png"), artwork);
   await json([...op("upload-cover"), "episode.png", "--if-hash", (await info()).sha256]);
   const artworkUrl = run.deliveryUrl + "/" + show + "/" + episode + "/covers/" +
-    new Bun.CryptoHasher("sha256").update(artwork).digest("hex") + ".png";
+    createHash("sha256").update(artwork).digest("hex") + ".png";
   const scheduled = await json(["episode", "list", show, "--status", "scheduled", "--search", "SCHEDULED", "--limit", "1"]);
   requireResult(scheduled.data.episodes[0]?.episode_id === episode, "Reservation missing from list");
   const before = await info();
@@ -192,7 +197,7 @@ published_at = ${future}
     requireResult(xml.includes("<dc:creator>Synthetic guest</dc:creator>") && xml.includes(artworkUrl), "Missing credit or image");
     requireResult(artwork.equals(Buffer.from(await (await get(artworkUrl)).arrayBuffer())), "Episode image bytes differ");
     const mp3 = await get(audioUrl);
-    requireResult(mp3.ok && Buffer.from(await mp3.arrayBuffer()).equals(await Bun.file(audio).bytes()), "MP3 bytes differ");
+    requireResult(mp3.ok && Buffer.from(await mp3.arrayBuffer()).equals(await readFile(audio)), "MP3 bytes differ");
     await json(["check", "--show", show, "--delivery"]);
   };
   await delivered();
@@ -211,14 +216,14 @@ published_at = ${future}
   console.log("Withdrawal and republication passed");
   if (mode === "smoke") {
     for (const [ext,mime] of [["m4a","audio/mp4"],["aac","audio/aac"]] as const) {
-      const fixture = join(import.meta.dir,"../test/fixture."+ext);
+      const fixture = join(SCRIPT_DIR,"../test/fixture."+ext);
       // Format changes purge new media, the feed and retired media separately.
-      await Bun.sleep(39000);
+      await sleep(39000);
       await deliver(show, [...op("upload-audio"), fixture]);
       const url = audioUrl.replace(/mp3$/,ext);
       await waitFor(async()=> (await feed()).includes(url),"Missing new enclosure");
       const media = await get(url);
-      requireResult(media.headers.get("content-type")===mime && Buffer.from(await media.arrayBuffer()).equals(await Bun.file(fixture).bytes()),"Incorrect "+ext+" delivery");
+      requireResult(media.headers.get("content-type")===mime && Buffer.from(await media.arrayBuffer()).equals(await readFile(fixture)),"Incorrect "+ext+" delivery");
       await verifyDelivered(run.deliveryUrl,show,episode,guid,undefined,ext);
       await json(["check","--show",show,"--delivery"]);
       console.log("Verified bytes, MIME, RSS and ranges for",ext);
@@ -233,7 +238,7 @@ published_at = ${future}
     requireResult((await json(["import","upload"])).skipped===1,"Duplicate registration");
     const target = run.deliveryUrl+"/"+second+"/feed.xml";
     requireResult((await get(target)).status===404,"Import was published early");
-    await Bun.sleep(26000);
+    await sleep(26000);
     await deliver(second, ["show","publish",second]);
     requireResult((await (await get(target)).text()).includes(guid),"Imported GUID missing");
     console.log("Verified private import, retry and manual publication");
@@ -246,28 +251,28 @@ published_at = ${future}
         const status = await json(["show","redirect-status",show]);
         requireResult(status.data.pending === "start" && status.data.destination === target, "Unexpected pending redirect");
         console.log("Retrying pending redirect from persisted state");
-        await Bun.sleep(39000);
+        await sleep(39000);
         await json(start);
       }
     };
-    await Bun.sleep(13000);
+    await sleep(13000);
     await startRedirect();
     await json(["show","redirect-status",show]);
     requireResult((await get(audioUrl.replace(/mp3$/,"aac"))).ok,"Forwarding hid the original media");
     await json(["show","update",show,"--title","Frozen"],3);
     await json(["show","redirect-cancel",show,"--yes"]);
     requireResult((await feed()).includes(guid),"Cancel did not restore feed");
-    await Bun.sleep(13000);
+    await sleep(13000);
     await startRedirect();
     console.log("Verified forwarding, cancellation and restart");
     // Separate the burst of feed changes from the prefix purge at retirement.
-    await Bun.sleep(15000);
+    await sleep(15000);
     const finish = ["show","redirect-finish",show,"--yes"];
     try { await json(finish); }
     catch(error) {
       if (!String(error).includes('"pending":"finish"')) throw error;
       console.log("Retrying pending retirement from persisted state");
-      await Bun.sleep(15000);
+      await sleep(15000);
       await json(finish);
     }
     requireResult((await get(feedUrl)).status===404 && !(await json(["show","info",show])).data.publish,"Retirement not confirmed");
@@ -313,10 +318,10 @@ async function main() {
   process.on("SIGTERM", stop);
   const errors: string[] = [];
   try {
-    await command(["bun", "run", "build:cli"], root, process.env);
+    await command(["npm", "run", "build:cli"], root, process.env);
     await run.create();
     console.log("Waiting for new workers.dev routes and service bindings");
-    await Bun.sleep(60000);
+    await sleep(60000);
     await exercise(run, mode);
   } catch (error) {
     errors.push(String(error));
@@ -352,7 +357,7 @@ async function main() {
   console.log("Live test passed");
 }
 
-if (import.meta.main)
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { configuredHttpsOrigin } from "../src/origin";
 
 test("normalizes configured HTTPS origins without accepting other URLs", () => {

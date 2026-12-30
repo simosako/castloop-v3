@@ -12,6 +12,7 @@ import {
 import { readConfig, resolveDeliveryBase, setConfigValue, type ConfigKey } from "./config";
 import { Downloads, limits } from "./download";
 import { UsageError } from "./errors";
+import { fileExists } from "./fs";
 import { inspectAudio, inspectCover } from "./media";
 import { MetadataPreflightError, preflightMetadata } from "./metadata";
 import { initWorkspace, installPulledFile, reservedDraftIds } from "./workspace";
@@ -69,7 +70,7 @@ export async function linkWorkspaceConfig(targetRoot: string, sourceWorkspace: s
   const mergedSource = { ...sourceConfig, ...(deliveryBase ? { delivery_base: deliveryBase } : {}) };
   const targetConfigPath = join(targetPath, ".castloop", "config.toml");
   let existingTarget: Partial<Record<ConfigKey, string>> = {};
-  if (await Bun.file(targetConfigPath).exists()) {
+  if (await fileExists(targetConfigPath)) {
     existingTarget = await readConfig(targetPath);
     for (const key of linkableConfigKeys) {
       if (mergedSource[key] !== undefined && existingTarget[key] !== undefined && existingTarget[key] !== mergedSource[key]) {
@@ -145,7 +146,7 @@ async function snapshot(root: string, dir: string, downloads: Downloads, source?
   const path = join(dir, "inventory.json"), rss = join(dir, "source.xml");
   const save = (plan: Inventory) => installPulledFile(path, Buffer.from(JSON.stringify(plan, null, 2) + "\n"), false);
   const parse = (bytes: Buffer, zone: string) => readImportFeed(new TextDecoder("utf8", { fatal: true }).decode(bytes), zone);
-  if (await Bun.file(path).exists()) {
+  if (await fileExists(path)) {
     const plan: Inventory = JSON.parse(await readFile(path, "utf8"));
     if (plan.version !== 2) throw new UsageError("Expected import inventory 2. Start in a fresh directory.");
     if (source !== undefined && (plan.source !== source || plan.timezone !== timezone))
@@ -207,15 +208,18 @@ export async function prepareImport(root: string, source: string | undefined, op
   // Reserve retained bytes first, even when a missing earlier item is retried.
   const retained = new Set<string>();
   for (const asset of [plan.cover, ...plan.items.flatMap(item => [item.audio,item.cover])]) {
-    if (asset && await Bun.file(join(root, asset.path)).exists()) {
+    if (asset && await fileExists(join(root, asset.path))) {
       downloads.retain((await stat(join(root, asset.path))).size);
       retained.add(asset.path);
     }
   }
 
   for (const path of [showId + "/cover.original", ...plan.items.flatMap(item => ["audio","cover"].map(kind=>showId + "/" + item.episode_id + "/"+kind+".original"))]) {
-    const file = Bun.file(join(root, path));
-    if (await file.exists()) downloads.retain(file.size);
+    try { downloads.retain((await stat(join(root, path))).size); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    }
   }
 
   let failedDownload = false;
@@ -233,7 +237,7 @@ export async function prepareImport(root: string, source: string | undefined, op
           throw new UsageError("File differs from the verified download. Move it aside and retry import.");
         return facts;
       }
-      if (await Bun.file(original).exists()) throw new UsageError("Inspect and move aside " + original + " before retrying.");
+      if (await fileExists(original)) throw new UsageError("Inspect and move aside " + original + " before retrying.");
       if (!preparing) throw new UsageError("Missing verified download. Retry import.");
       if (!url) throw new UsageError("Missing or ambiguous " + kind + " URL in RSS");
       const temp = join(root, base, "." + crypto.randomUUID() + ".tmp");
@@ -251,7 +255,7 @@ export async function prepareImport(root: string, source: string | undefined, op
         return;
       }
       const path = base + name(facts);
-      if (await Bun.file(join(root, path)).exists() || (existing && existing.sha256 !== facts.sha256)) {
+      if (await fileExists(join(root, path)) || (existing && existing.sha256 !== facts.sha256)) {
         await unlink(temp);
         downloads.used -= size;
         throw new UsageError("Conflicting file or changed source at " + path + ". Inspect it before retrying.");
@@ -278,7 +282,7 @@ export async function prepareImport(root: string, source: string | undefined, op
     const draft = { schema_version: 1, id: showId, ...feed.show };
     // Complete an untouched draft after a failed cover download, never overwrite an edit.
     const artwork = plan.cover?.path.split("/")[1];
-    if (artwork && await Bun.file(path).exists() && await readFile(path, "utf8") === stringifyToml(draft))
+    if (artwork && await fileExists(path) && await readFile(path, "utf8") === stringifyToml(draft))
       await installPulledFile(path, Buffer.from(stringifyToml({ ...draft, artwork })), false);
     else await writeDraft(path, { ...draft, artwork });
   }
@@ -307,7 +311,7 @@ export async function prepareImport(root: string, source: string | undefined, op
     const artwork = item.cover?.path.split("/").at(-1);
     if (preparing) {
       const draft = {schema_version:1,id:item.episode_id,show_id:showId,...original.metadata};
-      if (artwork && await Bun.file(path).exists() && await readFile(path,"utf8")===stringifyToml(draft))
+      if (artwork && await fileExists(path) && await readFile(path,"utf8")===stringifyToml(draft))
         await installPulledFile(path,Buffer.from(stringifyToml({...draft,artwork})),false);
       else await writeDraft(path,{...draft,artwork});
     }

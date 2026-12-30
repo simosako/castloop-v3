@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { operationFingerprint, redirectRequestSchema, redirectStatusSchema, mutationV4Schema, checkV4Schema, MAX_REQUEST_BYTES, metadataV4Schema, previewV4Schema, rebuildV4Schema,
   restoreV4Schema, snapshotV4Schema, recoveryErrorV4Schema } from "../src";
 

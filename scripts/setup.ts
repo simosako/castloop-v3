@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { credentialsDirectory, readSecrets } from "../packages/cli/src/config";
 import {
   deriveResourceNames,
@@ -397,7 +399,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
   }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const exitCode = await runSetup(process.argv.slice(2));
   process.exit(exitCode);
 }

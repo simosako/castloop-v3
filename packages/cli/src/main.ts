@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 import { registerRedirects } from "./redirect";
 import {recoveryCommand} from "./restore";
 import { registerCreateCommands } from "./create";
@@ -15,6 +14,7 @@ import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, check
 import { cleanupShows } from "./cleanup";
 import { importCommand } from "./import";
 import { UsageError } from "./errors";
+import { fileExists } from "./fs";
 
 const program = new Command();
 program.exitOverride();
@@ -86,7 +86,7 @@ shows.command("delete [show]").description("Delete a show and request withdrawal
   await deleteEntity(process.cwd(), show, undefined, options.yes, options.json);
 });
 shows.command("upload-cover <arg1> [arg2]").description("Inspect and upload show artwork").option("--json", "output a machine-readable result").action(async (arg1: string, arg2: string | undefined, options: { json?: boolean }) => {
-  if (arg2 === undefined && showIdPattern.test(arg1) && !(await Bun.file(arg1).exists())) {
+  if (arg2 === undefined && showIdPattern.test(arg1) && !(await fileExists(arg1))) {
     if (options.json) {
       process.exitCode = 2;
       console.log(JSON.stringify({ version: 1, show_id: arg1, episode_id: null, acceptance: "not_submitted", receipt_retained: false, error: { message: "Missing cover image path" }, exit_code: 2 }));

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@castloop/domain": "workspace:*",
+    "@castloop/domain": "*",
     "@aws-sdk/client-s3": "latest",
     "@aws-sdk/lib-storage": "latest",
     "commander": "latest",

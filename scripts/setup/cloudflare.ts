@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { MANAGEMENT_PROTOCOL } from "../../packages/domain/src/index";
 import type { ResourceNames } from "./args";
 import {
@@ -13,7 +16,8 @@ import {
   type TokenProvisioner,
 } from "./r2-tokens";
 
-export const REPO_ROOT = resolve(import.meta.dir, "../..");
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = resolve(SCRIPT_DIR, "../..");
 
 export interface CommandResult {
   code: number;
@@ -111,22 +115,63 @@ export function resolveCfExecutable(repoRoot: string = REPO_ROOT): string {
   return existsSync(local) ? local : "cf";
 }
 
-export const defaultCommandRunner: CommandRunner = async (args, options) => {
-  const child = Bun.spawn(args, {
-    cwd: options.cwd,
-    env: options.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: options.timeoutMs ?? 180_000,
+export const defaultCommandRunner: CommandRunner = (args, options) =>
+  new Promise((resolveResult, reject) => {
+    const [cmd, ...rest] = args;
+    if (!cmd) {
+      reject(new Error("Missing command executable"));
+      return;
+    }
+    const timeoutMs = options.timeoutMs ?? 180_000;
+    const child = spawn(cmd, rest, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGTERM");
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          }, 2_000);
+          killTimer.unref();
+        }, timeoutMs)
+      : undefined;
+    timer?.unref();
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", (error) => {
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (timedOut) {
+        const timeoutMsg = `Command timed out after ${timeoutMs}ms`;
+        resolveResult({
+          code: code ?? 124,
+          stdout,
+          stderr: stderr ? `${stderr}\n${timeoutMsg}` : timeoutMsg,
+        });
+        return;
+      }
+      resolveResult({
+        code: code ?? (signal ? 1 : 0),
+        stdout,
+        stderr,
+      });
+    });
   });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code, stdout, stderr };
-};
 
 export function parseCfJson<T = unknown>(output: string): T {
   const trimmed = output.trim();
@@ -774,7 +819,7 @@ export class CloudflareClient implements TokenProvisioner {
         }),
       );
       await copyFile(
-        join(import.meta.dir, "cloudflare.config.ts.template"),
+        join(SCRIPT_DIR, "cloudflare.config.ts.template"),
         join(stagingDir, "cloudflare.config.ts"),
       );
       return await fn(stagingDir);
@@ -850,7 +895,7 @@ export class CloudflareClient implements TokenProvisioner {
       } catch (error) {
         if (!String(error).includes("[10007]")) throw error;
         log(`Transient Cloudflare lookup error [10007] while deploying ${role}; retrying...`);
-        if (this.retryDelayMs > 0) await Bun.sleep(this.retryDelayMs);
+        if (this.retryDelayMs > 0) await delay(this.retryDelayMs);
         return await this.runCf(args, { cwd: stagingDir, combineOutput: true, secrets: secretValues });
       }
     } finally {

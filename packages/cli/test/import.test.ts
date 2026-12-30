@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { readConfig, setConfigValue } from "../src/config";
 import { Downloads, limits, publicResponse } from "../src/download";
@@ -10,6 +11,10 @@ import { compareFeeds, runImportVerify, selectSampleIndices } from "../src/impor
 import { planMetadataPush } from "../src/metadata";
 import { initWorkspace, newShow } from "../src/workspace";
 import { readVerificationFeed } from "@castloop/domain";
+import { serveFetch, spawnCapture } from "./helpers";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const cliBundle = resolve(TEST_DIR, "../../../dist/castloop.mjs");
 
 const source = "https://example.org/rss";
 const zone = { timezone: "Asia/Tokyo" };
@@ -32,7 +37,7 @@ test("offline retry reuses the snapshot, verified media and generated identities
     if (url === source) return new Response(xml);
     if (url.endsWith("pic")) return new Response(new Uint8Array(cover));
     if (url.endsWith("audio2") && interrupted) throw Error("interrupted");
-    return new Response(await readFile(join(import.meta.dir, url.endsWith("audio1") ? "fixture.mp3" : "fixture.m4a")));
+    return new Response(await readFile(join(TEST_DIR, url.endsWith("audio1") ? "fixture.mp3" : "fixture.m4a")));
   };
   try {
     await expect(prepareImport(root, source, { timezone: "bad" }, request)).rejects.toThrow("IANA");
@@ -40,10 +45,10 @@ test("offline retry reuses the snapshot, verified media and generated identities
     const first = await prepareImport(root, source, zone, request);
     expect(first.exit_code).toBe(1);
     const [one, two] = first.plan.items;
-    expect(one.guid).toStartWith("urn:uuid:");
-    expect(one.is_permalink).toBeFalse();
+    expect(one.guid).toMatch(/^urn:uuid:/);
+    expect(one.is_permalink).toBe(false);
     expect(two.guid).toBe("0003");
-    expect(two.is_permalink).toBeTrue();
+    expect(two.is_permalink).toBe(true);
     expect(await readdir(join(root, first.plan.show_id, two.episode_id))).toEqual(["episode.toml"]);
     const path = join(root, one.toml);
     const edit = (await readFile(path, "utf8")).replace("First","Edited");
@@ -58,21 +63,21 @@ test("offline retry reuses the snapshot, verified media and generated identities
     expect(retry.exit_code).toBe(0);
     expect(calls).toEqual(["https://example.org/audio2"]);
     expect(retry.plan.items[0]).toEqual(one);
-    expect(retry.plan.items[1].audio!.path).toEndWith("/audio.m4a");
+    expect(retry.plan.items[1].audio!.path).toMatch(/\/audio\.m4a$/);
     expect(await readFile(path,"utf8")).toBe(edit);
     await initWorkspace(root);
     const check = () => prepareImport(root, undefined, {}, async () => { throw Error("unexpected network"); });
     expect((await check()).exit_code).toBe(0);
     await writeFile(path, edit.replace("2020-", "2099-"));
     const invalid = await check();
-    expect(invalid.issues.some(i => i.message.includes("Future"))).toBeTrue();
-    expect(invalid.issues.some(i => i.message.includes("original publication"))).toBeTrue();
+    expect(invalid.issues.some(i => i.message.includes("Future"))).toBe(true);
+    expect(invalid.issues.some(i => i.message.includes("original publication"))).toBe(true);
     await writeFile(path, edit.replace(one.episode_id, two.episode_id));
-    expect((await check()).issues.some(i => i.message.includes("identity"))).toBeTrue();
+    expect((await check()).issues.some(i => i.message.includes("identity"))).toBe(true);
     await writeFile(path, edit);
     const media = join(root, one.audio!.path);
     await writeFile(media, Buffer.concat([await readFile(media), Buffer.alloc(10)]));
-    expect((await check()).issues.some(i => i.message.includes("differs"))).toBeTrue();
+    expect((await check()).issues.some(i => i.message.includes("differs"))).toBe(true);
     await writeFile(join(root, ".castloop/import/source.xml"), xml + " ");
     await expect(check()).rejects.toThrow("Saved RSS changed");
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -116,7 +121,7 @@ test("decoded stream and retained bytes determine limits, with or without a corr
 test("a raised download budget is only needed when downloading, including retries", async () => {
   const root = await temp();
   const original = limits.total;
-  const audio = await readFile(join(import.meta.dir, "fixture.mp3"));
+  const audio = await readFile(join(TEST_DIR, "fixture.mp3"));
   const total = Buffer.byteLength(xml) + cover.length + 2 * audio.length;
   const request = async (url: string) => new Response(url === source ? xml :
     new Uint8Array(url.endsWith("pic") ? cover : audio));
@@ -147,14 +152,14 @@ test("same URL and equal bytes inherit Show artwork, distinct covers survive off
   try {
     const result = await prepareImport(root,source,zone,async url=>{
       calls.push(url);
-      return new Response(url===source ? rss : url.includes("audio") ? await readFile(join(import.meta.dir,"fixture.mp3")) :
+      return new Response(url===source ? rss : url.includes("audio") ? await readFile(join(TEST_DIR,"fixture.mp3")) :
         new Uint8Array(url.endsWith("other") ? image : cover));
     });
     expect(result.issues.filter(i=>i.severity==="error")).toEqual([]);
     expect(calls.filter(u=>u.endsWith("pic"))).toHaveLength(1);
     expect(result.coverFiles.size).toBe(1);
     const custom = result.plan.items[2];
-    expect(custom.cover?.path).toEndWith("/cover.png");
+    expect(custom.cover?.path).toMatch(/\/cover\.png$/);
     expect((await prepareImport(root,undefined,{})).exit_code).toBe(0);
     const toml = join(root,custom.toml);
     await writeFile(toml,(await readFile(toml,"utf8")).replace("cover.png","other.png"));
@@ -177,9 +182,9 @@ test("grouping preserves occurrences and temporary exemptions use exact paths an
   expect(lines).toHaveLength(5);
   expect(summary(issues)).toEqual({error:0,warning:0,info:2});
   const path="episodes.e-00000000.audio";
-  expect(awaitingMedia({path,code:"episode_audio_missing"},[path])).toBeTrue();
-  expect(awaitingMedia({path,code:"episode_audio_invalid"},[path])).toBeFalse();
-  expect(awaitingMedia({path,code:"episode_audio_missing"},[])).toBeFalse();
+  expect(awaitingMedia({path,code:"episode_audio_missing"},[path])).toBe(true);
+  expect(awaitingMedia({path,code:"episode_audio_invalid"},[path])).toBe(false);
+  expect(awaitingMedia({path,code:"episode_audio_missing"},[])).toBe(false);
 });
 
 test("a failed Show cover download cannot pin identical Episode artwork on retry", async () => {
@@ -189,7 +194,7 @@ test("a failed Show cover download cannot pin identical Episode artwork on retry
   const request = async (url: string) => {
     if (url === source) return new Response(rss);
     if (offline && url.endsWith("/pic")) throw Error("Show cover unavailable");
-    return new Response(url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover));
+    return new Response(url.includes("audio") ? await readFile(join(TEST_DIR, "fixture.mp3")) : new Uint8Array(cover));
   };
   try {
     const first = await prepareImport(root, source, zone, request);
@@ -212,7 +217,7 @@ test("import checks and private upload report each schema error and count invali
   const root = await temp();
   try {
     const { plan } = await prepareImport(root, source, zone, async url =>
-      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(TEST_DIR, "fixture.mp3")) : new Uint8Array(cover)));
     const [first, second] = plan.items;
     for (const file of [plan.toml, first.toml]) {
       const path = join(root, file);
@@ -221,10 +226,9 @@ test("import checks and private upload report each schema error and count invali
     const path = join(root, second.toml);
     await writeFile(path, (await readFile(path, "utf8")).replace("+09:00", "+08:00"));
     for (const args of [["check", "--local"], ["import", "upload"]]) {
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args, "--json"],
-        { cwd: root, stdout: "pipe", stderr: "pipe" });
-      const report = await new Response(child.stdout).json() as { summary: { error: number }; issues: { severity: string }[] };
-      expect(await child.exited).toBe(2);
+      const result = await spawnCapture(process.execPath, [cliBundle, ...args, "--json"], { cwd: root });
+      const report = JSON.parse(result.stdout) as { summary: { error: number }; issues: { severity: string }[] };
+      expect(result.code).toBe(2);
       expect(report.summary.error).toBe(5);
       expect(report.issues.filter((i: {severity:string}) => i.severity === "error")).toMatchObject([
         ...[plan.toml, first.toml].flatMap(file => ["title", "author"].map(field => ({
@@ -243,7 +247,7 @@ test("HTML and credit notices point to the affected Show and Episode fields", as
     '<author>contact@example.org (Name)</author><description><![CDATA[<a href="https://example.org" target="_blank">$1</a>]]></description>');
   try {
     const { plan, issues } = await prepareImport(root, source, zone, async url =>
-      new Response(url === source ? rss : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+      new Response(url === source ? rss : url.includes("audio") ? await readFile(join(TEST_DIR, "fixture.mp3")) : new Uint8Array(cover)));
     for (const file of [plan.toml, ...plan.items.map(item => item.toml)]) {
       expect(issues).toContainEqual(expect.objectContaining({ code: "html_converted", path: file + ":description" }));
       expect(issues).toContainEqual(expect.objectContaining({ code: "author_email_removed", path: file + ":author" }));
@@ -264,7 +268,7 @@ test("import runs directly within an existing configured workspace and protects 
     const existingShow = await newShow(root);
 
     const { plan, exit_code } = await prepareImport(root, source, zone, async url =>
-      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(import.meta.dir, "fixture.mp3")) : new Uint8Array(cover)));
+      new Response(url === source ? xml : url.includes("audio") ? await readFile(join(TEST_DIR, "fixture.mp3")) : new Uint8Array(cover)));
     expect(exit_code).toBe(0);
     expect(plan.show_id).not.toBe(existingShow);
 
@@ -316,7 +320,7 @@ test("import verify checks counts, GUIDs, dates, enclosure sizes/types, and HTTP
   let breakRange = false;
   let newXml = "";
 
-  const server = Bun.serve({
+  const server = await serveFetch({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
@@ -409,7 +413,7 @@ test("import verify checks counts, GUIDs, dates, enclosure sizes/types, and HTTP
     expect(staleCompare.issues).toContainEqual(expect.objectContaining({ code: "old_enclosure_length_stale", severity: "warning" }));
     expect(selectSampleIndices(10, 3)).toEqual([0, 5, 9]);
   } finally {
-    server.stop(true);
+    await server.stop(true);
     await rm(root, { recursive: true, force: true });
   }
 });

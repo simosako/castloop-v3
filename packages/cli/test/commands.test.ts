@@ -1,13 +1,17 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { chmod, mkdir, stat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { initWorkspace, newEpisode, newShow, savePendingOperation } from "../src/workspace";
 import { setConfigValue, setSecret } from "../src/config";
 import { recordAcceptedOperation } from "../src/metadata";
 import type { MutationV4 as Operation } from "@castloop/domain";
 import { PNG } from "pngjs";
+import { serveFetch, spawnCapture, spawnLive } from "./helpers";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 function hashes(input:unknown) {
   const op=input as Extract<Operation,{action:"metadata.batch"}>;
@@ -23,14 +27,13 @@ function info(show_id:string,revision:number,episode_id?:string,toml="source",in
     {...base,next_reservation:null,counts:{draft:0,unpublished:0,scheduled:0,publishing:0,published:0,error:0}});
 }
 
-const binary = resolve(import.meta.dir, "../../../dist/castloop");
+const cliBundle = resolve(TEST_DIR, "../../../dist/castloop.mjs");
 const adminEnv = { CASTLOOP_ADMIN_TOKEN: "admin-test" };
 const uploadEnv = { ...adminEnv, CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" };
 
 async function runCli(root: string, credentials: Record<string, string>, ...args: string[]) {
-  const env = { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...credentials };
-  const child = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env });
-  const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "config"), ...credentials };
+  const { code, stdout: output, stderr: error } = await spawnCapture(process.execPath, [cliBundle, ...args], { cwd: root, env });
   return { code, output, error };
 }
 
@@ -68,19 +71,19 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
       expect({ code: result.code, reported: JSON.parse(result.output).exit_code }).toEqual({ code: 2, reported: 2 });
     }
     const truncated = join(root, "truncated.mp3");
-    await writeFile(truncated, (await readFile(join(import.meta.dir, "fixture.mp3"))).subarray(0, 800));
+    await writeFile(truncated, (await readFile(join(TEST_DIR, "fixture.mp3"))).subarray(0, 800));
     const shortAudio = await run("episode", "upload-audio", "s-01234567", "e-01234567", truncated, "--json");
     expect({ code: shortAudio.code, body: JSON.parse(shortAudio.output) }).toMatchObject({ code: 2, body: { exit_code: 2, acceptance: "not_submitted", error: { message: expect.stringContaining("MP3 is truncated") } } });
     const absent = await run("episode", "upload-audio", "s-01234567", "e-01234567", join(root, "missing.mp3"), "--json");
     expect({ code: absent.code, reported: JSON.parse(absent.output).exit_code }).toEqual({ code: 1, reported: 1 });
     expect((await run("check", "--show", "s-01234567")).code).toBe(1);
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 15000);
+}, 30000);
 
 test("push rejects any malformed TOML before uploading or normalizing another Show", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-push-preflight-"));
   let requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response(null, { status: 500 }); } });
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response(null, { status: 500 }); } });
   try {
     await initWorkspace(root);
     const first = await newShow(root), second = await newShow(root);
@@ -111,7 +114,7 @@ test("standalone push retains and replays the exact intent after an uncertain re
   let stored: Uint8Array<ArrayBuffer> | undefined;
   let sha = "";
   const requests: unknown[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -190,7 +193,7 @@ test("abandoning an uncertain operation requires confirmation and retains its lo
 test("retry reports accepted but pending withdrawal as incomplete", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-retry-pending-"));
   const showId = "s-01234567", operationId = "12345678-1234-4234-8234-123456789abc";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const operation = await request.json() as { operation_id: string };
     return Response.json({ protocol_version: 4, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "already_accepted", validation_issues: [], delivery: "pending" });
@@ -211,7 +214,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
   const pending = join(root, ".castloop", "pending"), objects = new Map<string, { size: number; digest: string }>();
   let blockRemoval = true;
   let targetId = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(targetId,1);
@@ -251,7 +254,7 @@ test("reports accepted metadata when a subsequent local baseline update fails", 
   const root = await mkdtemp(join(tmpdir(), "castloop-accepted-local-failure-"));
   const statePath = join(root, ".castloop", "state.json");
   let stored: Uint8Array<ArrayBuffer> | undefined, digest = "", requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     if (new URL(request.url).pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
@@ -296,7 +299,7 @@ test("standalone pull reads inline TOML without accessing S3", async () => {
   const key = `${showId}/_versions/12345678-1234-4234-8234-123456789abc/show.toml`;
   let s3Requests = 0;
   let snapshotFailure = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname === `/v1/shows/${showId}/snapshot`) {
@@ -339,7 +342,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
   const root = await mkdtemp(join(tmpdir(), "castloop-episode-push-"));
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   let accepted: { payload: { episodes: { episode_id: string; guid: string; toml:string }[] } } | undefined;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -385,7 +388,7 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
   const root = await mkdtemp(join(tmpdir(), "castloop-episode-collision-"));
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   const sent: { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string }[] } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -476,7 +479,7 @@ test("push verifies an occupied Show ID and retries with a new ID and updated Ep
   const objects = new Map<string, { size: number; sha256: string }>();
   const sent: { show: string; operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string }[] } }[] = [];
   let oldShow = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(oldShow,2);
@@ -518,7 +521,7 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
   let revision = 1;
   let uncertain = false;
   const sent: { operation_id: string; action: string; payload: { confirmed: boolean } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     if (request.method==="GET") return info(showId,revision,new URL(request.url).pathname.includes("/episodes/")?episodeId:undefined);
     const operation = await request.json() as { operation_id: string; action: string; payload: { confirmed: boolean } };
@@ -562,7 +565,7 @@ test("standalone cover upload validates and selects the accepted logical filenam
   let coverDigest = "";
   let submitted: { operation_id: string; action: string; payload: { logical_name: string; cover: { key: string } } } | undefined;
   let uncertain = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(showId,1,undefined,showBody);
@@ -607,7 +610,7 @@ test("delivery migration and rollback require confirmation and send revision-bou
   let submitted: { action: string; expected_revision: number; payload: { target_base: string; confirmed: boolean }; operation_id: string } | undefined;
   let pending: string | null = null;
   let deliveryResult = "applied";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const path = new URL(request.url).pathname;
     if (path.endsWith("/check")) return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 4, issues: [], outcomes: [], cleanup_claims: [],
@@ -644,7 +647,7 @@ test("delivery migration and rollback require confirmation and send revision-bou
 test("check displays the publication reason and notification failure", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-check-notification-"));
   const showId = "s-01234567";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 1, issues: [],
       outcomes: [{ target: "feed", state: "failed", error: { code: "delivery_failed", message: "Feed publication did not complete" }, notification: "failed" }],
@@ -674,7 +677,7 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   let submitted: { action: string; payload: { episode_id: string; audio: { key: string; sha256: string }; facts: { duration_ms: number } } } | undefined;
   let invalidShow = true;
   let origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(showId,1,url.pathname.endsWith("/info")?undefined:episodeId,undefined,invalidShow);
@@ -696,7 +699,7 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   try {
     await initWorkspace(root);
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const file = resolve(import.meta.dir, "fixture.mp3");
+    const file = resolve(TEST_DIR, "fixture.mp3");
     const run = cliCommand(root, uploadEnv, "episode", "upload-audio", showId, episodeId, file);
     expect((await run()).error).toContain("Show is invalid");
     expect(audio).toBeUndefined();
@@ -716,7 +719,7 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
   const show = "s-01234567", episode = "e-01234567";
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let sendSignal: (() => void) | undefined, signalled = false, accepted = 0, copies = 0, origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(show,1,url.pathname.endsWith("/info")?undefined:episode);
@@ -735,12 +738,12 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
   try {
     await initWorkspace(root);
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const fixture = await readFile(resolve(import.meta.dir, "fixture.mp3"));
+    const fixture = await readFile(resolve(TEST_DIR, "fixture.mp3"));
     const bytes = Buffer.alloc(17 * 1024 * 1024); fixture.copy(bytes);
     const path = join(root, "audio.mp3"); await writeFile(path, bytes);
-    const child = Bun.spawn([binary, "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...uploadEnv } });
+    const { child, exited } = spawnLive(process.execPath, [cliBundle, "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, env: { ...process.env, XDG_CONFIG_HOME: join(root, "config"), ...uploadEnv } });
     sendSignal = () => { child.kill("SIGINT"); };
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, stdout: output, stderr: error } = await exited;
     expect(signalled).toBe(true);
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ acceptance: "not_submitted", error: { message: expect.stringContaining("incomplete multipart parts") }, exit_code: 1 });
@@ -755,7 +758,7 @@ test("standalone inventory discovers, registers and displays source records and 
   const key = `${showId}/_versions/${operationId}/cover.png`, sha256 = "a".repeat(64);
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let registered = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname==="/v1/shows") return Response.json({protocol_version:4,shows:[{show_id:showId,revision:1,deleted:false}],incomplete:false,issues:[],next_cursor:null});
@@ -787,7 +790,7 @@ test("standalone inventory discovers, registers and displays source records and 
 test("show list follows pages, filters deleted shows and reports partial failures", async () => {
   const root = await mkdtemp(join(tmpdir(), "castloop-show-list-"));
   let partial = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname !== "/v1/shows" || request.headers.get("authorization") !== "Bearer admin-test") return new Response(null, { status: 401 });
@@ -822,7 +825,7 @@ test("cleanup previews, requires confirmation, and resumes an uncertain claimed 
   const key = `${showId}/_versions/${sourceOp}/cover.png`, sha256 = "a".repeat(64);
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let exists = true, claimId: string | null = null, state = "present", failCompletion = true, deletes = 0, claims = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/inventory")) return Response.json({ protocol_version: 4, show_id: showId, records: [{ record_version: 1, ref, state,
@@ -878,7 +881,7 @@ test("check reports issues and optionally probes delivery without forwarding man
   const audioPath = `/${showId}/e-01234567/audio.mp3`;
   const probes: { path: string; method: string; auth: string | null; range: string | null }[] = [];
   let origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 3, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [feedPath, audioPath] });
@@ -906,7 +909,7 @@ test("recover submits the latest snapshot revision and reports the observed resu
   let received: { expected_revision: number; episode_id?: string } | undefined;
   let conflict = false;
   let delivery = "applied";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     if (request.method==="GET") return info(showId,5);
     const input = await request.json() as { operation_id: string; expected_revision: number; episode_id?: string };
@@ -938,7 +941,7 @@ test("edits check Worker support before detail or preview and distinguish authen
   const root = await mkdtemp(join(tmpdir(), "castloop-capabilities-"));
   const requests: string[] = [];
   let status = 404;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     requests.push(new URL(request.url).pathname);
     if (status === 404) return new Response("Not Found", { status });
     if (status === 401) return Response.json({ issues: [{ code: "unauthorized", message: "Invalid token" }] }, { status });
@@ -965,7 +968,7 @@ test("management CLI reads without a local copy, rejects dirty files and preview
   const state = { protocol_version: 4, show_id: show, revision: 3, publish: true, restore_hold: false, withdrawal: null };
   const row = { status: "scheduled", episode_id: episode, title: "日本語", episode_number: 2, published_at_ms: 1900000000000, sha256 };
   let preview = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
@@ -1016,7 +1019,7 @@ async function directEditFixture() {
   let remote = original, uploaded = "", revision = 7;
   const requests: string[] = [];
   const hooks = { unchanged: false, delivery: "applied", supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 4, show_id: show, revision, publish: false,
       restore_hold: false, withdrawal: null, sha256: hash(remote), toml: remote, feed_url: null, next_reservation: null, issues: [],
@@ -1157,7 +1160,7 @@ test("Episode text and JSON keep the same order and limit across pages and only 
     episode_id: "e-0123456" + i, title: "Test " + i, status, published_at_ms: 1000 + i, episode_number: i + 1, sha256: "a".repeat(64),
   }));
   const calls: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/episodes")) {
@@ -1193,7 +1196,7 @@ test("Episode text and JSON keep the same order and limit across pages and only 
 test("old Worker stops media staging and keeps a pending retry intact",async()=>{
   const root=await mkdtemp(join(tmpdir(),"castloop-protocol-"));
   const calls:string[]=[];
-  const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(request){
+  const server=await serveFetch({hostname:"127.0.0.1",port:0,fetch(request){
     calls.push(new URL(request.url).pathname);
     return Response.json({protocol_version:2});
   }});
@@ -1202,7 +1205,7 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
     for(const [key,value] of Object.entries({management_url:server.url.origin,r2_endpoint:server.url.origin,
       account_id:"a".repeat(32),management_bucket:"test-bucket"})) await setConfigValue(root,key,value);
     for (const file of ["fixture.mp3", "fixture.aac"]) {
-      const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(import.meta.dir,file),"--json");
+      const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(TEST_DIR,file),"--json");
       expect(JSON.parse(upload.output)).toMatchObject({acceptance:"rejected",error:{code:"unsupported_worker"}});
     }
     const id=crypto.randomUUID();
@@ -1233,7 +1236,7 @@ test("failed retirement reports the persisted transition without repeating the w
   const show = "s-01234567";
   const actions: string[] = [];
   let operation: string | null = null;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:4});
     const input = await request.json() as {action:string, operation_id:string};
     actions.push(input.action);
@@ -1263,7 +1266,7 @@ test("cancel during start requires consent and submits a fresh operation at the 
   const show = "s-01234567";
   const start = crypto.randomUUID();
   const writes: {action:string,operation_id:string,expected_revision:number}[] = [];
-  const server = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(request) {
+  const server = await serveFetch({hostname:"127.0.0.1",port:0,async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:4});
     const input = await request.json() as typeof writes[number];
     if (input.action !== "status") {
@@ -1295,7 +1298,7 @@ test("import upload reports unsupported_worker before writing to an old installa
   const { prepareImport } = await import("../src/import");
   const root = await mkdtemp(join(tmpdir(), "castloop-import-protocol-"));
   const calls: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     calls.push(new URL(request.url).pathname);
     return Response.json({ protocol_version: 2 });
   }});
@@ -1310,7 +1313,7 @@ test("import upload reports unsupported_worker before writing to an old installa
     const input = await prepareImport(root, source, { timezone: "UTC" }, async url => {
       if (url === source) return new Response(rss);
       if (url.endsWith("/pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
-      return new Response(await readFile(join(import.meta.dir, "fixture.aac")));
+      return new Response(await readFile(join(TEST_DIR, "fixture.aac")));
     });
     expect(input.exit_code).toBe(0);
     await initWorkspace(root);
@@ -1341,7 +1344,7 @@ test("phase 2 CLI UX: profiles, auth list, feed URLs, single-Show omission, and 
   const audioBytes = Buffer.alloc(512, 7);
 
   let serverOrigin = "";
-  const server = Bun.serve({
+  const server = await serveFetch({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {

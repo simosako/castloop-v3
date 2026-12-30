@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { checkEpisodeReadiness, checkShowReadiness, parseToml, episodeSchema, type Show } from "../src";
 
 const show: Show = { schema_version: 1, id: "s-01234567", title: "A", description: "Hello", website: "https://example.com", language: "ja", timezone: "Asia/Tokyo", artwork: "cover.jpg", categories: [{ name: "Technology" }], explicit: false };

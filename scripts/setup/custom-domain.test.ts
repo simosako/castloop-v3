@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { deriveResourceNames, normalizeCustomDomain } from "./args";
 import type {
   CloudflareDnsRecord,

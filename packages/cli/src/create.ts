@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { text } from "node:stream/consumers";
 import {
   MANAGEMENT_PROTOCOL,
   checkEpisodeReadiness,
@@ -128,7 +129,7 @@ function parseDateTime(value: string): Temporal.PlainDateTime | Temporal.ZonedDa
 async function resolveDescription(opts: { description?: string; descriptionFile?: string }): Promise<string | undefined> {
   if (opts.descriptionFile !== undefined) {
     if (opts.description !== undefined) throw new UsageError("Choose --description or --description-file");
-    return opts.descriptionFile === "-" ? Bun.stdin.text() : readFile(opts.descriptionFile, "utf8");
+    return opts.descriptionFile === "-" ? text(process.stdin) : readFile(opts.descriptionFile, "utf8");
   }
   return opts.description;
 }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { importDescription, readImportFeed, readVerificationFeed, inspectFeedEpisode } from "../src";
 
 test("preserves RSS identifiers, attributes, item order, categories and both duplicate positions", () => {
@@ -12,9 +12,9 @@ test("preserves RSS identifiers, attributes, item order, categories and both dup
   expect(episodes).toHaveLength(5);
   expect(episodes[0]).toMatchObject({ guid: "00042", is_permalink: true, metadata: { episode_number: 12, season_number: 2 } });
   expect(episodes[1].is_permalink).toBe(false);
-  expect(episodes.slice(0,2).every(e => e.errors.length)).toBeTrue();
-  expect(inspectFeedEpisode(xml, "  a&b  ")).toBeTrue();
-  expect(episodes[2].metadata.explicit).toBeFalse();
+  expect(episodes.slice(0,2).every(e => e.errors.length)).toBe(true);
+  expect(inspectFeedEpisode(xml, "  a&b  ")).toBe(true);
+  expect(episodes[2].metadata.explicit).toBe(false);
   expect(episodes[3].guid).toBeUndefined();
   expect(episodes[4].guid).toBe("123");
   expect(episodes[4].warnings.join()).toContain("foo");

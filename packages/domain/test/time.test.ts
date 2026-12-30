@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { parseToml, resolveListBound, resolvePublicationTime, Temporal } from "../src";
 
 function date(value: string): Temporal.PlainDateTime | Temporal.ZonedDateTime {

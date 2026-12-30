@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { DryRunCustomDomainPlan, NormalizedCustomDomain, ResourceNames } from "./args";
 import type {
   CloudflareDnsRecord,
@@ -591,7 +592,7 @@ export async function provisionCustomDomain(options: {
     pollIntervalMs = 5_000,
   } = options;
   const log = options.log ?? console.log;
-  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const sleep = options.sleep ?? ((ms: number) => delay(ms));
   const now = options.now ?? (() => Date.now());
 
   // 1. Attach R2 Custom Domain (or skip idempotently) and poll activation briefly

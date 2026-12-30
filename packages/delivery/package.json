@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@castloop/domain": "workspace:*"
+    "@castloop/domain": "*"
   }
 }
