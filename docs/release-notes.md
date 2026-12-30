@@ -1,3 +1,29 @@
+# Castloop v0.6.0
+
+Follow the [installation guide](installation.md) (or run `bun run setup`) to set up hosting in your Cloudflare account. Castloop v0.6.0 keeps protocol 4, SQLite schema 4, and editable TOML `schema_version = 1`, so existing `v0.5.0` installations remain compatible without recreating resources.
+
+Use the v0.6.0 source tag for the management, delivery and copier Workers. Verify the standalone CLI against `SHA256SUMS` and check that `castloop --version` prints `0.6.0`.
+
+See the [2026-12-30 verification notes](verification.md#setup-automation-cli-ux-and-custom-domain-verification-on-2026-12-30) and [v0.5.0 operational assessment](verification.md#v050-operational-verification-on-2026-12-27) for tested workflows, cache delays and remaining limits.
+
+## What's new
+
+- **One-command Cloudflare setup and updates (`bun run setup`).** Automatically detects your Cloudflare account, validates resource prefixes and collisions, provisions private R2 buckets (`r2.dev` verified disabled + 7-day incomplete-multipart lifecycle rule), mints least-privilege R2 S3 tokens (with `--manual-r2-keys` fallback), deploys `placeholder -> copier -> management -> delivery`, verifies `401`/`200` management authentication, initializes `.castloop/` and per-profile `credentials.toml` (`0600`), and supports `--dry-run` and in-place `--update`.
+- **Automated custom delivery domain provisioning (`--custom-domain <host>`).** Extends `bun run setup` (create, `--update`, and `--dry-run`) with hostname normalization and active Zone resolution, `DNS:Read` collision preflight, R2 Custom Domain attachment (`--min-tls 1.2`), non-destructive single-rule Cache Rule management (`castloop_cache_<prefix>`, preserving unrelated rules), automatic zone-scoped `Cache Purge` `ZONE_PURGE_TOKEN` provisioning/preservation, domain-change guard, and guided `castloop delivery migrate` handoff.
+- **CLI UX improvements.** Adds guided `castloop show create` and `castloop episode create` commands, per-installation `[profiles.<name>]` credential isolation with `castloop auth list`, single-Show `<show>` omission across Show/Episode/delivery/recovery commands, ready-to-subscribe `Feed URL` / `feed_url` output, direct in-workspace or `--workspace` RSS imports, `castloop import verify` (feed parity and HTTP `206` Range probes), and copy-pasteable `ffmpeg` / `magick` media conversion hints.
+- **Lifecycle AI agent skills.** Adds standalone skills for [setup](../skills/castloop-setup/SKILL.md), [new-podcast onboarding](../skills/castloop-onboarding/SKILL.md), and [RSS migration](../skills/castloop-migrate/SKILL.md) alongside day-2 [operations](../skills/castloop/SKILL.md).
+
+## Upgrade from v0.5.0
+
+Protocol 4 and SQLite schema 4 are unchanged. Existing `v0.5.0` installations do not require a fresh install:
+
+1. Switch to the `v0.6.0` CLI (verify `SHA256SUMS` and check `castloop --version` prints `0.6.0`).
+2. Optionally pull the `v0.6.0` source tag and run `bun run setup --update --workspace <dir> --dry-run` followed by `bun run setup --update --workspace <dir>` (or add `--custom-domain <host>` to automate custom-domain provisioning).
+
+---
+
+**Historical releases.** The upgrade instructions below apply only to the versions named. Use the [v0.6.0 instructions](#castloop-v060) for current installations.
+
 # Castloop v0.5.0
 
 Follow the [installation guide](installation.md) to set up hosting in your Cloudflare account. The editable TOML format uses `schema_version = 1`.
@@ -11,10 +37,6 @@ See the [operational verification and release assessment](verification.md#v050-o
 - **Episode credits and artwork.** Set an Episode author with `episode update --author` or upload a cover with `episode upload-cover`. Each omitted value inherits its Show default. RSS includes explicit credits as `dc:creator` and custom images as `itunes:image`. See [examples](operations.md#episode-credits-and-images).
 - **RSS import.** Castloop preserves individual credits and distinct covers. Episodes that share the Show image need no extra copy. Start older imports again in a new directory because inventory version 2 tracks Episode covers. See the [migration guide](migration-and-restore.md).
 - **Import diagnostics.** Review individual errors and grouped warnings and notices before uploading. Use `--verbose` for individual messages or `--json` for structured issues and counts.
-
----
-
-**Historical releases.** The upgrade instructions below apply only to the versions named. Use the [v0.5.0 instructions](#castloop-v050) for current installations.
 
 # Castloop v0.4.0
 

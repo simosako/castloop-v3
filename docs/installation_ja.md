@@ -24,7 +24,7 @@ Castloop は開発中です。独立した Cloudflare のテスト環境でデ�
 自動セットアップスクリプト（`bun run setup`）を使うと、R2 バケット作成（`r2.dev` 無効検証＋7 日間の未完了マルチパート中止ルール設定）、最小権限の R2 S3 認証情報の自動発行、3 つの Worker の依存順序デプロイ、401/200 疎通検証、ローカル CLI ワークスペース初期化までを 1 コマンドで完了できます。
 
 ```sh
-git clone --branch v0.5.0 https://github.com/simosako/castloop-v3.git
+git clone --branch v0.6.0 https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
@@ -65,14 +65,14 @@ Wrangler で 1 ステップずつ手動構築したい場合は、以下の手�
 
 ### 1. ソースを取得し、名前を決める
 
-CLI と 3 つの Worker はすべて v0.5.0 タグのものを使います。手順 1〜5 は同じ Bash セッションで進めます。ソースを保管したいフォルダーから始め、コマンドが失敗したらそこで止めてください。CLI のバージョン表示が `0.5.0` であることを確認します。
+CLI と 3 つの Worker はすべて v0.6.0 タグのものを使います。手順 1〜5 は同じ Bash セッションで進めます。ソースを保管したいフォルダーから始め、コマンドが失敗したらそこで止めてください。CLI のバージョン表示が `0.6.0` であることを確認します。
 
 ```sh
-git clone --branch v0.5.0 https://github.com/simosako/castloop-v3.git
+git clone --branch v0.6.0 https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
-./dist/castloop --version  # 0.5.0
+./dist/castloop --version  # 0.6.0
 export CASTLOOP_REPO="$PWD"
 ```
 

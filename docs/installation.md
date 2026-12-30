@@ -24,7 +24,7 @@ Keep credentials out of Git, command arguments and shared terminals. The example
 Use the automated setup script to provision R2 buckets (with `r2.dev` verified disabled and the 7-day incomplete-multipart lifecycle rule configured), create least-privilege R2 S3 credentials, deploy the three Workers in dependency order, verify `401`/`200` authentication, and initialize your local CLI workspace in one command.
 
 ```sh
-git clone --branch v0.5.0 https://github.com/simosako/castloop-v3.git
+git clone --branch v0.6.0 https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
@@ -65,14 +65,14 @@ If you prefer provisioning every resource by hand with Wrangler, follow the manu
 
 ### 1. Get the source and select names
 
-Use the same v0.5.0 tag for the CLI and all three Workers. Use one Bash session for steps 1–5. Start in the folder where you want to keep the source. Stop if a command fails. Check that the CLI prints `0.5.0`.
+Use the same v0.6.0 tag for the CLI and all three Workers. Use one Bash session for steps 1–5. Start in the folder where you want to keep the source. Stop if a command fails. Check that the CLI prints `0.6.0`.
 
 ```sh
-git clone --branch v0.5.0 https://github.com/simosako/castloop-v3.git
+git clone --branch v0.6.0 https://github.com/simosako/castloop-v3.git
 cd castloop-v3
 bun install --frozen-lockfile
 bun run build:cli
-./dist/castloop --version  # 0.5.0
+./dist/castloop --version  # 0.6.0
 export CASTLOOP_REPO="$PWD"
 ```
 

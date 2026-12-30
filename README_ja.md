@@ -56,7 +56,7 @@ castloop episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-
 
 [リリースノート（英語）](docs/release-notes.md)
 
-Linux x86-64、Windows x86-64、macOS arm64 用の CLI は [GitHub Releases](https://github.com/simosako/castloop-v3/releases/tag/v0.5.0) からダウンロードできます。`SHA256SUMS` と照合してからお使いください。導入済みの環境はこの CLI で管理できます。初回のデプロイには同じバージョンの Worker のソースも必要です。開発中のため、デプロイ前にドキュメントと検証記録をご確認ください。
+Linux x86-64、Windows x86-64、macOS arm64 用の CLI は [GitHub Releases](https://github.com/simosako/castloop-v3/releases/tag/v0.6.0) からダウンロードできます。`SHA256SUMS` と照合してからお使いください。導入済みの環境はこの CLI で管理できます。初回のデプロイには同じバージョンの Worker のソースも必要です。開発中のため、デプロイ前にドキュメントと検証記録をご確認ください。
 
 ## ライセンス
 

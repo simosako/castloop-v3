@@ -56,7 +56,7 @@ Check the UTC time in the preview. Remove `--dry-run` to save. For AI agent work
 
 [Release notes](docs/release-notes.md)
 
-Download the standalone CLI for Linux x86-64, Windows x86-64, or macOS arm64 from [GitHub Releases](https://github.com/simosako/castloop-v3/releases/tag/v0.5.0). Verify the download against `SHA256SUMS`. The prebuilt CLI can manage an existing installation. Initial deployment also needs the matching Worker source. The project is under active development; review the documentation and verification notes before deploying.
+Download the standalone CLI for Linux x86-64, Windows x86-64, or macOS arm64 from [GitHub Releases](https://github.com/simosako/castloop-v3/releases/tag/v0.6.0). Verify the download against `SHA256SUMS`. The prebuilt CLI can manage an existing installation. Initial deployment also needs the matching Worker source. The project is under active development; review the documentation and verification notes before deploying.
 
 ## License
 
