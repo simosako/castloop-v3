@@ -43,6 +43,10 @@ Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-30-custo
 - Extend `bun run setup` with `--custom-domain <host>` (plus optional `--zone-id <id>`) in both create and `--update` modes (including read-only `--dry-run` preflight): hostname normalization/validation, active Zone resolution, mandatory `DNS:Read` collision preflight, domain-change guard, R2 Custom Domain attachment (`--enabled --min-tls 1.2`) with bounded activation polling, non-destructive single-rule Cache Rule reconciliation (`ref: castloop_cache_<prefix>`, preserving unrelated rules and enforcing Free-plan 10-rule capacity), automatic zone-scoped `Cache Purge` `ZONE_PURGE_TOKEN` provisioning/preservation, dual-Worker deployment, non-secret manifest recording, and guided `castloop delivery migrate` + `castloop check --delivery` handoff.
 - Update `skills/castloop-setup/SKILL.md` and administrator documentation with the automated custom-domain workflow and exact required Cloudflare permissions.
 
-### Phase 4: Client-side R2 credential elimination (Future consideration, v0.6+)
+### Phase 4: Client-side R2 credential elimination (Not planned)
 
-- Evaluate removing CLI R2 S3 keys after real-world usage by moving `inventory`/`cleanup` to Management Worker R2 bindings and using short-lived presigned upload URLs, reducing client secrets to `ADMIN_TOKEN` alone.
+Removed from the active roadmap in v0.6.0 after evaluating its cost against the completed Phases 1–3:
+
+- **Original problem already mitigated**: `bun run setup` now mints least-privilege CLI and Copier R2 S3 tokens automatically and wires them into per-profile `credentials.toml` (`0600`), so administrators no longer manage R2 keys manually in ordinary setup or day-to-day operations.
+- **Unfavorable complexity/security trade-off**: R2 Worker bindings alone cannot sign S3-compatible presigned URLs, so server-side presigning would require introducing S3 signing credentials onto a Worker (where the management Worker currently uses R2 bindings only) and extending the management protocol to coordinate multipart presign, completion, abort and retry flows for uploads up to 1 GiB (16 MiB parts, concurrency 2).
+- **Limited remaining benefit**: Keeping `credentials.toml` profiles portable covers moving to another machine or CI, and keeping the direct S3 upload path fits the single-administrator, lightweight design. Revisit only if real-world multi-device or `--manual-r2-keys` workflows create concrete operational friction.
