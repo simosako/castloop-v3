@@ -63,7 +63,13 @@ jobs:
         run: node scripts/smoke-pack.mjs
 
       - name: Publish to npm with provenance
-        run: npm publish ./dist/npm --provenance --access public
+        run: |
+          PKG_VERSION="$(node -p "require('./dist/npm/package.json').version")"
+          if npm view "podaerie@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "podaerie@${PKG_VERSION} is already published on npm; skipping npm publish."
+          else
+            npm publish ./dist/npm --provenance --access public
+          fi
 
       - name: Create or update GitHub Release
         env:
