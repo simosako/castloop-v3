@@ -25,13 +25,20 @@ Cloudflare は[本番用の Worker にはルートまたは独自ドメインの
 
 ## 番組ごとに独自ドメインに切り替える
 
-1. [インストール](installation_ja.md)を済ませ、`workers.dev` で[エピソードを 1 件以上公開](getting-started_ja.md)します。新しい配信先の動作確認に公開済みの音源を使います。
-2. 配信バケットと管理用・配信用の両 Worker に[独自ドメインを設定（英語）](deployment.md#optional-services)し、[キャッシュと削除権限の設定（英語）](deployment.md#cloudflare-api-tokens)を確認します。1 つの環境に設定できる配信用の独自ホスト名は 1 つです。どの番組のフィードにそのアドレスを使うかは番組ごとに選べます。
-3. [ドメイン移行手順（英語）](migration-and-restore.md#custom-domain-migration)に沿って、以下の番組 ID とホスト名を自分のものに置き換えます。切り替え先を確認してから承認してください。
+1. [インストール](installation_ja.md)を済ませ、`workers.dev` で[エピソードを 1 件以上公開](getting-started_ja.md)します。新しい配信先の動作確認に公開済みの音源を使います（初回の `bun run setup` に `--custom-domain podcasts.example.com` を付けて最初からインフラを用意しておくこともできます）。
+2. `bun run setup` で R2 独自ドメイン、単一キャッシュルール、`ZONE_PURGE_TOKEN`、および管理用・配信用 Worker の設定を自動構築します（必要な Cloudflare 権限は[デプロイと権限（英語）](deployment.md#cloudflare-api-tokens)を参照）。
 
 ```sh
-castloop delivery migrate <show-id> --to https://podcasts.example.com
-castloop check --show <show-id> --delivery
+bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com --dry-run
+bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com
+```
+
+   1 つの環境に設定できる配信用の独自ホスト名は 1 つです。同じホスト名での再実行は冪等です（設定済みドメインの変更・解除は安全のためブロックされます）。どの番組のフィードにそのアドレスを使うかは番組ごとに選べます。手動で設定する場合は[独自ドメインの設定（英語）](deployment.md#optional-services)を参照してください。
+3. [ドメイン移行手順（英語）](migration-and-restore.md#custom-domain-migration)に沿ってホスト名を自分のものに置き換えます（複数番組がある場合は `<show-id>` も指定）。切り替え先を確認してから承認してください。
+
+```sh
+castloop delivery migrate --to https://podcasts.example.com
+castloop check --delivery
 ```
 
 切り替え後はフィード内の URL が新しくなり、各回の識別子（GUID）は維持されます。元の `workers.dev` のフィード・画像・音源の URL は HTTP 301 で新しい URL に転送されます。**配信用 Worker は稼働させたままにしてください。** Podcast アプリで新しいフィードを確認し、旧 URL からもアクセスできるか試しましょう。元に戻す場合も、アプリが転送先を記憶している間は独自ドメインを維持してください。

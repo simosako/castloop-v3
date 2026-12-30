@@ -43,8 +43,14 @@ If your Cloudflare login can access multiple accounts, also pass `--account-id <
 bun run setup --prefix my-podcast --workspace ~/castloop-workspace
 ```
 
-- **Manual R2 key fallback**: if your Cloudflare token does not include Account API Tokens permissions (or you prefer creating R2 S3 tokens in the dashboard), pass `--manual-r2-keys` (setup also falls back automatically on token-creation permission errors) and supply the keys via environment variables or the no-echo terminal prompt.
-- **Credential safety**: setup saves `admin_token` and the CLI R2 key to `~/.config/castloop/credentials.toml` (mode `0600`) and refuses to silently overwrite credentials from another installation unless you confirm or pass `--force`.
+- **Custom delivery domain (optional)**: add `--custom-domain <host>` (plus optional `--zone-id <id>`) during initial setup or later with `--update` to check DNS collisions (`DNS:Read`), attach the R2 Custom Domain (min TLS 1.2), manage a single Castloop-owned Cache Rule (`castloop_cache_<prefix>`), provision a zone-scoped `ZONE_PURGE_TOKEN` on the management Worker only, and deploy both public Workers. See [required Cloudflare permissions](deployment.md#cloudflare-api-tokens) and [delivery domains](delivery-domains.md):
+  ```sh
+  bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com --dry-run
+  bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com
+  ```
+  Shows remain on `workers.dev` until you publish at least one Episode and run `castloop delivery migrate --to https://podcasts.example.com` followed by `castloop check --delivery`.
+- **Manual R2 key fallback**: if your Cloudflare token does not include Account API Tokens permissions (or you prefer creating R2 S3 tokens in the dashboard), pass `--manual-r2-keys` (setup also falls back automatically on token-creation permission errors for `workers.dev`-only setup) and supply the keys via environment variables or the no-echo terminal prompt.
+- **Credential safety**: setup saves `admin_token` and the CLI R2 key to `~/.config/castloop/credentials.toml` under `[profiles.<prefix>]` (mode `0600`) and refuses to silently overwrite credentials for the same profile unless you confirm or pass `--force`.
 - **Redeploying Workers later**: after pulling updates, preview and apply an in-place Worker update without touching R2 buckets or rotating credentials:
   ```sh
   bun run setup --update --workspace ~/castloop-workspace --dry-run

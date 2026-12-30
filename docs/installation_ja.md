@@ -43,8 +43,14 @@ bun run setup --prefix my-podcast --workspace ~/castloop-workspace --dry-run
 bun run setup --prefix my-podcast --workspace ~/castloop-workspace
 ```
 
-- **手動 R2 キーのフォールバック**: 使用中の Cloudflare 認証情報にアカウント API トークン作成権限がない場合（またはダッシュボードで手動作成したキーを使いたい場合）は、`--manual-r2-keys` を指定してください（権限エラー時は自動でフォールバックします）。環境変数または端末の非表示プロンプトから入力できます。
-- **認証情報の上書き保護**: `~/.config/castloop/credentials.toml`（権限 `0600`）に別環境の認証情報がある場合は、確認または `--force` なしに上書きしません。
+- **独自配信ドメインの自動設定（任意）**: 初回作成時または `--update` 時に `--custom-domain <host>`（必要に応じ `--zone-id <id>`）を指定すると、DNS 衝突チェック（`DNS:Read`）、R2 独自ドメインの接続（最小 TLS 1.2）、Castloop 専用の単一キャッシュルール（`castloop_cache_<prefix>`）の作成・更新、ゾーン限定 `ZONE_PURGE_TOKEN` の管理用 Worker への設定までを自動で実行します。必要な Cloudflare 権限は[デプロイと権限（英語）](deployment.md#cloudflare-api-tokens)、運用上の違いは[配信ドメインの選び方](delivery-domains_ja.md)を参照してください。
+  ```sh
+  bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com --dry-run
+  bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com
+  ```
+  既存の番組は引き続き `workers.dev` で配信されます。エピソードを 1 件以上公開した後、`castloop delivery migrate --to https://podcasts.example.com` と `castloop check --delivery` で番組ごとに切り替えます。
+- **手動 R2 キーのフォールバック**: 使用中の Cloudflare 認証情報にアカウント API トークン作成権限がない場合（またはダッシュボードで手動作成したキーを使いたい場合）は、`--manual-r2-keys` を指定してください（`workers.dev` のみの構成では権限エラー時に自動でフォールバックします）。環境変数または端末の非表示プロンプトから入力できます。
+- **認証情報の上書き保護**: `~/.config/castloop/credentials.toml`（権限 `0600`）に `[profiles.<prefix>]` 単位で保存され、同じプロファイルの認証情報がある場合は確認または `--force` なしに上書きしません。
 - **Worker のアップデート**: ソース更新後にバケットやシークレットを保持したまま 3 つの Worker だけを再デプロイできます。
   ```sh
   bun run setup --update --workspace ~/castloop-workspace --dry-run

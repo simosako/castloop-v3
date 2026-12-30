@@ -36,9 +36,12 @@ Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-29-cli-u
 - Allow RSS import directly within an existing configured workspace (with accidental-push protection) or linked via `--workspace <path>`, and add `castloop import verify` to compare old vs. new RSS feeds (counts, GUIDs/isPermaLink, dates, enclosure sizes/types, and HTTP 206 Range probes).
 - Include shell-safe, copy-pasteable `ffmpeg` / `magick` conversion hints when media validation fails (pointing to saved `.original` files during imports).
 
-### Phase 3: Custom domain automation (Planned)
+### Phase 3: Custom domain automation (Completed)
 
-- Extend the setup tool with `--custom-domain <host>` to automate R2 Custom Domain attachment, Cache Rule creation (including AAC `206` Range behavior), `ZONE_PURGE_TOKEN` provisioning, dual-Worker redeploy and guided `delivery migrate`.
+Implemented and archived in OpenSpec (`openspec/changes/archive/2026-12-30-custom-domain-automation/`, main specs in `openspec/specs/installation-setup/spec.md` and `openspec/specs/agent-skills/spec.md`).
+
+- Extend `bun run setup` with `--custom-domain <host>` (plus optional `--zone-id <id>`) in both create and `--update` modes (including read-only `--dry-run` preflight): hostname normalization/validation, active Zone resolution, mandatory `DNS:Read` collision preflight, domain-change guard, R2 Custom Domain attachment (`--enabled --min-tls 1.2`) with bounded activation polling, non-destructive single-rule Cache Rule reconciliation (`ref: castloop_cache_<prefix>`, preserving unrelated rules and enforcing Free-plan 10-rule capacity), automatic zone-scoped `Cache Purge` `ZONE_PURGE_TOKEN` provisioning/preservation, dual-Worker deployment, non-secret manifest recording, and guided `castloop delivery migrate` + `castloop check --delivery` handoff.
+- Update `skills/castloop-setup/SKILL.md` and administrator documentation with the automated custom-domain workflow and exact required Cloudflare permissions.
 
 ### Phase 4: Client-side R2 credential elimination (Future consideration, v0.6+)
 

@@ -18,6 +18,8 @@ export interface InstallationManifest {
   };
   management_url: string;
   delivery_base: string;
+  custom_delivery_base?: string;
+  custom_zone_id?: string;
 }
 
 const FORBIDDEN_MANIFEST_KEYS = new Set([
@@ -31,6 +33,7 @@ const FORBIDDEN_MANIFEST_KEYS = new Set([
   "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
   "CLOUDFLARE_API_TOKEN",
   "ZONE_PURGE_TOKEN",
+  "zone_purge_token",
   "token",
   "secret",
 ]);
@@ -73,7 +76,9 @@ export async function readInstallationManifest(workspace: string): Promise<Insta
       typeof raw.workers.delivery !== "string" ||
       typeof raw.workers.copier !== "string" ||
       typeof raw.buckets.management !== "string" ||
-      typeof raw.buckets.delivery !== "string"
+      typeof raw.buckets.delivery !== "string" ||
+      (raw.custom_delivery_base !== undefined && typeof raw.custom_delivery_base !== "string") ||
+      (raw.custom_zone_id !== undefined && typeof raw.custom_zone_id !== "string")
     ) {
       throw new Error(`Invalid installation manifest at ${manifestPath(workspace)}`);
     }
@@ -205,8 +210,10 @@ export function buildManifest(options: {
   names: ResourceNames;
   managementUrl: string;
   deliveryBase: string;
+  customDeliveryBase?: string;
+  customZoneId?: string;
 }): InstallationManifest {
-  return {
+  const manifest: InstallationManifest = {
     version: 1,
     account_id: options.accountId,
     prefix: options.names.prefix,
@@ -222,6 +229,13 @@ export function buildManifest(options: {
     management_url: options.managementUrl,
     delivery_base: options.deliveryBase,
   };
+  if (options.customDeliveryBase) {
+    manifest.custom_delivery_base = options.customDeliveryBase;
+  }
+  if (options.customZoneId) {
+    manifest.custom_zone_id = options.customZoneId;
+  }
+  return manifest;
 }
 
 export function formatSetupSummary(options: {
@@ -245,8 +259,15 @@ export function formatSetupSummary(options: {
     `  Management URL:  ${manifest.management_url}`,
     `  Delivery base:   ${manifest.delivery_base}`,
     `  Feed URL format: ${manifest.delivery_base}/<show-id>/feed.xml`,
-    `  Workspace:       ${options.workspace}`,
   ];
+  if (manifest.custom_delivery_base) {
+    lines.push(`  Custom delivery: ${manifest.custom_delivery_base}`);
+    if (manifest.custom_zone_id) {
+      lines.push(`  Custom zone ID:  ${manifest.custom_zone_id}`);
+    }
+    lines.push(`  Custom feed URL: ${manifest.custom_delivery_base}/<show-id>/feed.xml (after delivery migrate)`);
+  }
+  lines.push(`  Workspace:       ${options.workspace}`);
   if (options.mode === "create") {
     lines.push(
       `  Profile:         ${manifest.prefix}`,
@@ -255,6 +276,21 @@ export function formatSetupSummary(options: {
       "Next steps:",
       `  cd ${options.workspace}`,
       "  castloop show list",
+    );
+    if (manifest.custom_delivery_base) {
+      lines.push(
+        "  # After creating a Show and publishing at least one Episode:",
+        `  castloop delivery migrate --to ${manifest.custom_delivery_base}`,
+        "  castloop check --delivery",
+      );
+    }
+  } else if (manifest.custom_delivery_base) {
+    lines.push(
+      "",
+      "Next steps (once a Show has at least one published Episode):",
+      `  cd ${options.workspace}`,
+      `  castloop delivery migrate --to ${manifest.custom_delivery_base}`,
+      "  castloop check --delivery",
     );
   }
   return lines.join("\n");

@@ -4,7 +4,15 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig, readSecrets, setSecret } from "../../packages/cli/src/config";
-import { deriveResourceNames, parseArgs, SetupUsageError, validatePrefix } from "./args";
+import {
+  deriveResourceNames,
+  formatDryRunPlan,
+  normalizeCustomDomain,
+  parseArgs,
+  SetupUsageError,
+  validatePrefix,
+  validateZoneId,
+} from "./args";
 import {
   buildIncompleteMultipartLifecycleRules,
   CloudflareClient,
@@ -23,7 +31,14 @@ import {
   resolveR2PermissionGroupIds,
 } from "./r2-tokens";
 import { runSetup } from "../setup";
-import { manifestPath, readInstallationManifest, writeInstallationManifest } from "./workspace";
+import {
+  buildManifest,
+  formatSetupSummary,
+  manifestPath,
+  readInstallationManifest,
+  writeInstallationManifest,
+  type InstallationManifest,
+} from "./workspace";
 
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
@@ -97,6 +112,121 @@ describe("setup args & prefix validation", () => {
     });
     expect(code).toBe(0);
     expect(logs.join("\n")).toContain("Usage: bun run setup");
+    expect(logs.join("\n")).toContain("--custom-domain");
+    expect(logs.join("\n")).toContain("--zone-id");
+  });
+
+  test("validates and normalizes --custom-domain and --zone-id", () => {
+    expect(normalizeCustomDomain("Podcasts.Example.COM")).toEqual({
+      hostname: "podcasts.example.com",
+      origin: "https://podcasts.example.com",
+    });
+    expect(normalizeCustomDomain("https://Podcasts.Example.com")).toEqual({
+      hostname: "podcasts.example.com",
+      origin: "https://podcasts.example.com",
+    });
+    expect(normalizeCustomDomain("HTTPS://audio.sub.example.co.jp/")).toEqual({
+      hostname: "audio.sub.example.co.jp",
+      origin: "https://audio.sub.example.co.jp",
+    });
+
+    const invalidHosts = [
+      "",
+      "   ",
+      "localhost",
+      "http://podcasts.example.com",
+      "ftp://podcasts.example.com",
+      "podcasts.example.com/feed.xml",
+      "https://podcasts.example.com/path",
+      "https://podcasts.example.com//",
+      "podcasts.example.com?foo=bar",
+      "podcasts.example.com#section",
+      "podcasts.example.com:443",
+      "https://podcasts.example.com:8443",
+      "user:pass@podcasts.example.com",
+      "https://user@podcasts.example.com",
+      "*.example.com",
+      "192.0.2.1",
+      "[::1]",
+      "pod-d.my-acct.workers.dev",
+      "workers.dev",
+      "pub-123.r2.dev",
+      "r2.dev",
+      "-bad.example.com",
+      "bad-.example.com",
+      "bad_host.example.com",
+      "podcasts.example.com.",
+    ];
+    for (const bad of invalidHosts) {
+      expect(() => normalizeCustomDomain(bad)).toThrow(SetupUsageError);
+    }
+
+    const validZone = "abcdef0123456789abcdef0123456789";
+    expect(validateZoneId(validZone)).toBe(validZone);
+    expect(() => validateZoneId("ABCDEF0123456789ABCDEF0123456789")).toThrow(SetupUsageError);
+    expect(() => validateZoneId("too-short")).toThrow(SetupUsageError);
+
+    const parsed = parseArgs(["--prefix", "pod", "--custom-domain", "https://Audio.Example.com/", "--zone-id", validZone]);
+    expect(parsed.customDomain).toEqual({
+      hostname: "audio.example.com",
+      origin: "https://audio.example.com",
+    });
+    expect(parsed.zoneId).toBe(validZone);
+
+    expect(() => parseArgs(["--zone-id", validZone])).toThrow(SetupUsageError);
+  });
+
+  test("formats dry-run plan with custom domain sections for create and update modes", () => {
+    const names = deriveResourceNames("pod");
+    const createOut = formatDryRunPlan({
+      mode: "create",
+      accountId: ACCOUNT_A,
+      accountName: "Test Account",
+      names,
+      workspace: "/tmp/ws",
+      credentialMode: "auto",
+      credentialsPath: "/tmp/creds.toml",
+      customDomain: {
+        hostname: "podcasts.example.com",
+        origin: "https://podcasts.example.com",
+        zoneId: "abcdef0123456789abcdef0123456789",
+        zoneName: "example.com",
+        r2DomainAction: "attach",
+        dnsCheck: "clear",
+        cacheRuleAction: "create-entrypoint",
+        cacheRuleRef: "castloop_cache_pod",
+        purgeTokenAction: "create",
+      },
+    });
+    expect(createOut).toContain("Custom domain:     https://podcasts.example.com");
+    expect(createOut).toContain("abcdef0123456789abcdef0123456789 (example.com)");
+    expect(createOut).toContain("DNS preflight:     clear");
+    expect(createOut).toContain("attach podcasts.example.com to pod-d (enabled, min TLS 1.2)");
+    expect(createOut).toContain("create zone http_request_cache_settings entrypoint with rule castloop_cache_pod");
+    expect(createOut).toContain("create zone-scoped Cache Purge token (pod-zone-purge)");
+    expect(createOut).toContain("castloop delivery migrate --to https://podcasts.example.com");
+
+    const updateOut = formatDryRunPlan({
+      mode: "update",
+      accountId: ACCOUNT_A,
+      names,
+      workspace: "/tmp/ws",
+      credentialMode: "preserve",
+      credentialsPath: "/tmp/creds.toml",
+      customDomain: {
+        hostname: "podcasts.example.com",
+        origin: "https://podcasts.example.com",
+        zoneId: "abcdef0123456789abcdef0123456789",
+        r2DomainAction: "already-attached",
+        dnsCheck: "skipped-attached",
+        cacheRuleAction: "noop",
+        cacheRuleRef: "castloop_cache_pod",
+        purgeTokenAction: "preserve",
+      },
+    });
+    expect(updateOut).toContain("already attached to pod-d (idempotent)");
+    expect(updateOut).toContain("already up to date (castloop_cache_pod)");
+    expect(updateOut).toContain("preserve existing management Worker secret");
   });
 
   test("usage error returns exit code 2", async () => {
@@ -307,6 +437,179 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     for (const r2 of delivery.r2_buckets) expect(template).toContain(r2.binding);
     for (const svc of delivery.services) expect(template).toContain(svc.binding);
     expect(template).toContain("cache: { enabled: true }");
+  });
+
+  test("invokes cf CLI with exact arguments for zones, DNS, R2 custom domains, and rulesets", async () => {
+    const seen: string[][] = [];
+    const zoneId = "11111111111111111111111111111111";
+    const client = new CloudflareClient({
+      cfBin: "cf",
+      accountId: ACCOUNT_A,
+      runner: async (args) => {
+        const cfArgs = args.slice(1);
+        seen.push(cfArgs);
+        const key = cfArgs.slice(0, 4).join(" ");
+        if (key.startsWith("zones list")) {
+          return { code: 0, stdout: JSON.stringify([{ id: zoneId, name: "example.com", status: "active" }]), stderr: "" };
+        }
+        if (key.startsWith("zones get")) {
+          return { code: 0, stdout: JSON.stringify({ id: zoneId, name: "example.com", status: "active", account: { id: ACCOUNT_A } }), stderr: "" };
+        }
+        if (key.startsWith("dns records list")) {
+          return { code: 0, stdout: JSON.stringify([{ id: "rec-1", type: "CNAME", name: "podcasts.example.com" }]), stderr: "" };
+        }
+        if (cfArgs.slice(0, 5).join(" ") === "r2 buckets domains custom list") {
+          return { code: 0, stdout: JSON.stringify({ domains: [{ domain: "podcasts.example.com", enabled: true, zoneId }] }), stderr: "" };
+        }
+        if (cfArgs.slice(0, 5).join(" ") === "r2 buckets domains custom create") {
+          return { code: 0, stdout: JSON.stringify({ domain: "podcasts.example.com", enabled: true, zoneId, minTLS: "1.2" }), stderr: "" };
+        }
+        if (cfArgs.slice(0, 5).join(" ") === "r2 buckets domains custom get") {
+          return { code: 0, stdout: JSON.stringify({ domain: "podcasts.example.com", enabled: true, status: { ownership: "active", ssl: "active" } }), stderr: "" };
+        }
+        if (key.startsWith("rulesets entrypoint get")) {
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", phase: "http_request_cache_settings", rules: [] }), stderr: "" };
+        }
+        if (key.startsWith("rulesets list")) {
+          return { code: 0, stdout: JSON.stringify([{ id: "rs-1", phase: "http_request_cache_settings" }]), stderr: "" };
+        }
+        if (key.startsWith("rulesets create")) {
+          return { code: 0, stdout: JSON.stringify({ id: "rs-new", phase: "http_request_cache_settings", rules: [] }), stderr: "" };
+        }
+        if (key.startsWith("rulesets rules create")) {
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+        }
+        if (key.startsWith("rulesets rules update")) {
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+        }
+        throw new Error(`Unexpected cf args: ${cfArgs.join(" ")}`);
+      },
+    });
+
+    expect(await client.listZones(ACCOUNT_A)).toEqual([{ id: zoneId, name: "example.com", status: "active" }]);
+    expect((await client.getZone(zoneId)).name).toBe("example.com");
+    expect(await client.listDnsRecordsExact(zoneId, "podcasts.example.com")).toEqual([
+      { id: "rec-1", type: "CNAME", name: "podcasts.example.com" },
+    ]);
+    expect(await client.listR2CustomDomains("pod-d")).toEqual([
+      { domain: "podcasts.example.com", enabled: true, zoneId },
+    ]);
+    expect(await client.createR2CustomDomain({ bucketName: "pod-d", domain: "podcasts.example.com", zoneId })).toMatchObject({
+      domain: "podcasts.example.com",
+      enabled: true,
+      minTLS: "1.2",
+    });
+    expect(await client.getR2CustomDomain("pod-d", "podcasts.example.com")).toMatchObject({
+      status: { ownership: "active", ssl: "active" },
+    });
+    expect((await client.getZoneRulesetEntrypoint(zoneId, "http_request_cache_settings")).id).toBe("rs-1");
+    expect((await client.listZoneRulesets(zoneId)).length).toBe(1);
+    expect((await client.createZoneRuleset(zoneId, { name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })).id).toBe("rs-new");
+    expect((await client.createZoneRulesetRule(zoneId, "rs-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
+    expect((await client.updateZoneRulesetRule(zoneId, "rs-1", "rule-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
+
+    expect(seen).toEqual([
+      ["zones", "list", "--account-id", ACCOUNT_A, "--status", "active", "--per-page", "50", "--page", "1"],
+      ["zones", "get", "--zone", zoneId],
+      ["dns", "records", "list", "--zone", zoneId, "--name-exact", "podcasts.example.com"],
+      ["r2", "buckets", "domains", "custom", "list", "--bucket-name", "pod-d"],
+      ["r2", "buckets", "domains", "custom", "create", "pod-d", "--domain", "podcasts.example.com", "--zone-id", zoneId, "--enabled", "--min-tls", "1.2"],
+      ["r2", "buckets", "domains", "custom", "get", "podcasts.example.com", "--bucket-name", "pod-d"],
+      ["rulesets", "entrypoint", "get", "http_request_cache_settings", "--zone", zoneId],
+      ["rulesets", "list", "--zone", zoneId],
+      ["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify({ name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })],
+      ["rulesets", "rules", "create", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
+      ["rulesets", "rules", "update", "rule-1", "--ruleset-id", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
+    ]);
+  });
+
+  test("deployCreate and deployUpdate inject ZONE_PURGE_TOKEN only into management Worker and clean up secrets.json", async () => {
+    const zoneId = "11111111111111111111111111111111";
+    const observed: Array<{ role: string; runJson: Record<string, unknown>; secrets?: Record<string, string> }> = [];
+    const stagingDirs: string[] = [];
+
+    const client = new CloudflareClient({
+      cfBin: "cf",
+      retryDelayMs: 0,
+      runner: async (args, opts) => {
+        const cfArgs = args.slice(1);
+        if (cfArgs[0] === "deploy" && !cfArgs.includes("--dry-run")) {
+          stagingDirs.push(opts.cwd);
+          const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+          let secrets: Record<string, string> | undefined;
+          if (cfArgs.includes("--secrets-file")) {
+            const s = await stat(join(opts.cwd, "secrets.json"));
+            expect(s.mode & 0o777).toBe(0o600);
+            secrets = JSON.parse(await readFile(join(opts.cwd, "secrets.json"), "utf8")) as Record<string, string>;
+          }
+          observed.push({ role: String(runJson.role), runJson, secrets });
+          if (runJson.role === "placeholder" || runJson.role === "delivery") {
+            return { code: 0, stdout: `https://${runJson.deliveryWorker}.acct.workers.dev`, stderr: "" };
+          }
+          if (runJson.role === "management") {
+            return { code: 0, stdout: `https://${runJson.managementWorker}.acct.workers.dev`, stderr: "" };
+          }
+        }
+        return { code: 0, stdout: "ok", stderr: "" };
+      },
+    });
+
+    await client.deployCreate({
+      accountId: ACCOUNT_A,
+      names: deriveResourceNames("pod"),
+      copierR2: { accessKeyId: "cid", secretAccessKey: "csec" },
+      adminToken: "admin-tok",
+      customDeliveryBase: "https://podcasts.example.com",
+      customZoneId: zoneId,
+      zonePurgeToken: "purge-tok-secret",
+      log: () => {},
+    });
+
+    const createMgmt = observed.find((o) => o.role === "management")!;
+    const createDelivery = observed.find((o) => o.role === "delivery")!;
+    expect(createMgmt.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
+    expect(createMgmt.runJson.customZoneId).toBe(zoneId);
+    expect(createMgmt.runJson.includeZonePurgeToken).toBe(true);
+    expect(createMgmt.secrets).toEqual({ ADMIN_TOKEN: "admin-tok", ZONE_PURGE_TOKEN: "purge-tok-secret" });
+    expect(createDelivery.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
+    expect(createDelivery.secrets).toBeUndefined();
+
+    observed.length = 0;
+    await client.deployUpdate({
+      accountId: ACCOUNT_A,
+      names: deriveResourceNames("pod"),
+      managementRuntime: {
+        deliveryBase: "https://pod-d.acct.workers.dev",
+        customDeliveryBase: "https://podcasts.example.com",
+        customZoneId: zoneId,
+        emailFrom: "",
+        emailTo: "",
+        hasZonePurgeToken: false,
+      },
+      deliveryRuntime: {
+        deliveryBase: "",
+        customDeliveryBase: "",
+        customZoneId: "",
+        emailFrom: "",
+        emailTo: "",
+        hasZonePurgeToken: false,
+      },
+      zonePurgeToken: "purge-tok-update",
+      log: () => {},
+    });
+
+    const updateCopier = observed.find((o) => o.role === "copier")!;
+    const updateMgmt = observed.find((o) => o.role === "management")!;
+    const updateDelivery = observed.find((o) => o.role === "delivery")!;
+    expect(updateCopier.secrets).toBeUndefined();
+    expect(updateMgmt.runJson.includeZonePurgeToken).toBe(true);
+    expect(updateMgmt.secrets).toEqual({ ZONE_PURGE_TOKEN: "purge-tok-update" });
+    expect(updateDelivery.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
+    expect(updateDelivery.secrets).toBeUndefined();
+
+    for (const dir of stagingDirs) {
+      await expect(stat(dir)).rejects.toThrow();
+    }
   });
 });
 
@@ -728,5 +1031,507 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
 
     expect(observedStagingDir).not.toBe("");
     await expect(stat(observedStagingDir)).rejects.toThrow();
+  });
+
+  test("workspace manifest stores optional custom domain metadata, rejects ZONE_PURGE_TOKEN, and formats migration next steps", async () => {
+    const tmp = await makeTempDir();
+    const workspace = join(tmp, "ws");
+    const zoneId = "11111111111111111111111111111111";
+    const manifest = buildManifest({
+      accountId: ACCOUNT_A,
+      names: deriveResourceNames("pod"),
+      managementUrl: "https://pod-m.acct.workers.dev",
+      deliveryBase: "https://pod-d.acct.workers.dev",
+      customDeliveryBase: "https://podcasts.example.com",
+      customZoneId: zoneId,
+    });
+
+    await writeInstallationManifest(workspace, manifest);
+    expect(await readInstallationManifest(workspace)).toEqual(manifest);
+
+    // Reject secret key in manifest
+    await expect(
+      writeInstallationManifest(workspace, {
+        ...manifest,
+        ZONE_PURGE_TOKEN: "secret",
+      } as unknown as InstallationManifest),
+    ).rejects.toThrow(/Refusing to write secret key "ZONE_PURGE_TOKEN"/);
+
+    const createSummary = formatSetupSummary({
+      mode: "create",
+      manifest,
+      workspace,
+      credentialsPath: "/tmp/creds.toml",
+      credentialMode: "auto",
+    });
+    expect(createSummary).toContain("Custom delivery: https://podcasts.example.com");
+    expect(createSummary).toContain(`Custom zone ID:  ${zoneId}`);
+    expect(createSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
+    expect(createSummary).toContain("castloop check --delivery");
+
+    const updateSummary = formatSetupSummary({
+      mode: "update",
+      manifest,
+      workspace,
+      credentialsPath: "/tmp/creds.toml",
+    });
+    expect(updateSummary).toContain("Custom delivery: https://podcasts.example.com");
+    expect(updateSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
+    expect(updateSummary).toContain("castloop check --delivery");
+  });
+});
+
+describe("end-to-end runSetup flows with --custom-domain", () => {
+  const ZONE_ID = "11111111111111111111111111111111";
+
+  function createCustomDomainMock(options: {
+    existingWorkers?: string[];
+    existingBuckets?: string[];
+    managementBindings?: Array<Record<string, unknown>>;
+    deliveryBindings?: Array<Record<string, unknown>>;
+    attachedDomains?: Array<{ domain: string; enabled: boolean; zoneId?: string }>;
+    dnsRecords?: Array<{ id?: string; type: string; name: string; content?: string }>;
+    dnsPermissionDenied?: boolean;
+    tokenGroupsPermissionDenied?: boolean;
+    existingCacheRules?: Array<Record<string, unknown>>;
+    failManagementDeployWithPurgeSecret?: boolean;
+  } = {}) {
+    const calls: string[][] = [];
+    const deployedRoles: Array<{
+      role: string;
+      runJson: Record<string, unknown>;
+      secrets?: Record<string, string>;
+    }> = [];
+    const existingWorkers = new Set(options.existingWorkers ?? []);
+    const existingBuckets = new Set(options.existingBuckets ?? []);
+    const attachedDomains = [...(options.attachedDomains ?? [])];
+    const cacheRules = [...(options.existingCacheRules ?? [])];
+    let hasCacheEntrypoint = options.existingCacheRules !== undefined;
+    const purgeTokenSecret = "zone-purge-super-secret-value-99999";
+
+    const runner: CommandRunner = async (args, opts) => {
+      const cfArgs = args.slice(1);
+      calls.push(cfArgs);
+      const joined = cfArgs.join(" ");
+
+      if (joined.startsWith("auth whoami")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            authenticated: true,
+            tokenValid: true,
+            accounts: [{ id: ACCOUNT_A, name: "Test Account" }],
+          }),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("workers list")) {
+        return { code: 0, stdout: JSON.stringify([...existingWorkers].map((name) => ({ name }))), stderr: "" };
+      }
+      if (joined.startsWith("durable-objects namespaces list")) {
+        return { code: 0, stdout: "[]", stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets list")) {
+        return { code: 0, stdout: JSON.stringify({ buckets: [...existingBuckets].map((name) => ({ name })) }), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets create")) {
+        existingBuckets.add(cfArgs[cfArgs.indexOf("--name") + 1]!);
+        return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets domains managed get")) {
+        return { code: 0, stdout: JSON.stringify({ enabled: false }), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets lifecycle replace")) {
+        return { code: 0, stdout: JSON.stringify({ success: true }), stderr: "" };
+      }
+      if (joined.startsWith("zones list")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify([{ id: ZONE_ID, name: "example.com", status: "active", account: { id: ACCOUNT_A } }]),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("zones get")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ id: ZONE_ID, name: "example.com", status: "active", account: { id: ACCOUNT_A } }),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("dns records list")) {
+        if (options.dnsPermissionDenied) {
+          return { code: 1, stdout: "", stderr: "403 Forbidden: [10000] Authentication error" };
+        }
+        return { code: 0, stdout: JSON.stringify(options.dnsRecords ?? []), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets domains custom list")) {
+        return { code: 0, stdout: JSON.stringify({ domains: attachedDomains }), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets domains custom create")) {
+        const domain = cfArgs[cfArgs.indexOf("--domain") + 1]!;
+        const zoneId = cfArgs[cfArgs.indexOf("--zone-id") + 1]!;
+        attachedDomains.push({ domain, enabled: true, zoneId });
+        return { code: 0, stdout: JSON.stringify({ domain, enabled: true, zoneId, minTLS: "1.2" }), stderr: "" };
+      }
+      if (joined.startsWith("r2 buckets domains custom get")) {
+        const domain = cfArgs[5]!;
+        return {
+          code: 0,
+          stdout: JSON.stringify({ domain, enabled: true, status: { ownership: "active", ssl: "active" } }),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("rulesets entrypoint get")) {
+        if (!hasCacheEntrypoint) {
+          return { code: 1, stdout: "", stderr: "404 Not Found" };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({ id: "rs-cache-1", phase: "http_request_cache_settings", rules: cacheRules }),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("rulesets list")) {
+        return {
+          code: 0,
+          stdout: JSON.stringify(hasCacheEntrypoint ? [{ id: "rs-cache-1", phase: "http_request_cache_settings" }] : []),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("rulesets create")) {
+        const body = JSON.parse(cfArgs[cfArgs.indexOf("--body") + 1]!) as { rules: Array<Record<string, unknown>> };
+        hasCacheEntrypoint = true;
+        cacheRules.push(...body.rules.map((r, idx) => ({ ...r, id: `rule-created-${idx}` })));
+        return { code: 0, stdout: JSON.stringify({ id: "rs-cache-new", rules: cacheRules }), stderr: "" };
+      }
+      if (joined.startsWith("rulesets rules create")) {
+        const rule = JSON.parse(cfArgs[cfArgs.indexOf("--body") + 1]!) as Record<string, unknown>;
+        cacheRules.push({ ...rule, id: `rule-added-${cacheRules.length}` });
+        return { code: 0, stdout: JSON.stringify({ id: "rs-cache-1", rules: cacheRules }), stderr: "" };
+      }
+      if (joined.startsWith("rulesets rules update")) {
+        const rule = JSON.parse(cfArgs[cfArgs.indexOf("--body") + 1]!) as Record<string, unknown>;
+        return { code: 0, stdout: JSON.stringify({ id: "rs-cache-1", rules: [rule] }), stderr: "" };
+      }
+      if (joined.startsWith("accounts tokens permission-groups list")) {
+        if (options.tokenGroupsPermissionDenied) {
+          return { code: 1, stdout: "", stderr: "403 Forbidden: [9109] Unauthorized" };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify([
+            { id: "pg-r2-read", name: "Workers R2 Storage Bucket Item Read" },
+            { id: "pg-r2-write", name: "Workers R2 Storage Bucket Item Write" },
+            { id: "pg-cache-purge", name: "Cache Purge", scopes: ["com.cloudflare.api.account.zone"] },
+          ]),
+          stderr: "",
+        };
+      }
+      if (joined.startsWith("accounts tokens create")) {
+        const name = cfArgs[cfArgs.indexOf("--name") + 1]!;
+        if (name.endsWith("-zone-purge")) {
+          return { code: 0, stdout: JSON.stringify({ id: "purge-tok-id", value: purgeTokenSecret, name }), stderr: "" };
+        }
+        if (name.endsWith("-cli-r2")) {
+          return { code: 0, stdout: JSON.stringify({ id: "cli-tok-id", value: "cli-raw-token-value-xyz", name }), stderr: "" };
+        }
+        return { code: 0, stdout: JSON.stringify({ id: "copier-tok-id", value: "copier-raw-token-value-xyz", name }), stderr: "" };
+      }
+      if (joined.startsWith("workers versions get latest")) {
+        const worker = cfArgs[cfArgs.indexOf("--worker") + 1]!;
+        if (worker.endsWith("-m")) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ resources: { bindings: options.managementBindings ?? [] } }),
+            stderr: "",
+          };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({ resources: { bindings: options.deliveryBindings ?? [] } }),
+          stderr: "",
+        };
+      }
+      if (cfArgs[0] === "deploy") {
+        const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+        const isDryRun = cfArgs.includes("--dry-run");
+        if (!isDryRun) {
+          let secrets: Record<string, string> | undefined;
+          if (cfArgs.includes("--secrets-file")) {
+            secrets = JSON.parse(await readFile(join(opts.cwd, "secrets.json"), "utf8")) as Record<string, string>;
+          }
+          if (runJson.role === "management" && options.failManagementDeployWithPurgeSecret) {
+            return { code: 1, stdout: "", stderr: `deploy error leaking ${purgeTokenSecret}` };
+          }
+          deployedRoles.push({ role: String(runJson.role), runJson, secrets });
+          if (runJson.role === "placeholder" || runJson.role === "delivery") {
+            existingWorkers.add(String(runJson.deliveryWorker));
+            return { code: 0, stdout: `https://${runJson.deliveryWorker}.acct.workers.dev`, stderr: "" };
+          }
+          if (runJson.role === "copier") {
+            existingWorkers.add(String(runJson.copierWorker));
+            return { code: 0, stdout: "ok", stderr: "" };
+          }
+          if (runJson.role === "management") {
+            existingWorkers.add(String(runJson.managementWorker));
+            return { code: 0, stdout: `https://${runJson.managementWorker}.acct.workers.dev`, stderr: "" };
+          }
+        }
+        return { code: 0, stdout: "dry-run ok", stderr: "" };
+      }
+
+      throw new Error(`Unexpected cf command in custom-domain mock: ${joined}`);
+    };
+
+    return { calls, deployedRoles, attachedDomains, cacheRules, purgeTokenSecret, runner };
+  }
+
+  test("create + --custom-domain provisions infra, wires Workers, keeps workers.dev in config.toml, and leaks zero secrets", async () => {
+    const tmp = await makeTempDir();
+    const workspace = join(tmp, "ws");
+    const xdg = join(tmp, "xdg");
+    const mock = createCustomDomainMock();
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const generatedAdmin = "c".repeat(64);
+
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
+      if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
+      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      return new Response('{"shows":[]}', { status: 200 });
+    }) as typeof fetch;
+
+    const code = await runSetup(
+      ["--prefix", "pod", "--workspace", workspace, "--custom-domain", "https://Podcasts.Example.com/"],
+      {
+        client: new CloudflareClient({ cfBin: "cf", runner: mock.runner, retryDelayMs: 0 }),
+        env: { XDG_CONFIG_HOME: xdg },
+        log: (msg) => logs.push(msg),
+        errorLog: (msg) => errors.push(msg),
+        fetchFn: fakeFetch,
+        generateAdminToken: () => generatedAdmin,
+        customDomainPollTimeoutMs: 1_000,
+        customDomainPollIntervalMs: 0,
+      },
+    );
+
+    expect(errors).toEqual([]);
+    expect(code).toBe(0);
+    expect(mock.attachedDomains).toEqual([{ domain: "podcasts.example.com", enabled: true, zoneId: ZONE_ID }]);
+    expect(mock.cacheRules).toHaveLength(1);
+    expect(mock.cacheRules[0]?.ref).toBe("castloop_cache_pod");
+
+    const mgmt = mock.deployedRoles.find((r) => r.role === "management")!;
+    const delivery = mock.deployedRoles.find((r) => r.role === "delivery")!;
+    expect(mgmt.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
+    expect(mgmt.runJson.customZoneId).toBe(ZONE_ID);
+    expect(mgmt.runJson.includeZonePurgeToken).toBe(true);
+    expect(mgmt.secrets).toEqual({ ADMIN_TOKEN: generatedAdmin, ZONE_PURGE_TOKEN: mock.purgeTokenSecret });
+    expect(delivery.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
+    expect(delivery.secrets).toBeUndefined();
+
+    // .castloop/config.toml stays on workers.dev
+    const cliConfig = await readConfig(workspace);
+    expect(cliConfig.delivery_base).toBe("https://pod-d.acct.workers.dev");
+
+    // .castloop/installation.json records optional custom domain metadata without secrets
+    const manifest = await readInstallationManifest(workspace);
+    expect(manifest?.custom_delivery_base).toBe("https://podcasts.example.com");
+    expect(manifest?.custom_zone_id).toBe(ZONE_ID);
+
+    const manifestRaw = await readFile(manifestPath(workspace), "utf8");
+    const credsRaw = await readFile(join(xdg, "castloop", "credentials.toml"), "utf8");
+    const configRaw = await readFile(join(workspace, ".castloop", "config.toml"), "utf8");
+    const publicOutput = [...logs, ...errors, manifestRaw, configRaw].join("\n");
+    expect(publicOutput).not.toContain(mock.purgeTokenSecret);
+    expect(publicOutput).not.toContain(generatedAdmin);
+    expect(credsRaw).not.toContain(mock.purgeTokenSecret);
+    expect(logs.join("\n")).toContain("castloop delivery migrate --to https://podcasts.example.com");
+    expect(logs.join("\n")).toContain("castloop check --delivery");
+  });
+
+  test("--update --custom-domain attaches initially and preserves ZONE_PURGE_TOKEN on idempotent re-run", async () => {
+    const tmp = await makeTempDir();
+    const workspace = join(tmp, "ws");
+    const xdg = join(tmp, "xdg");
+    const credDir = join(xdg, "castloop");
+    await setSecret(credDir, "admin_token", "existing-admin-tok", "pod");
+    await writeInstallationManifest(workspace, {
+      version: 1,
+      account_id: ACCOUNT_A,
+      prefix: "pod",
+      workers: { management: "pod-m", delivery: "pod-d", copier: "pod-c" },
+      buckets: { management: "pod-m", delivery: "pod-d" },
+      management_url: "https://pod-m.acct.workers.dev",
+      delivery_base: "https://pod-d.acct.workers.dev",
+    });
+
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
+      if (headers?.Authorization !== "Bearer existing-admin-tok") return new Response("unauthorized", { status: 401 });
+      return new Response('{"shows":[]}', { status: 200 });
+    }) as typeof fetch;
+
+    // 1. Initial attach on existing workers.dev installation (existing unrelated Cache Rule preserved!)
+    const unrelatedRule = {
+      id: "rule-existing",
+      ref: "user_blog_cache",
+      enabled: true,
+      expression: '(http.host eq "blog.example.com")',
+      action: "set_cache_settings",
+    };
+    const mock1 = createCustomDomainMock({
+      existingWorkers: ["pod-m", "pod-d", "pod-c"],
+      existingBuckets: ["pod-m", "pod-d"],
+      managementBindings: [{ name: "DELIVERY_BASE", type: "plain_text", text: "https://pod-d.acct.workers.dev" }],
+      deliveryBindings: [],
+      existingCacheRules: [unrelatedRule],
+    });
+    const logs1: string[] = [];
+    const code1 = await runSetup(["--update", "--workspace", workspace, "--custom-domain", "podcasts.example.com"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: mock1.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: xdg },
+      log: (msg) => logs1.push(msg),
+      errorLog: (msg) => logs1.push(msg),
+      fetchFn: fakeFetch,
+      customDomainPollTimeoutMs: 1_000,
+      customDomainPollIntervalMs: 0,
+    });
+    expect(code1).toBe(0);
+    expect(mock1.cacheRules).toHaveLength(2);
+    expect(mock1.cacheRules[0]).toEqual(unrelatedRule);
+    expect(mock1.cacheRules[1]?.ref).toBe("castloop_cache_pod");
+    expect(mock1.calls.some((c) => c.includes("rulesets") && c.includes("replace"))).toBe(false);
+    expect(mock1.deployedRoles.find((r) => r.role === "management")?.secrets).toEqual({
+      ZONE_PURGE_TOKEN: mock1.purgeTokenSecret,
+    });
+    expect((await readInstallationManifest(workspace))?.custom_delivery_base).toBe("https://podcasts.example.com");
+
+    // 2. Idempotent re-run on same custom domain skips DNS, R2 create, Cache Rule write, and token creation
+    const mock2 = createCustomDomainMock({
+      existingWorkers: ["pod-m", "pod-d", "pod-c"],
+      existingBuckets: ["pod-m", "pod-d"],
+      attachedDomains: [{ domain: "podcasts.example.com", enabled: true, zoneId: ZONE_ID }],
+      managementBindings: [
+        { name: "DELIVERY_BASE", type: "plain_text", text: "https://pod-d.acct.workers.dev" },
+        { name: "CUSTOM_DELIVERY_BASE", type: "plain_text", text: "https://podcasts.example.com" },
+        { name: "CUSTOM_ZONE_ID", type: "plain_text", text: ZONE_ID },
+        { name: "ZONE_PURGE_TOKEN", type: "secret_text" },
+      ],
+      deliveryBindings: [{ name: "CUSTOM_DELIVERY_BASE", type: "plain_text", text: "https://podcasts.example.com" }],
+      existingCacheRules: [unrelatedRule, mock1.cacheRules[1]!],
+    });
+    const code2 = await runSetup(["--update", "--workspace", workspace, "--custom-domain", "podcasts.example.com"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: mock2.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: xdg },
+      log: () => {},
+      errorLog: () => {},
+      fetchFn: fakeFetch,
+    });
+    expect(code2).toBe(0);
+    expect(mock2.calls.some((c) => c[0] === "dns")).toBe(false);
+    expect(mock2.calls.some((c) => c.join(" ").startsWith("r2 buckets domains custom create"))).toBe(false);
+    expect(mock2.calls.some((c) => c.join(" ").startsWith("rulesets rules"))).toBe(false);
+    expect(mock2.calls.some((c) => c.join(" ").startsWith("accounts tokens"))).toBe(false);
+    expect(mock2.deployedRoles.find((r) => r.role === "management")?.secrets).toBeUndefined();
+    expect(mock2.deployedRoles.find((r) => r.role === "management")?.runJson.includeZonePurgeToken).toBe(true);
+  });
+
+  test("--dry-run with --custom-domain runs read-only preflight with zero mutations", async () => {
+    const tmp = await makeTempDir();
+    const workspace = join(tmp, "ws");
+    const mock = createCustomDomainMock();
+    const logs: string[] = [];
+
+    const code = await runSetup(
+      ["--prefix", "pod", "--workspace", workspace, "--custom-domain", "podcasts.example.com", "--dry-run"],
+      {
+        client: new CloudflareClient({ cfBin: "cf", runner: mock.runner, retryDelayMs: 0 }),
+        env: { XDG_CONFIG_HOME: join(tmp, "xdg") },
+        log: (msg) => logs.push(msg),
+        errorLog: (msg) => logs.push(msg),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(logs.join("\n")).toContain("Custom domain:     https://podcasts.example.com");
+    expect(logs.join("\n")).toContain("DNS preflight:     clear");
+    expect(logs.join("\n")).toContain("castloop_cache_pod");
+    expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create") || c.includes("update"))).toBe(false);
+    await expect(readInstallationManifest(workspace)).resolves.toBeNull();
+  });
+
+  test("aborts with zero mutations on DNS collision, permission failure, or domain-change conflict, and redacts ZONE_PURGE_TOKEN on deploy error", async () => {
+    const tmp = await makeTempDir();
+
+    // 1. DNS collision
+    const dnsMock = createCustomDomainMock({
+      dnsRecords: [{ id: "rec-1", type: "A", name: "podcasts.example.com", content: "198.51.100.1" }],
+    });
+    const dnsErrors: string[] = [];
+    const dnsCode = await runSetup(["--prefix", "pod", "--workspace", join(tmp, "ws1"), "--custom-domain", "podcasts.example.com"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: dnsMock.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: join(tmp, "xdg1") },
+      log: () => {},
+      errorLog: (msg) => dnsErrors.push(msg),
+    });
+    expect(dnsCode).toBe(1);
+    expect(dnsErrors.join("\n")).toContain("DNS collision detected");
+    expect(dnsMock.calls.some((c) => c[0] === "deploy" || c.includes("create"))).toBe(false);
+
+    // 2. Permission failure (DNS:Read 403)
+    const permMock = createCustomDomainMock({ dnsPermissionDenied: true });
+    const permErrors: string[] = [];
+    const permCode = await runSetup(["--prefix", "pod", "--workspace", join(tmp, "ws2"), "--custom-domain", "podcasts.example.com"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: permMock.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: join(tmp, "xdg2") },
+      log: () => {},
+      errorLog: (msg) => permErrors.push(msg),
+    });
+    expect(permCode).toBe(1);
+    expect(permErrors.join("\n")).toContain("DNS: Read");
+    expect(permErrors.join("\n")).toContain("Cache Settings: Edit");
+    expect(permMock.calls.some((c) => c[0] === "deploy" || c.includes("create"))).toBe(false);
+
+    // 3. Domain-change guard on --update
+    const changeMock = createCustomDomainMock({
+      existingWorkers: ["pod-m", "pod-d", "pod-c"],
+      existingBuckets: ["pod-m", "pod-d"],
+      managementBindings: [
+        { name: "DELIVERY_BASE", type: "plain_text", text: "https://pod-d.acct.workers.dev" },
+        { name: "CUSTOM_DELIVERY_BASE", type: "plain_text", text: "https://old.example.com" },
+      ],
+    });
+    const changeErrors: string[] = [];
+    const changeCode = await runSetup(
+      ["--update", "--prefix", "pod", "--workspace", join(tmp, "ws3"), "--custom-domain", "new.example.com"],
+      {
+        client: new CloudflareClient({ cfBin: "cf", runner: changeMock.runner, retryDelayMs: 0 }),
+        env: { XDG_CONFIG_HOME: join(tmp, "xdg3") },
+        log: () => {},
+        errorLog: (msg) => changeErrors.push(msg),
+      },
+    );
+    expect(changeCode).toBe(1);
+    expect(changeErrors.join("\n")).toContain("Refusing to change configured custom domain");
+    expect(changeMock.calls.some((c) => c[0] === "deploy" || c.includes("create"))).toBe(false);
+
+    // 4. Redacts ZONE_PURGE_TOKEN if deploy fails after token creation
+    const leakMock = createCustomDomainMock({ failManagementDeployWithPurgeSecret: true });
+    const leakErrors: string[] = [];
+    const leakCode = await runSetup(["--prefix", "pod", "--workspace", join(tmp, "ws4"), "--custom-domain", "podcasts.example.com"], {
+      client: new CloudflareClient({ cfBin: "cf", runner: leakMock.runner, retryDelayMs: 0 }),
+      env: { XDG_CONFIG_HOME: join(tmp, "xdg4") },
+      log: () => {},
+      errorLog: (msg) => leakErrors.push(msg),
+      customDomainPollTimeoutMs: 1_000,
+      customDomainPollIntervalMs: 0,
+    });
+    expect(leakCode).toBe(1);
+    expect(leakErrors.join("\n")).toContain("[REDACTED]");
+    expect(leakErrors.join("\n")).not.toContain(leakMock.purgeTokenSecret);
   });
 });

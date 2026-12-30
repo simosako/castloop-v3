@@ -9,10 +9,17 @@ export class SetupUsageError extends Error {
   }
 }
 
+export interface NormalizedCustomDomain {
+  hostname: string;
+  origin: string;
+}
+
 export interface SetupOptions {
   mode: "create" | "update";
   prefix?: string;
   accountId?: string;
+  customDomain?: NormalizedCustomDomain;
+  zoneId?: string;
   workspace: string;
   workspaceExplicit: boolean;
   manualR2Keys: boolean;
@@ -30,10 +37,11 @@ export interface ResourceNames {
   deliveryBucket: string;
 }
 
-const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/;
+const HEX_32_PATTERN = /^[a-f0-9]{32}$/;
 // Max 61 chars so derived "<prefix>-m", "<prefix>-d", "<prefix>-c" are 3..63 chars
 // and satisfy both Cloudflare Worker and R2 bucket naming rules.
 const PREFIX_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,59}[a-z0-9])?$/;
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export function defaultWorkspacePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const home = env.HOME || homedir();
@@ -42,10 +50,99 @@ export function defaultWorkspacePath(env: Readonly<Record<string, string | undef
 
 export function validateAccountId(accountId: string): string {
   const trimmed = accountId.trim();
-  if (!ACCOUNT_ID_PATTERN.test(trimmed)) {
+  if (!HEX_32_PATTERN.test(trimmed)) {
     throw new SetupUsageError("Invalid --account-id: expected 32 lowercase hexadecimal characters");
   }
   return trimmed;
+}
+
+export function validateZoneId(zoneId: string): string {
+  const trimmed = zoneId.trim();
+  if (!HEX_32_PATTERN.test(trimmed)) {
+    throw new SetupUsageError("Invalid --zone-id: expected 32 lowercase hexadecimal characters");
+  }
+  return trimmed;
+}
+
+export function normalizeCustomDomain(raw: string): NormalizedCustomDomain {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new SetupUsageError("Invalid --custom-domain: hostname cannot be empty");
+  }
+  if (/\s/.test(trimmed)) {
+    throw new SetupUsageError(`Invalid --custom-domain "${raw}": whitespace is not allowed`);
+  }
+
+  let candidate = trimmed;
+  let hadHttpsOrigin = false;
+  if (candidate.includes("://")) {
+    if (!/^https:\/\//i.test(candidate)) {
+      throw new SetupUsageError(
+        `Invalid --custom-domain "${raw}": only bare hostnames or https:// origins are allowed`,
+      );
+    }
+    hadHttpsOrigin = true;
+    candidate = candidate.slice("https://".length);
+    if (candidate.endsWith("/")) {
+      candidate = candidate.slice(0, -1);
+    }
+  }
+
+  if (/[/?#@:*[\]]/.test(candidate)) {
+    throw new SetupUsageError(
+      `Invalid --custom-domain "${raw}": paths, queries, fragments, ports, credentials, wildcards, and IP literals are not allowed`,
+    );
+  }
+
+  const hostname = candidate.toLowerCase();
+  if (!hostname || hostname.length > 253) {
+    throw new SetupUsageError(`Invalid --custom-domain "${raw}": hostname length must be 1..253 characters`);
+  }
+
+  const labels = hostname.split(".");
+  if (labels.length < 2) {
+    throw new SetupUsageError(
+      `Invalid --custom-domain "${raw}": expected a public domain name with at least two labels (e.g. podcasts.example.com)`,
+    );
+  }
+  for (const label of labels) {
+    if (!DNS_LABEL_PATTERN.test(label)) {
+      throw new SetupUsageError(
+        `Invalid --custom-domain "${raw}": invalid DNS label "${label}"`,
+      );
+    }
+  }
+
+  const tld = labels[labels.length - 1]!;
+  if (/^\d+$/.test(tld)) {
+    throw new SetupUsageError(
+      `Invalid --custom-domain "${raw}": IP literals and numeric TLDs are not allowed`,
+    );
+  }
+
+  if (
+    hostname === "workers.dev" ||
+    hostname.endsWith(".workers.dev") ||
+    hostname === "r2.dev" ||
+    hostname.endsWith(".r2.dev")
+  ) {
+    throw new SetupUsageError(
+      `Invalid --custom-domain "${raw}": *.workers.dev and *.r2.dev domains cannot be used as a custom delivery domain`,
+    );
+  }
+
+  // Confirm WHATWG URL compatibility with the normalized origin.
+  const origin = `https://${hostname}`;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname !== hostname || parsed.port !== "" || (hadHttpsOrigin && parsed.pathname !== "/")) {
+      throw new Error("mismatch");
+    }
+  } catch {
+    throw new SetupUsageError(`Invalid --custom-domain "${raw}": not a valid HTTPS hostname`);
+  }
+
+  return { hostname, origin };
 }
 
 export function validatePrefix(prefix: string): string {
@@ -85,6 +182,8 @@ export function parseArgs(
   let mode: "create" | "update" = "create";
   let prefix: string | undefined;
   let accountId: string | undefined;
+  let customDomain: NormalizedCustomDomain | undefined;
+  let zoneId: string | undefined;
   let workspace = defaultWorkspacePath(env);
   let workspaceExplicit = false;
   let manualR2Keys = false;
@@ -143,6 +242,18 @@ export function parseArgs(
         i = nextIndex;
         break;
       }
+      case "--custom-domain": {
+        const [value, nextIndex] = takeValue(i, flag, inline);
+        customDomain = normalizeCustomDomain(value);
+        i = nextIndex;
+        break;
+      }
+      case "--zone-id": {
+        const [value, nextIndex] = takeValue(i, flag, inline);
+        zoneId = validateZoneId(value);
+        i = nextIndex;
+        break;
+      }
       case "--workspace": {
         const [value, nextIndex] = takeValue(i, flag, inline);
         workspace = resolve(value);
@@ -158,11 +269,16 @@ export function parseArgs(
   if (mode === "update" && manualR2Keys) {
     throw new SetupUsageError("--manual-r2-keys cannot be combined with --update (updates preserve existing secrets)");
   }
+  if (zoneId && !customDomain) {
+    throw new SetupUsageError("--zone-id requires --custom-domain <host>");
+  }
 
   return {
     mode,
     prefix,
     accountId,
+    customDomain,
+    zoneId,
     workspace: resolve(workspace),
     workspaceExplicit,
     manualR2Keys,
@@ -176,21 +292,24 @@ export function usageText(): string {
   return [
     "Usage: bun run setup [options]",
     "",
-    "Provision or update a Castloop installation on Cloudflare (workers.dev).",
+    "Provision or update a Castloop installation on Cloudflare (workers.dev or custom domain).",
     "",
     "Options:",
-    "  --prefix <name>       Installation prefix (1-61 chars: a-z, 0-9, internal hyphens).",
-    "                        Derives Workers (<prefix>-m, -d, -c) and R2 buckets (<prefix>-m, -d).",
-    "  --account-id <id>     Cloudflare Account ID (auto-detected when one account is accessible).",
-    "  --workspace <dir>     Local Castloop CLI workspace directory (default: ~/castloop-workspace).",
-    "  --manual-r2-keys      Provide pre-created R2 S3 credentials via env vars or TTY prompts",
-    "                        instead of auto-creating Account Owned API Tokens.",
-    "  --update              Redeploy Workers for an existing installation without recreating",
-    "                        buckets or rotating credentials.",
-    "  --dry-run             Run preflight checks and print the execution plan without mutating",
-    "                        Cloudflare resources or local files.",
-    "  --force               Overwrite existing credentials.toml entries without prompting.",
-    "  -h, --help            Show this help message.",
+    "  --prefix <name>          Installation prefix (1-61 chars: a-z, 0-9, internal hyphens).",
+    "                           Derives Workers (<prefix>-m, -d, -c) and R2 buckets (<prefix>-m, -d).",
+    "  --account-id <id>        Cloudflare Account ID (auto-detected when one account is accessible).",
+    "  --custom-domain <host>   Configure an R2 custom delivery domain (bare host or https://<host>),",
+    "                           Cache Rule, and zone-scoped ZONE_PURGE_TOKEN (works in create and --update).",
+    "  --zone-id <id>           Cloudflare Zone ID for --custom-domain (auto-detected from active zones).",
+    "  --workspace <dir>        Local Castloop CLI workspace directory (default: ~/castloop-workspace).",
+    "  --manual-r2-keys         Provide pre-created R2 S3 credentials via env vars or TTY prompts",
+    "                           instead of auto-creating Account Owned API Tokens.",
+    "  --update                 Redeploy Workers for an existing installation without recreating",
+    "                           buckets or rotating credentials.",
+    "  --dry-run                Run preflight checks and print the execution plan without mutating",
+    "                           Cloudflare resources or local files.",
+    "  --force                  Overwrite existing credentials.toml entries without prompting.",
+    "  -h, --help               Show this help message.",
     "",
     "Environment variables for --manual-r2-keys (optional; otherwise prompted on TTY):",
     "  CASTLOOP_CLI_R2_ACCESS_KEY_ID",
@@ -198,6 +317,18 @@ export function usageText(): string {
     "  CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
     "  CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
   ].join("\n");
+}
+
+export interface DryRunCustomDomainPlan {
+  hostname: string;
+  origin: string;
+  zoneId: string;
+  zoneName?: string;
+  r2DomainAction: "attach" | "already-attached";
+  dnsCheck: "clear" | "skipped-attached";
+  cacheRuleAction: "create-entrypoint" | "add-rule" | "update-rule" | "noop";
+  cacheRuleRef: string;
+  purgeTokenAction: "create" | "preserve";
 }
 
 export interface DryRunPlan {
@@ -208,6 +339,7 @@ export interface DryRunPlan {
   workspace: string;
   credentialMode: "auto" | "manual" | "preserve";
   credentialsPath: string;
+  customDomain?: DryRunCustomDomainPlan;
   preservedVars?: {
     deliveryBase: string;
     customDeliveryBase: string;
@@ -215,6 +347,19 @@ export interface DryRunPlan {
     emailFrom: string;
     emailTo: string;
   };
+}
+
+function describeCacheRuleAction(action: DryRunCustomDomainPlan["cacheRuleAction"], ref: string): string {
+  switch (action) {
+    case "create-entrypoint":
+      return `create zone http_request_cache_settings entrypoint with rule ${ref}`;
+    case "add-rule":
+      return `append single rule ${ref} (preserving existing Cache Rules)`;
+    case "update-rule":
+      return `update single rule ${ref} in place (preserving existing Cache Rules)`;
+    case "noop":
+      return `already up to date (${ref})`;
+  }
 }
 
 export function formatDryRunPlan(plan: DryRunPlan): string {
@@ -229,21 +374,47 @@ export function formatDryRunPlan(plan: DryRunPlan): string {
     `  Workspace:         ${plan.workspace}`,
     `  Credentials file:  ${plan.credentialsPath}`,
   ];
-  if (plan.mode === "create") {
+  if (plan.customDomain) {
+    const cd = plan.customDomain;
+    const zoneLabel = cd.zoneName ? `${cd.zoneId} (${cd.zoneName})` : cd.zoneId;
     lines.push(
-      "  Actions:",
-      "    1. Create management & delivery R2 buckets, verify r2.dev disabled, apply 7-day incomplete-multipart rule.",
-      "    2. Provision CLI and Copier R2 S3 credentials and generate ADMIN_TOKEN.",
-      "    3. Deploy placeholder -> copier -> management -> delivery Workers.",
-      "    4. Verify HTTP 401 unauthenticated and HTTP 200 authenticated management checks.",
-      "    5. Write .castloop/config.toml, .castloop/installation.json, and credentials.toml.",
+      `  Custom domain:     ${cd.origin}`,
+      `  Zone:              ${zoneLabel}`,
+      `  DNS preflight:     ${cd.dnsCheck === "clear" ? `clear (no existing DNS record at ${cd.hostname})` : `skipped (${cd.hostname} already attached to ${plan.names.deliveryBucket})`}`,
+      `  R2 custom domain:  ${cd.r2DomainAction === "attach" ? `attach ${cd.hostname} to ${plan.names.deliveryBucket} (enabled, min TLS 1.2)` : `already attached to ${plan.names.deliveryBucket} (idempotent)`}`,
+      `  Cache Rule:        ${describeCacheRuleAction(cd.cacheRuleAction, cd.cacheRuleRef)}`,
+      `  ZONE_PURGE_TOKEN:  ${cd.purgeTokenAction === "create" ? `create zone-scoped Cache Purge token (${plan.names.prefix}-zone-purge) on management Worker` : "preserve existing management Worker secret"}`,
+    );
+  }
+  if (plan.mode === "create") {
+    lines.push("  Actions:");
+    let step = 1;
+    lines.push(
+      `    ${step++}. Create management & delivery R2 buckets, verify r2.dev disabled, apply 7-day incomplete-multipart rule.`,
+      `    ${step++}. Provision CLI and Copier R2 S3 credentials and generate ADMIN_TOKEN.`,
+    );
+    if (plan.customDomain) {
+      lines.push(
+        `    ${step++}. Attach R2 custom domain ${plan.customDomain.hostname}, reconcile Cache Rule (${plan.customDomain.cacheRuleRef}), and provision zone-scoped ZONE_PURGE_TOKEN.`,
+      );
+    }
+    lines.push(
+      `    ${step++}. Deploy placeholder -> copier -> management -> delivery Workers${plan.customDomain ? " with CUSTOM_DELIVERY_BASE, CUSTOM_ZONE_ID, and ZONE_PURGE_TOKEN" : ""}.`,
+      `    ${step++}. Verify HTTP 401 unauthenticated and HTTP 200 authenticated management checks.`,
+      `    ${step++}. Write .castloop/config.toml (keeping workers.dev delivery_base), .castloop/installation.json, and credentials.toml.`,
     );
   } else {
+    lines.push("  Actions:");
+    let step = 1;
+    if (plan.customDomain) {
+      lines.push(
+        `    ${step++}. Reconcile R2 custom domain ${plan.customDomain.hostname}, Cache Rule (${plan.customDomain.cacheRuleRef}), and ZONE_PURGE_TOKEN (${plan.customDomain.purgeTokenAction}).`,
+      );
+    }
     lines.push(
-      "  Actions:",
-      "    1. Preserve existing runtime variables and secrets on Cloudflare.",
-      "    2. Redeploy copier -> management -> delivery Workers in order.",
-      "    3. Verify management endpoint reachability.",
+      `    ${step++}. Preserve existing runtime variables and secrets on Cloudflare.`,
+      `    ${step++}. Redeploy copier -> management -> delivery Workers in order${plan.customDomain ? ` with CUSTOM_DELIVERY_BASE=${plan.customDomain.origin} and CUSTOM_ZONE_ID=${plan.customDomain.zoneId}` : ""}.`,
+      `    ${step++}. Verify management endpoint reachability and update .castloop/installation.json.`,
     );
     if (plan.preservedVars) {
       lines.push(
@@ -251,6 +422,11 @@ export function formatDryRunPlan(plan: DryRunPlan): string {
         `  Preserved CUSTOM_DELIVERY_BASE: ${plan.preservedVars.customDeliveryBase || "(empty)"}`,
       );
     }
+  }
+  if (plan.customDomain) {
+    lines.push(
+      `  Note: Existing Shows remain on workers.dev until you run \`castloop delivery migrate --to ${plan.customDomain.origin}\`.`,
+    );
   }
   lines.push("Dry-run complete: no Cloudflare resources or local files were modified.");
   return lines.join("\n");

@@ -53,12 +53,57 @@ export interface CloudflareInventory {
   buckets: Set<string>;
 }
 
+export interface CloudflareZone {
+  id: string;
+  name: string;
+  status?: string;
+  account?: { id?: string; name?: string };
+}
+
+export interface CloudflareDnsRecord {
+  id?: string;
+  type: string;
+  name: string;
+  content?: string;
+}
+
+export interface R2CustomDomainRecord {
+  domain: string;
+  enabled: boolean;
+  zoneId?: string;
+  zoneName?: string;
+  minTLS?: string;
+  status?: {
+    ownership?: string;
+    ssl?: string;
+  };
+}
+
+export interface CloudflareRulesetRule {
+  id?: string;
+  ref?: string;
+  description?: string;
+  enabled?: boolean;
+  expression?: string;
+  action?: string;
+  action_parameters?: Record<string, unknown>;
+}
+
+export interface CloudflareRuleset {
+  id: string;
+  name?: string;
+  kind?: string;
+  phase?: string;
+  rules?: CloudflareRulesetRule[];
+}
+
 const STRIP_R2_ENV_KEYS = [
   "CASTLOOP_CLI_R2_ACCESS_KEY_ID",
   "CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
   "CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
   "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
   "CASTLOOP_ADMIN_TOKEN",
+  "ZONE_PURGE_TOKEN",
 ];
 
 export function resolveCfExecutable(repoRoot: string = REPO_ROOT): string {
@@ -433,6 +478,213 @@ export class CloudflareClient implements TokenProvisioner {
     return { id: parsed.id, value: parsed.value, name: parsed.name };
   }
 
+  async listZones(accountId: string, status = "active"): Promise<CloudflareZone[]> {
+    const zones: CloudflareZone[] = [];
+    for (let page = 1; ; page++) {
+      const out = await this.runCf([
+        "zones",
+        "list",
+        "--account-id",
+        accountId,
+        "--status",
+        status,
+        "--per-page",
+        "50",
+        "--page",
+        String(page),
+      ]);
+      const items = parseCfJson<unknown>(out);
+      if (!Array.isArray(items)) {
+        throw new Error("Unexpected response from cf zones list");
+      }
+      for (const item of items) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { id?: unknown }).id === "string" &&
+          typeof (item as { name?: unknown }).name === "string"
+        ) {
+          zones.push(item as CloudflareZone);
+        }
+      }
+      if (items.length < 50) return zones;
+    }
+  }
+
+  async getZone(zoneId: string): Promise<CloudflareZone> {
+    const out = await this.runCf(["zones", "get", "--zone", zoneId]);
+    const parsed = parseCfJson<Partial<CloudflareZone>>(out);
+    if (typeof parsed.id !== "string" || typeof parsed.name !== "string") {
+      throw new Error(`Unexpected response from cf zones get --zone ${zoneId}`);
+    }
+    return parsed as CloudflareZone;
+  }
+
+  async listDnsRecordsExact(zoneId: string, name: string): Promise<CloudflareDnsRecord[]> {
+    const out = await this.runCf(["dns", "records", "list", "--zone", zoneId, "--name-exact", name]);
+    const parsed = parseCfJson<unknown>(out);
+    if (!Array.isArray(parsed)) {
+      throw new Error(`Unexpected response from cf dns records list for "${name}"`);
+    }
+    return parsed.filter(
+      (item): item is CloudflareDnsRecord =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as { type?: unknown }).type === "string" &&
+        typeof (item as { name?: unknown }).name === "string",
+    );
+  }
+
+  async listR2CustomDomains(bucketName: string): Promise<R2CustomDomainRecord[]> {
+    const out = await this.runCf(["r2", "buckets", "domains", "custom", "list", "--bucket-name", bucketName]);
+    const parsed = parseCfJson<{ domains?: unknown } | unknown[]>(out);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && Array.isArray(parsed.domains)
+        ? parsed.domains
+        : [];
+    return list.filter(
+      (item): item is R2CustomDomainRecord =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as { domain?: unknown }).domain === "string",
+    );
+  }
+
+  async createR2CustomDomain(options: {
+    bucketName: string;
+    domain: string;
+    zoneId: string;
+    minTls?: "1.2" | "1.3";
+  }): Promise<R2CustomDomainRecord> {
+    const out = await this.runCf([
+      "r2",
+      "buckets",
+      "domains",
+      "custom",
+      "create",
+      options.bucketName,
+      "--domain",
+      options.domain,
+      "--zone-id",
+      options.zoneId,
+      "--enabled",
+      "--min-tls",
+      options.minTls ?? "1.2",
+    ]);
+    const parsed = parseCfJson<Partial<R2CustomDomainRecord>>(out);
+    return {
+      domain: typeof parsed.domain === "string" ? parsed.domain : options.domain,
+      enabled: parsed.enabled !== false,
+      zoneId: parsed.zoneId ?? options.zoneId,
+      zoneName: parsed.zoneName,
+      minTLS: parsed.minTLS ?? (options.minTls ?? "1.2"),
+      status: parsed.status,
+    };
+  }
+
+  async getR2CustomDomain(bucketName: string, domain: string): Promise<R2CustomDomainRecord> {
+    const out = await this.runCf([
+      "r2",
+      "buckets",
+      "domains",
+      "custom",
+      "get",
+      domain,
+      "--bucket-name",
+      bucketName,
+    ]);
+    const parsed = parseCfJson<Partial<R2CustomDomainRecord>>(out);
+    return {
+      domain: typeof parsed.domain === "string" ? parsed.domain : domain,
+      enabled: parsed.enabled !== false,
+      zoneId: parsed.zoneId,
+      zoneName: parsed.zoneName,
+      minTLS: parsed.minTLS,
+      status: parsed.status,
+    };
+  }
+
+  async getZoneRulesetEntrypoint(zoneId: string, phase: string): Promise<CloudflareRuleset> {
+    const out = await this.runCf(["rulesets", "entrypoint", "get", phase, "--zone", zoneId]);
+    const parsed = parseCfJson<Partial<CloudflareRuleset>>(out);
+    if (typeof parsed.id !== "string") {
+      throw new Error(`Unexpected response from cf rulesets entrypoint get ${phase}`);
+    }
+    return parsed as CloudflareRuleset;
+  }
+
+  async listZoneRulesets(zoneId: string): Promise<CloudflareRuleset[]> {
+    const out = await this.runCf(["rulesets", "list", "--zone", zoneId]);
+    const parsed = parseCfJson<unknown>(out);
+    if (!Array.isArray(parsed)) {
+      throw new Error("Unexpected response from cf rulesets list");
+    }
+    return parsed.filter(
+      (item): item is CloudflareRuleset =>
+        Boolean(item) && typeof item === "object" && typeof (item as { id?: unknown }).id === "string",
+    );
+  }
+
+  async createZoneRuleset(
+    zoneId: string,
+    body: { name: string; kind: "zone"; phase: string; rules: CloudflareRulesetRule[] },
+  ): Promise<CloudflareRuleset> {
+    const out = await this.runCf(["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify(body)]);
+    const parsed = parseCfJson<Partial<CloudflareRuleset>>(out);
+    if (typeof parsed.id !== "string") {
+      throw new Error("Unexpected response from cf rulesets create");
+    }
+    return parsed as CloudflareRuleset;
+  }
+
+  async createZoneRulesetRule(
+    zoneId: string,
+    rulesetId: string,
+    rule: CloudflareRulesetRule,
+  ): Promise<CloudflareRuleset> {
+    const out = await this.runCf([
+      "rulesets",
+      "rules",
+      "create",
+      rulesetId,
+      "--zone",
+      zoneId,
+      "--body",
+      JSON.stringify(rule),
+    ]);
+    const parsed = parseCfJson<Partial<CloudflareRuleset>>(out);
+    if (typeof parsed.id !== "string") {
+      throw new Error("Unexpected response from cf rulesets rules create");
+    }
+    return parsed as CloudflareRuleset;
+  }
+
+  async updateZoneRulesetRule(
+    zoneId: string,
+    rulesetId: string,
+    ruleId: string,
+    rule: CloudflareRulesetRule,
+  ): Promise<CloudflareRuleset> {
+    const out = await this.runCf([
+      "rulesets",
+      "rules",
+      "update",
+      ruleId,
+      "--ruleset-id",
+      rulesetId,
+      "--zone",
+      zoneId,
+      "--body",
+      JSON.stringify(rule),
+    ]);
+    const parsed = parseCfJson<Partial<CloudflareRuleset>>(out);
+    if (typeof parsed.id !== "string") {
+      throw new Error("Unexpected response from cf rulesets rules update");
+    }
+    return parsed as CloudflareRuleset;
+  }
+
   async inspectWorkerRuntime(workerName: string): Promise<WorkerRuntimeVars> {
     const out = await this.runCf(["workers", "versions", "get", "latest", "--worker", workerName]);
     const parsed = parseCfJson<unknown>(out);
@@ -571,6 +823,9 @@ export class CloudflareClient implements TokenProvisioner {
     names: ResourceNames;
     copierR2: R2KeyPair;
     adminToken: string;
+    customDeliveryBase?: string;
+    customZoneId?: string;
+    zonePurgeToken?: string;
     log?: (message: string) => void;
   }): Promise<{ managementUrl: string; deliveryBase: string }> {
     const log = options.log ?? console.log;
@@ -606,13 +861,24 @@ export class CloudflareClient implements TokenProvisioner {
         log,
       });
 
+      const managementSecrets: Record<string, string> = { ADMIN_TOKEN: options.adminToken };
+      if (options.zonePurgeToken) {
+        managementSecrets.ZONE_PURGE_TOKEN = options.zonePurgeToken;
+      }
+
       const managementOut = await this.deployRole({
         stagingDir,
         role: "management",
         accountId: options.accountId,
         names: options.names,
-        runtime: { ...emptyRuntime, deliveryBase },
-        secrets: { ADMIN_TOKEN: options.adminToken },
+        runtime: {
+          ...emptyRuntime,
+          deliveryBase,
+          customDeliveryBase: options.customDeliveryBase ?? "",
+          customZoneId: options.customZoneId ?? "",
+          hasZonePurgeToken: Boolean(options.zonePurgeToken),
+        },
+        secrets: managementSecrets,
         log,
       });
       const managementUrl = extractWorkerOrigin(managementOut, options.names.managementWorker);
@@ -622,7 +888,11 @@ export class CloudflareClient implements TokenProvisioner {
         role: "delivery",
         accountId: options.accountId,
         names: options.names,
-        runtime: { ...emptyRuntime, deliveryBase },
+        runtime: {
+          ...emptyRuntime,
+          deliveryBase,
+          customDeliveryBase: options.customDeliveryBase ?? "",
+        },
         log,
       });
 
@@ -635,6 +905,7 @@ export class CloudflareClient implements TokenProvisioner {
     names: ResourceNames;
     managementRuntime: WorkerRuntimeVars;
     deliveryRuntime: WorkerRuntimeVars;
+    zonePurgeToken?: string;
     log?: (message: string) => void;
   }): Promise<{ managementUrl: string; deliveryBase: string }> {
     const log = options.log ?? console.log;
@@ -643,6 +914,8 @@ export class CloudflareClient implements TokenProvisioner {
         ...options.managementRuntime,
         customDeliveryBase:
           options.managementRuntime.customDeliveryBase || options.deliveryRuntime.customDeliveryBase,
+        hasZonePurgeToken:
+          options.managementRuntime.hasZonePurgeToken || Boolean(options.zonePurgeToken),
       };
 
       await this.deployRole({
@@ -660,6 +933,7 @@ export class CloudflareClient implements TokenProvisioner {
         accountId: options.accountId,
         names: options.names,
         runtime: mergedRuntime,
+        secrets: options.zonePurgeToken ? { ZONE_PURGE_TOKEN: options.zonePurgeToken } : undefined,
         log,
       });
       const managementUrl = extractWorkerOrigin(managementOut, options.names.managementWorker);
@@ -671,7 +945,7 @@ export class CloudflareClient implements TokenProvisioner {
         names: options.names,
         runtime: {
           ...mergedRuntime,
-          customDeliveryBase: options.deliveryRuntime.customDeliveryBase || mergedRuntime.customDeliveryBase,
+          customDeliveryBase: mergedRuntime.customDeliveryBase,
         },
         log,
       });

@@ -25,13 +25,20 @@ Both paths support downloads and seeking. Apps and caches can take time to refle
 
 ## Switch one Show when you are ready
 
-1. Follow [installation](installation.md) and [publish at least one Episode](getting-started.md) on `workers.dev`. Castloop needs published audio to test the new address.
-2. [Configure custom delivery](deployment.md#optional-services) on the delivery bucket and both public Workers. Check the [cache and purge settings](deployment.md#cloudflare-api-tokens). Each installation has one configured custom delivery hostname. You choose which Shows advertise it.
-3. Follow the [domain migration procedure](migration-and-restore.md#custom-domain-migration). Replace the Show ID and hostname below. Check the destination before confirming.
+1. Follow [installation](installation.md) and [publish at least one Episode](getting-started.md) on `workers.dev`. Castloop needs published audio to test the new address. (You can also pass `--custom-domain podcasts.example.com` during initial `bun run setup` so the custom domain is ready right after your first Episode is published.)
+2. Provision the custom delivery domain, Cache Rule, and `ZONE_PURGE_TOKEN` automatically with `bun run setup` (see [required Cloudflare permissions](deployment.md#cloudflare-api-tokens)):
 
 ```sh
-castloop delivery migrate <show-id> --to https://podcasts.example.com
-castloop check --show <show-id> --delivery
+bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com --dry-run
+bun run setup --update --workspace ~/castloop-workspace --custom-domain podcasts.example.com
+```
+
+   Each installation has one configured custom delivery hostname. Re-running the same `--custom-domain` is idempotent; changing or removing an already-configured custom domain is blocked while Shows may reference the previous origin. You choose which Shows advertise it. For manual setup without `bun run setup`, see [deployment](deployment.md#optional-services).
+3. Follow the [domain migration procedure](migration-and-restore.md#custom-domain-migration). Replace the hostname (and pass `<show-id>` if the workspace has multiple Shows). Check the destination before confirming.
+
+```sh
+castloop delivery migrate --to https://podcasts.example.com
+castloop check --delivery
 ```
 
 After the switch, the feed advertises the new URLs. Episode identifiers (GUIDs) stay the same. Old `workers.dev` feed, artwork and audio links return HTTP 301 to their new locations. **Keep the delivery Worker running.** Test the new feed in a podcast app and check an old link. If you roll back, keep the custom hostname available while clients still follow cached redirects.

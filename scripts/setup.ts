@@ -12,6 +12,12 @@ import {
   type ResourceNames,
 } from "./setup/args";
 import { CloudflareClient, verifyManagementAuth, type WorkerRuntimeVars } from "./setup/cloudflare";
+import {
+  preflightCustomDomain,
+  provisionCustomDomain,
+  toDryRunCustomDomainPlan,
+  type CustomDomainPreflightPlan,
+} from "./setup/custom-domain";
 import { provisionR2Credentials, redactSecrets } from "./setup/r2-tokens";
 import {
   buildManifest,
@@ -34,6 +40,8 @@ export interface SetupDependencies {
   promptConfirm?: (label: string) => Promise<boolean>;
   fetchFn?: typeof fetch;
   generateAdminToken?: () => string;
+  customDomainPollTimeoutMs?: number;
+  customDomainPollIntervalMs?: number;
 }
 
 function inferPrefixFromBuckets(managementBucket?: string, deliveryBucket?: string): string | undefined {
@@ -59,6 +67,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
     env.CASTLOOP_ADMIN_TOKEN,
     env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY,
     env.CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY,
+    env.ZONE_PURGE_TOKEN,
   ];
 
   try {
@@ -74,10 +83,10 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
 
     if (options.mode === "update") {
       const existingManifest = await readInstallationManifest(options.workspace);
-      const fallbackCfg = existingManifest ? null : await readWorkspaceFallbackConfig(options.workspace);
+      const workspaceCfg = await readWorkspaceFallbackConfig(options.workspace);
 
       const requestedAccountId =
-        options.accountId ?? existingManifest?.account_id ?? fallbackCfg?.accountId;
+        options.accountId ?? existingManifest?.account_id ?? workspaceCfg?.accountId;
       const account = await client.resolveAccount(requestedAccountId);
 
       let names: ResourceNames;
@@ -93,7 +102,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       } else {
         const inferred =
           options.prefix ??
-          inferPrefixFromBuckets(fallbackCfg?.managementBucket, fallbackCfg?.deliveryBucket) ??
+          inferPrefixFromBuckets(workspaceCfg?.managementBucket, workspaceCfg?.deliveryBucket) ??
           validatePrefix(await askText("Installation prefix"));
         names = deriveResourceNames(inferred);
       }
@@ -109,10 +118,27 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         client.inspectWorkerRuntime(names.managementWorker),
         client.inspectWorkerRuntime(names.deliveryWorker),
       ]);
-      const effectiveManagementRuntime: WorkerRuntimeVars = {
+      let effectiveManagementRuntime: WorkerRuntimeVars = {
         ...managementRuntime,
         deliveryBase: managementRuntime.deliveryBase || existingManifest?.delivery_base || "",
       };
+      let effectiveDeliveryRuntime: WorkerRuntimeVars = {
+        ...deliveryRuntime,
+      };
+
+      let customDomainPlan: CustomDomainPreflightPlan | undefined;
+      if (options.customDomain) {
+        customDomainPlan = await preflightCustomDomain({
+          mode: "update",
+          client,
+          accountId: account.accountId,
+          names,
+          customDomain: options.customDomain,
+          zoneId: options.zoneId,
+          managementRuntime: effectiveManagementRuntime,
+          deliveryRuntime: effectiveDeliveryRuntime,
+        });
+      }
 
       if (options.dryRun) {
         log(
@@ -124,10 +150,11 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
             workspace: options.workspace,
             credentialMode: "preserve",
             credentialsPath: credPath,
+            customDomain: customDomainPlan ? toDryRunCustomDomainPlan(customDomainPlan) : undefined,
             preservedVars: {
               deliveryBase: effectiveManagementRuntime.deliveryBase,
               customDeliveryBase:
-                effectiveManagementRuntime.customDeliveryBase || deliveryRuntime.customDeliveryBase,
+                effectiveManagementRuntime.customDeliveryBase || effectiveDeliveryRuntime.customDeliveryBase,
               customZoneId: effectiveManagementRuntime.customZoneId,
               emailFrom: effectiveManagementRuntime.emailFrom,
               emailTo: effectiveManagementRuntime.emailTo,
@@ -137,24 +164,66 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         return 0;
       }
 
+      let zonePurgeToken: string | undefined;
+      if (customDomainPlan) {
+        const provisioned = await provisionCustomDomain({
+          client,
+          accountId: account.accountId,
+          names,
+          plan: customDomainPlan,
+          log,
+          pollTimeoutMs: deps.customDomainPollTimeoutMs,
+          pollIntervalMs: deps.customDomainPollIntervalMs,
+        });
+        if (provisioned.zonePurgeToken) {
+          zonePurgeToken = provisioned.zonePurgeToken;
+          secretsToRedact.push(zonePurgeToken);
+        }
+        effectiveManagementRuntime = {
+          ...effectiveManagementRuntime,
+          customDeliveryBase: provisioned.origin,
+          customZoneId: provisioned.zoneId,
+          hasZonePurgeToken: effectiveManagementRuntime.hasZonePurgeToken || Boolean(zonePurgeToken),
+        };
+        effectiveDeliveryRuntime = {
+          ...effectiveDeliveryRuntime,
+          customDeliveryBase: provisioned.origin,
+        };
+      }
+
       const { managementUrl, deliveryBase } = await client.deployUpdate({
         accountId: account.accountId,
         names,
         managementRuntime: effectiveManagementRuntime,
-        deliveryRuntime,
+        deliveryRuntime: effectiveDeliveryRuntime,
+        zonePurgeToken,
         log,
       });
 
-      const localSecrets = await readSecrets(credDir, env, fallbackCfg?.profile).catch(() => ({} as { admin_token?: string }));
+      const localSecrets = await readSecrets(credDir, env, workspaceCfg?.profile).catch(
+        () => ({} as { admin_token?: string }),
+      );
       secretsToRedact.push(localSecrets.admin_token);
       log("Verifying management endpoint reachability...");
       await verifyManagementAuth(managementUrl, localSecrets.admin_token, fetchFn);
+
+      const finalCustomDeliveryBase =
+        effectiveManagementRuntime.customDeliveryBase ||
+        effectiveDeliveryRuntime.customDeliveryBase ||
+        existingManifest?.custom_delivery_base ||
+        undefined;
+      const finalCustomZoneId =
+        effectiveManagementRuntime.customZoneId ||
+        existingManifest?.custom_zone_id ||
+        undefined;
 
       const manifest = buildManifest({
         accountId: account.accountId,
         names,
         managementUrl,
         deliveryBase,
+        customDeliveryBase: finalCustomDeliveryBase,
+        customZoneId: finalCustomZoneId,
       });
       await writeInstallationManifest(options.workspace, manifest);
       log(
@@ -180,6 +249,18 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       );
     }
 
+    let customDomainPlan: CustomDomainPreflightPlan | undefined;
+    if (options.customDomain) {
+      customDomainPlan = await preflightCustomDomain({
+        mode: "create",
+        client,
+        accountId: account.accountId,
+        names,
+        customDomain: options.customDomain,
+        zoneId: options.zoneId,
+      });
+    }
+
     if (options.dryRun) {
       log(
         formatDryRunPlan({
@@ -190,6 +271,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
           workspace: options.workspace,
           credentialMode: options.manualR2Keys ? "manual" : "auto",
           credentialsPath: credPath,
+          customDomain: customDomainPlan ? toDryRunCustomDomainPlan(customDomainPlan) : undefined,
         }),
       );
       return 0;
@@ -217,7 +299,29 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
     });
     secretsToRedact.push(r2Credentials.cli.secretAccessKey, r2Credentials.copier.secretAccessKey);
 
-    // 3. Generate ADMIN_TOKEN and deploy Workers in dependency order
+    // 3. Provision optional custom domain (R2 domain, Cache Rule, zone-scoped ZONE_PURGE_TOKEN)
+    let customDeliveryBase: string | undefined;
+    let customZoneId: string | undefined;
+    let zonePurgeToken: string | undefined;
+    if (customDomainPlan) {
+      const provisioned = await provisionCustomDomain({
+        client,
+        accountId: account.accountId,
+        names,
+        plan: customDomainPlan,
+        log,
+        pollTimeoutMs: deps.customDomainPollTimeoutMs,
+        pollIntervalMs: deps.customDomainPollIntervalMs,
+      });
+      customDeliveryBase = provisioned.origin;
+      customZoneId = provisioned.zoneId;
+      if (provisioned.zonePurgeToken) {
+        zonePurgeToken = provisioned.zonePurgeToken;
+        secretsToRedact.push(zonePurgeToken);
+      }
+    }
+
+    // 4. Generate ADMIN_TOKEN and deploy Workers in dependency order
     const adminToken = generateAdminToken();
     secretsToRedact.push(adminToken);
 
@@ -226,14 +330,17 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       names,
       copierR2: r2Credentials.copier,
       adminToken,
+      customDeliveryBase,
+      customZoneId,
+      zonePurgeToken,
       log,
     });
 
-    // 4. Verify 401 unauthenticated / 200 authenticated
+    // 5. Verify 401 unauthenticated / 200 authenticated
     log("Verifying management API authentication (401 unauthenticated, 200 authenticated)...");
     await verifyManagementAuth(managementUrl, adminToken, fetchFn);
 
-    // 5. Initialize workspace files, non-secret manifest, and local credentials
+    // 6. Initialize workspace files (keeping delivery_base on workers.dev), non-secret manifest, and local credentials
     await initializeWorkspaceFiles(options.workspace, {
       managementUrl,
       accountId: account.accountId,
@@ -247,6 +354,8 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       names,
       managementUrl,
       deliveryBase,
+      customDeliveryBase,
+      customZoneId,
     });
     await writeInstallationManifest(options.workspace, manifest);
 
