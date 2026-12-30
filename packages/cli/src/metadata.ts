@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV4Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV4 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV4Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV4 as Operation } from "@podaerie/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
 import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
@@ -76,7 +76,7 @@ interface ReidentificationJournal {
   version: 1; kind: "show" | "episode"; showId: string; oldId: string; newId: string;
   files: { relative: string; original: string; replacement: string }[];
 }
-const journalPath = (root: string) => join(root, ".castloop", "reidentify.json");
+const journalPath = (root: string) => join(root, ".podaerie", "reidentify.json");
 
 export async function hasInterruptedReidentification(root: string): Promise<boolean> {
   try { await lstat(journalPath(root)); return true; }
@@ -99,12 +99,12 @@ export async function recoverReidentification(root: string): Promise<{ oldId: st
   const j = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as ReidentificationJournal;
   if (j.version !== 1 || !showIdPattern.test(j.showId) || !Array.isArray(j.files) || !j.files.length ||
       (j.kind === "show" ? !showIdPattern.test(j.oldId) || !showIdPattern.test(j.newId) || j.showId !== j.oldId :
-       j.kind === "episode" ? !episodeIdPattern.test(j.oldId) || !episodeIdPattern.test(j.newId) : true) || j.oldId === j.newId) throw new Error("Invalid ID-change recovery record; inspect .castloop/reidentify.json");
+       j.kind === "episode" ? !episodeIdPattern.test(j.oldId) || !episodeIdPattern.test(j.newId) : true) || j.oldId === j.newId) throw new Error("Invalid ID-change recovery record; inspect .podaerie/reidentify.json");
   const parent = j.kind === "show" ? root : join(root, j.showId), oldDir = join(parent, j.oldId), newDir = join(parent, j.newId);
   const exists = async (path: string) => { try { return (await lstat(path)).isDirectory(); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; } };
   const oldExists = await exists(oldDir), newExists = await exists(newDir);
   if (oldExists && !newExists) { await unlink(journalPath(root)); return { oldId: j.oldId, newId: j.newId }; }
-  if (oldExists || !newExists) throw new Error("ID-change recovery found unexpected directories; inspect .castloop/reidentify.json");
+  if (oldExists || !newExists) throw new Error("ID-change recovery found unexpected directories; inspect .podaerie/reidentify.json");
   const seen = new Set<string>();
   const entries = await Promise.all(j.files.map(async file => {
     if (!file || typeof file.relative !== "string" || typeof file.original !== "string" || typeof file.replacement !== "string" ||
@@ -154,7 +154,7 @@ export async function reidentifyEpisodeDraft(root: string, showId: string, episo
       return { episodeId: next, path: newPath, bytes, backup };
     } catch (error) {
       try { await recoverReidentification(root); }
-      catch { throw new Error(`Could not finish or roll back Episode ID change; inspect ${target} and .castloop/reidentify.json: ${error instanceof Error ? error.message : String(error)}`); }
+      catch { throw new Error(`Could not finish or roll back Episode ID change; inspect ${target} and .podaerie/reidentify.json: ${error instanceof Error ? error.message : String(error)}`); }
       throw error;
     }
   }
@@ -206,7 +206,7 @@ export async function reidentifyShowDraft(root: string, showId: string, expected
       return { showId: next, show: replacements[0]!, episodes: files.slice(1).map((file, i) => ({ episodeId: file.episodeId!, bytes: replacements[i + 1]! })), backups };
     } catch (error) {
       try { await recoverReidentification(root); }
-      catch { throw new Error(`Could not finish or roll back Show ID change; inspect ${target} and .castloop/reidentify.json: ${error instanceof Error ? error.message : String(error)}`); }
+      catch { throw new Error(`Could not finish or roll back Show ID change; inspect ${target} and .podaerie/reidentify.json: ${error instanceof Error ? error.message : String(error)}`); }
       throw error;
     }
   }
@@ -281,16 +281,16 @@ export function prepareMetadataBatch(plan: ShowPushPlan,
 /** Preflight every targeted TOML before returning any upload plan. */
 export async function planMetadataPush(root: string, onlyShow?: string): Promise<ShowPushPlan[]> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
-  const state = parseState(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")));
+  const state = parseState(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")));
   let activeImportShowId: string | null = null;
   try {
-    const raw = JSON.parse(await readFile(join(root, ".castloop", "import", "inventory.json"), "utf8")) as { show_id?: unknown };
+    const raw = JSON.parse(await readFile(join(root, ".podaerie", "import", "inventory.json"), "utf8")) as { show_id?: unknown };
     if (typeof raw?.show_id === "string" && showIdPattern.test(raw.show_id) && !state.shows[raw.show_id]) {
       activeImportShowId = raw.show_id;
     }
   } catch { /* No active import inventory. */ }
   if (activeImportShowId && onlyShow === activeImportShowId) {
-    throw new UsageError(`Show ${activeImportShowId} is an in-progress import; run castloop import upload instead of castloop push`);
+    throw new UsageError(`Show ${activeImportShowId} is an in-progress import; run podaerie import upload instead of podaerie push`);
   }
   const ids = onlyShow
     ? [onlyShow]
@@ -331,7 +331,7 @@ export async function planMetadataPush(root: string, onlyShow?: string): Promise
 
 /** Pull one consistent metadata snapshot; media bodies are never downloaded. */
 export async function pullShow(root: string, showId: string, deps: PullDependencies): Promise<{ revision: number; backups: string[]; tombstones: string[] }> {
-  const statePath = join(root, ".castloop", "state.json");
+  const statePath = join(root, ".podaerie", "state.json");
   const state = parseState(JSON.parse(await readFile(statePath, "utf8")));
   const snapshot = await collectSnapshot(showId, deps.getPage);
   const previous = state.shows[showId];
@@ -409,7 +409,7 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
   if (!showIdPattern.test(showId) || !Number.isSafeInteger(acceptedRevision) ||
     (guarded ? acceptedRevision < operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
 
-  const path = join(root, ".castloop", "state.json");
+  const path = join(root, ".podaerie", "state.json");
   const state = parseState(JSON.parse(await readFile(path, "utf8")));
   const old = state.shows[showId];
   // An operation based on a fresh remote snapshot must not make an older local
@@ -450,7 +450,7 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
 
 export async function localObservation(root: string, showId: string, relative: string) {
   const bytes = await readOptional(join(root, showId, relative));
-  const state = parseState(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")));
+  const state = parseState(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")));
   const prior = state.shows[showId]?.files[relative];
   return { local: bytes ? digest(bytes) : null, baseline: prior?.local_sha256 ?? prior?.sha256 };
 }
@@ -476,7 +476,7 @@ export async function refreshTarget(path: string, initial: string, contents: str
 }
 
 export async function saveImportBaseline(root: string, id: string, baseline: ShowBaseline) {
-  const path = join(root, ".castloop", "state.json");
+  const path = join(root, ".podaerie", "state.json");
   const state = parseState(JSON.parse(await readFile(path, "utf8")));
   if ((state.shows[id]?.revision ?? 0) > baseline.revision) throw Error("Local Show baseline advanced during verification");
   state.shows[id] = baseline;

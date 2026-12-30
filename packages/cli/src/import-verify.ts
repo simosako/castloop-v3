@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readVerificationFeed, showIdPattern, type VerificationFeed, type VerificationFeedItem } from "@castloop/domain";
+import { readVerificationFeed, showIdPattern, type VerificationFeed, type VerificationFeedItem } from "@podaerie/domain";
 import { fetchCheck } from "./api";
 import { credentialsDirectory, feedUrlFor, readConfig, readSecrets, resolveDeliveryBase } from "./config";
 import { limits, publicResponse } from "./download";
 import { UsageError } from "./errors";
+import { fileExists } from "./fs";
 import { resolveShowId } from "./workspace";
 
 export interface ImportInventoryRef {
@@ -385,8 +386,8 @@ export async function runImportVerify(
 ): Promise<VerifyReport> {
   const sampleCount = parseSampleOption(options.sample);
   let inventory: ImportInventoryRef | null = null;
-  const invPath = join(root, ".castloop", "import", "inventory.json");
-  if (await Bun.file(invPath).exists()) {
+  const invPath = join(root, ".podaerie", "import", "inventory.json");
+  if (await fileExists(invPath)) {
     try {
       const parsed = JSON.parse(await readFile(invPath, "utf8")) as ImportInventoryRef;
       if (parsed && typeof parsed.show_id === "string" && showIdPattern.test(parsed.show_id) && Array.isArray(parsed.items)) {
@@ -401,9 +402,9 @@ export async function runImportVerify(
     showId = await resolveShowId(root);
   }
 
-  const oldSource = options.old ?? join(root, ".castloop", "import", "source.xml");
-  if (!options.old && !(await Bun.file(oldSource).exists())) {
-    throw new UsageError("No saved import RSS at .castloop/import/source.xml; pass --old <path-or-url>");
+  const oldSource = options.old ?? join(root, ".podaerie", "import", "source.xml");
+  if (!options.old && !(await fileExists(oldSource))) {
+    throw new UsageError("No saved import RSS at .podaerie/import/source.xml; pass --old <path-or-url>");
   }
 
   let newUrl = options.new;

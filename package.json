@@ -1,29 +1,36 @@
 {
-  "name": "castloop",
+  "name": "podaerie-monorepo",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.23.0"
+  },
   "workspaces": ["packages/*"],
   "scripts": {
-    "test:domain": "bun test packages/domain/test",
-    "test:live": "bun packages/cli/integration/live.ts",
-    "test:cli": "bun run build:cli && bun test packages/cli/test",
+    "test:domain": "vitest run --config vitest.config.ts packages/domain/test",
+    "test:live": "tsx packages/cli/integration/live.ts",
+    "test:cli": "npm run build:cli && vitest run --config vitest.config.ts packages/cli/test",
     "test:workers": "vitest run --config packages/worker/vitest.config.ts && vitest run --config packages/delivery/vitest.config.ts",
     "types:worker": "wrangler types packages/worker/worker-configuration.d.ts -c packages/worker/wrangler.jsonc -c packages/delivery/wrangler.jsonc -c packages/worker/wrangler.copier.jsonc && wrangler types packages/delivery/worker-configuration.d.ts -c packages/delivery/wrangler.jsonc -c packages/worker/wrangler.jsonc --include-runtime false --env-interface DeliveryEnv",
-    "typecheck": "bun run types:worker && tsc --noEmit && bun run types:packages",
+    "typecheck": "npm run types:worker && tsc --noEmit && npm run types:packages",
     "types:packages": "tsc -p packages/domain/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/worker/tsconfig.json && tsc -p packages/delivery/tsconfig.json",
-    "build:cli": "bun build packages/cli/src/main.ts --compile --outfile dist/castloop",
-    "build:release": "bun packages/cli/scripts/build.ts",
+    "build:workers": "node scripts/build-workers.mjs",
+    "build:cli": "npm run build:workers && node scripts/build-cli.mjs",
+    "stage:npm": "npm run build:cli && node scripts/stage-npm-package.mjs",
     "verify:bundles": "wrangler deploy --dry-run -c packages/worker/wrangler.copier.jsonc && wrangler deploy --dry-run -c packages/worker/wrangler.jsonc && wrangler deploy --dry-run -c packages/delivery/wrangler.jsonc",
-    "verify:deployed": "bun scripts/deployed-smoke.ts",
-    "setup": "bun scripts/setup.ts",
-    "test:setup": "bun test scripts/setup"
+    "verify:deployed": "tsx scripts/deployed-smoke.ts",
+    "setup": "npm run build:cli && node dist/podaerie.mjs setup",
+    "test:setup": "vitest run --config vitest.config.ts scripts/setup"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "latest",
     "@cloudflare/workers-types": "latest",
-    "@types/bun": "latest",
+    "@types/node": "^22.0.0",
     "cf": "1.1.0",
+    "esbuild": "latest",
+    "tsx": "latest",
     "typescript": "latest",
     "vitest": "latest",
     "wrangler": "4.173.1"

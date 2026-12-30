@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { Transform } from "node:stream";
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
-import { audioFilename, type AudioMime, reservedShowKey, showIdPattern, type ObjectRef } from "@castloop/domain";
+import { audioFilename, type AudioMime, reservedShowKey, showIdPattern, type ObjectRef } from "@podaerie/domain";
 
 export interface R2Connection { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string; endpoint?: string }
 
@@ -136,7 +136,7 @@ async function putMultipartAudio(client: S3Client, bucket: string, key: string, 
     const request = args.request as { headers: Record<string, string> };
     request.headers["cf-copy-destination-if-none-match"] = "*";
     return next(args);
-  }, { step: "build", name: "castloopCreateOnlyCopy" });
+  }, { step: "build", name: "podaerieCreateOnlyCopy" });
   // Keep the staging object when copy outcome is uncertain, so inventory can inspect it.
   await client.send(copy);
   const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));

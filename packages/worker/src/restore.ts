@@ -1,4 +1,4 @@
-import { MANAGEMENT_PROTOCOL, MAX_MEDIA_PROBES, restoreV4Schema, rebuildV4Schema, showIdPattern } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, MAX_MEDIA_PROBES, restoreV4Schema, rebuildV4Schema, showIdPattern } from "@podaerie/domain";
 import { selectedAsset } from "./assets";
 import type { CopyItem } from "./copy-contract";
 import { prepareCandidate } from "./candidate";

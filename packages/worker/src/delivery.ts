@@ -1,4 +1,4 @@
-import { publicAudioMime, configuredHttpsOrigin } from "@castloop/domain";
+import { publicAudioMime, configuredHttpsOrigin } from "@podaerie/domain";
 
 const pathPattern = /^\/s-[0-9abcdefghjkmnpqrstvwxyz]{8}\/(?:e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/|e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/audio\.(?:mp3|aac|m4a)|e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/covers\/[0-9a-f]{64}\.(?:jpg|png)|covers\/[A-Za-z0-9_-]+\.(?:jpg|png)|feed\.xml)?$/;
 

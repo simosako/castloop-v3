@@ -1,6 +1,6 @@
 {
-  "name": "@castloop/worker",
+  "name": "@podaerie/worker",
   "private": true,
   "type": "module",
-  "dependencies": { "@castloop/domain": "workspace:*", "aws4fetch": "latest", "fast-xml-parser": "latest" }
+  "dependencies": { "@podaerie/domain": "*", "aws4fetch": "latest", "fast-xml-parser": "latest" }
 }

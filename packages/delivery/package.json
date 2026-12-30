@@ -1,8 +1,8 @@
 {
-  "name": "@castloop/delivery",
+  "name": "@podaerie/delivery",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@castloop/domain": "workspace:*"
+    "@podaerie/domain": "*"
   }
 }

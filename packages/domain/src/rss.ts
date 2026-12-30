@@ -61,7 +61,7 @@ export function renderFeed(input: FeedInput): string {
   if (show.explicit === undefined) throw new Error("show.explicit is required");
   if (!show.categories?.length) throw new Error("show.categories is required");
   const channel: string[] = [tag("title", title), tag("link", website), `<description>${cdata(description)}</description>`,
-    tag("language", language), tag("lastBuildDate", date(input.builtAt)), tag("generator", "Castloop"),
+    tag("language", language), tag("lastBuildDate", date(input.builtAt)), tag("generator", "PodAerie"),
     `<atom:link href="${xml(feedUrl)}" rel="self" type="application/rss+xml"/>`,
     `<itunes:image href="${xml(artwork)}"/>`, tag("itunes:explicit", show.explicit ? "true" : "false"),
     tag("itunes:type", show.type ?? "episodic")];

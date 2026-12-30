@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { Recovery } from "../src/restore";
 import { fixture, id, ep, feed, showText, text, copier } from "./publication-fixture";
 import { selectedEpisode } from "../src/versions";
-import { rebuildV4Schema } from "@castloop/domain";
+import { rebuildV4Schema } from "@podaerie/domain";
 
 const key = id + "/_maintenance/restore.json";
 const start = { action: "start" as const, protocol_version: 4 as const, bookmark: "past", confirmed: true as const };

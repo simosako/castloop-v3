@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { canonicalJson, episodeSchema, parseToml, selectEpisode, showSchema, type SelectionEpisode } from "../src";
 
 test("eligible episodes use the accepted instant and future episodes are scheduled", () => {

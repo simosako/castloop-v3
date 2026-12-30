@@ -1,13 +1,17 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { canonicalToml, episodeSchema, parseToml, showSchema, stringifyToml } from "@castloop/domain";
+import { canonicalToml, episodeSchema, parseToml, showSchema, stringifyToml } from "@podaerie/domain";
 import { setConfigValue, setSecret } from "../src/config";
 import { createEpisodeWorkflow, createShowWorkflow, type PromptIO } from "../src/create";
 import { initWorkspace } from "../src/workspace";
+import { serveFetch } from "./helpers";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -21,13 +25,13 @@ async function makeValidCover(path: string, alpha = false) {
   await writeFile(path, PNG.sync.write(image, { colorType: alpha ? 6 : 2 }));
 }
 
-function createMockServer() {
+async function createMockServer() {
   const r2Objects = new Map<string, { body: Buffer; etag: string; sha256: string }>();
   const shows = new Map<string, { revision: number; toml: string; sha256: string; hasCover: boolean }>();
   const episodes = new Map<string, { revision: number; toml: string; sha256: string; hasAudio: boolean; artwork?: string }>();
   const requests: string[] = [];
 
-  const server = Bun.serve({
+  const server = await serveFetch({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
@@ -205,23 +209,23 @@ function createMockServer() {
 }
 
 test("show create and episode create absorb intermediate exit-code-2 steps and stay unpublished", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-create-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-create-")); dirs.push(root);
   const xdg = join(root, "xdg");
   const coverPath = join(root, "show-cover.png");
   const epCoverPath = join(root, "ep-cover.png");
-  const audioPath = resolve(import.meta.dir, "fixture.mp3");
+  const audioPath = resolve(TEST_DIR, "fixture.mp3");
   await makeValidCover(coverPath, false);
   await makeValidCover(epCoverPath, false);
 
-  const mock = createMockServer();
+  const mock = await createMockServer();
   const prevXdg = process.env.XDG_CONFIG_HOME;
-  const prevToken = process.env.CASTLOOP_ADMIN_TOKEN;
-  const prevKey = process.env.CASTLOOP_CLI_R2_ACCESS_KEY_ID;
-  const prevSec = process.env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY;
+  const prevToken = process.env.PODAERIE_ADMIN_TOKEN;
+  const prevKey = process.env.PODAERIE_CLI_R2_ACCESS_KEY_ID;
+  const prevSec = process.env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY;
   process.env.XDG_CONFIG_HOME = xdg;
-  delete process.env.CASTLOOP_ADMIN_TOKEN;
-  delete process.env.CASTLOOP_CLI_R2_ACCESS_KEY_ID;
-  delete process.env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY;
+  delete process.env.PODAERIE_ADMIN_TOKEN;
+  delete process.env.PODAERIE_CLI_R2_ACCESS_KEY_ID;
+  delete process.env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY;
 
   const logs: string[] = [];
   const origLog = console.log;
@@ -235,9 +239,9 @@ test("show create and episode create absorb intermediate exit-code-2 steps and s
     await setConfigValue(root, "delivery_bucket", "test-deliv");
     await setConfigValue(root, "delivery_base", "https://delivery.example");
     await setConfigValue(root, "profile", "test-prof");
-    await setSecret(join(xdg, "castloop"), "admin_token", "tok-123", "test-prof");
-    await setSecret(join(xdg, "castloop"), "r2_access_key_id", "ak-123", "test-prof");
-    await setSecret(join(xdg, "castloop"), "r2_secret_access_key", "sk-123", "test-prof");
+    await setSecret(join(xdg, "podaerie"), "admin_token", "tok-123", "test-prof");
+    await setSecret(join(xdg, "podaerie"), "r2_access_key_id", "ak-123", "test-prof");
+    await setSecret(join(xdg, "podaerie"), "r2_secret_access_key", "sk-123", "test-prof");
 
     // 1. Fail-fast on invalid alpha cover BEFORE creating local dir or calling server
     const badCover = join(root, "alpha.png");
@@ -317,10 +321,10 @@ test("show create and episode create absorb intermediate exit-code-2 steps and s
     expect(logs.join("\n")).toContain("Feed URL (once published): https://delivery.example/");
   } finally {
     console.log = origLog;
-    mock.server.stop(true);
+    await mock.server.stop(true);
     if (prevXdg !== undefined) process.env.XDG_CONFIG_HOME = prevXdg; else delete process.env.XDG_CONFIG_HOME;
-    if (prevToken !== undefined) process.env.CASTLOOP_ADMIN_TOKEN = prevToken;
-    if (prevKey !== undefined) process.env.CASTLOOP_CLI_R2_ACCESS_KEY_ID = prevKey;
-    if (prevSec !== undefined) process.env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY = prevSec;
+    if (prevToken !== undefined) process.env.PODAERIE_ADMIN_TOKEN = prevToken;
+    if (prevKey !== undefined) process.env.PODAERIE_CLI_R2_ACCESS_KEY_ID = prevKey;
+    if (prevSec !== undefined) process.env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY = prevSec;
   }
 });

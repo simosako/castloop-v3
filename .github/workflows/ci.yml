@@ -17,28 +17,39 @@ concurrency:
 
 jobs:
   test-and-typecheck:
-    name: Test and typecheck
+    name: Test and typecheck (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          bun-version: 1.4.5
+          node-version: ${{ matrix.node-version }}
+          cache: npm
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: npm ci
 
       - name: Test domain package
-        run: bun run test:domain
+        run: npm run test:domain
 
       - name: Test CLI package
-        run: bun run test:cli
+        run: npm run test:cli
+
+      - name: Test setup tooling
+        run: npm run test:setup
 
       - name: Test Workers
-        run: bun run test:workers
+        run: npm run test:workers
 
       - name: Typecheck
-        run: bun run typecheck
+        run: npm run typecheck
+
+      - name: Verify Worker bundles
+        run: npm run verify:bundles

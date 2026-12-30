@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { XMLParser } from "fast-xml-parser";
 import { inspectFeedEpisode, renderDescription, renderFeed, type FeedInput } from "../src";
 

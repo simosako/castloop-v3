@@ -17,7 +17,7 @@ test("authenticated cleanup API preserves exact claims until absence is observed
     discoverAsset(state.storage.sql,showId,ref,0);
   });
   const base = `https://example.test/v1/shows/${showId}/cleanup`;
-  const headers = { "Castloop-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" };
+  const headers = { "PodAerie-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" };
   const claim = { protocol_version: 4, operation_id: cleanupId, older_than_days: 1, candidates: [ref] };
   expect((await SELF.fetch(`${base}/claim`, { method: "POST", body: JSON.stringify(claim) })).status).toBe(401);
   expect((await SELF.fetch(`${base}/claim`, { method: "POST", headers, body: JSON.stringify({ ...claim, candidates: [ref, ref] }) })).status).toBe(400);

@@ -1,4 +1,4 @@
-import { MANAGEMENT_PROTOCOL, configuredHttpsOrigin, redirectRequestSchema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, configuredHttpsOrigin, redirectRequestSchema } from "@podaerie/domain";
 import { showState } from "./management";
 import { insertShowVersion, prepareVersion, selectedShow } from "./versions";
 import { selectTarget } from "./show";
@@ -95,7 +95,7 @@ export async function transition(storage:DurableObjectStorage, env:Env, input:Ex
       sql.exec("UPDATE show_control SET revision=?,accepted_at_ms=?,last_receipt=NULL",revision,Date.now());
       sql.exec(`INSERT OR REPLACE INTO show_transfer(singleton,state,destination,rule_ref,pending,operation_id,expected_revision,withdrawal,last_receipt)
         VALUES(1,?,?,?,?,?,?,?,?)`,stopped?"finishing":before.state,destination ?? before.destination,
-        before.delivery_base===before.workers_base ? null : "castloop_"+id.replace("-","_"),action,operation_id,expected_revision,
+        before.delivery_base===before.workers_base ? null : "podaerie_"+id.replace("-","_"),action,operation_id,expected_revision,
         stopped?"pending":null,JSON.stringify({action,destination,paths:stopped?before.media_paths:[]}));
     });
   }

@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import {acceptMutation} from "../src/acceptance";
 import {versionSnapshot} from "../src/versions";
-import type {MetadataV4} from "@castloop/domain";
+import type {MetadataV4} from "@podaerie/domain";
 
 test("SQL and alarm roll back together after an interrupted transaction", async () => {
   const stub = env.SHOWS.get(env.SHOWS.newUniqueId());

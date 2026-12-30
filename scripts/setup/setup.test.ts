@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,16 +13,25 @@ import {
   SetupUsageError,
   validatePrefix,
   validateZoneId,
-} from "./args";
+} from "../../packages/cli/src/setup/args";
+import {
+  buildRoleOutputConfig,
+  isNodeVersionSupported,
+  loadPrebuiltManifest,
+  resolveWorkersDir,
+} from "../../packages/cli/src/setup/build-output";
 import {
   buildIncompleteMultipartLifecycleRules,
+  checkCfPrerequisite,
   CloudflareClient,
+  defaultCommandRunner,
   extractWorkerOrigin,
   parseWorkerRuntimeBindings,
   REPO_ROOT,
+  resolveCfExecutable,
   verifyManagementAuth,
   type CommandRunner,
-} from "./cloudflare";
+} from "../../packages/cli/src/setup/cloudflare";
 import {
   buildCliTokenPolicies,
   buildCopierTokenPolicies,
@@ -29,8 +39,8 @@ import {
   provisionR2Credentials,
   redactSecrets,
   resolveR2PermissionGroupIds,
-} from "./r2-tokens";
-import { runSetup } from "../setup";
+} from "../../packages/cli/src/setup/r2-tokens";
+import { runSetup } from "../../packages/cli/src/setup/index";
 import {
   buildManifest,
   formatSetupSummary,
@@ -38,13 +48,42 @@ import {
   readInstallationManifest,
   writeInstallationManifest,
   type InstallationManifest,
-} from "./workspace";
+} from "../../packages/cli/src/setup/workspace";
+
+async function readStagedBuildOutput(stagingDir: string): Promise<Record<string, unknown>> {
+  expect(existsSync(join(stagingDir, "node_modules"))).toBe(false);
+  expect(existsSync(join(stagingDir, "cloudflare.config.ts"))).toBe(false);
+  const workerConfig = JSON.parse(
+    await readFile(join(stagingDir, ".cloudflare/output/v1/workers/default/worker.config.json"), "utf8"),
+  ) as {
+    name: string;
+    manifest: { mainModule: string };
+    env: Record<string, { type: string; value?: string; name?: string; worker?: string; destinationAddress?: string }>;
+  };
+  const mainModule = workerConfig.manifest.mainModule;
+  expect(existsSync(join(stagingDir, ".cloudflare/output/v1/workers/default/bundle", mainModule))).toBe(true);
+  const role = mainModule.replace(/\.mjs$/, "");
+  const env = workerConfig.env ?? {};
+  return {
+    role,
+    managementWorker: role === "management" ? workerConfig.name : env.ROUTING?.worker,
+    deliveryWorker: role === "placeholder" || role === "delivery" ? workerConfig.name : env.DELIVERY_SERVICE?.worker,
+    copierWorker: role === "copier" ? workerConfig.name : env.COPIER?.worker,
+    deliveryBase: env.DELIVERY_BASE?.value ?? "",
+    customDeliveryBase: env.CUSTOM_DELIVERY_BASE?.value ?? "",
+    customZoneId: env.CUSTOM_ZONE_ID?.value ?? "",
+    emailFrom: env.EMAIL_FROM?.value ?? "",
+    emailTo: env.EMAIL_TO?.value ?? "",
+    includeZonePurgeToken: env.ZONE_PURGE_TOKEN?.type === "secret",
+    emailDestination: env.EMAIL?.destinationAddress,
+  };
+}
 
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
 
 const tempDirs: string[] = [];
-async function makeTempDir(prefix = "castloop-setup-test-"): Promise<string> {
+async function makeTempDir(prefix = "podaerie-setup-test-"): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -111,7 +150,7 @@ describe("setup args & prefix validation", () => {
       errorLog: () => {},
     });
     expect(code).toBe(0);
-    expect(logs.join("\n")).toContain("Usage: bun run setup");
+    expect(logs.join("\n")).toContain("Usage: podaerie setup");
     expect(logs.join("\n")).toContain("--custom-domain");
     expect(logs.join("\n")).toContain("--zone-id");
   });
@@ -194,7 +233,7 @@ describe("setup args & prefix validation", () => {
         r2DomainAction: "attach",
         dnsCheck: "clear",
         cacheRuleAction: "create-entrypoint",
-        cacheRuleRef: "castloop_cache_pod",
+        cacheRuleRef: "podaerie_cache_pod",
         purgeTokenAction: "create",
       },
     });
@@ -202,9 +241,9 @@ describe("setup args & prefix validation", () => {
     expect(createOut).toContain("abcdef0123456789abcdef0123456789 (example.com)");
     expect(createOut).toContain("DNS preflight:     clear");
     expect(createOut).toContain("attach podcasts.example.com to pod-d (enabled, min TLS 1.2)");
-    expect(createOut).toContain("create zone http_request_cache_settings entrypoint with rule castloop_cache_pod");
+    expect(createOut).toContain("create zone http_request_cache_settings entrypoint with rule podaerie_cache_pod");
     expect(createOut).toContain("create zone-scoped Cache Purge token (pod-zone-purge)");
-    expect(createOut).toContain("castloop delivery migrate --to https://podcasts.example.com");
+    expect(createOut).toContain("podaerie delivery migrate --to https://podcasts.example.com");
 
     const updateOut = formatDryRunPlan({
       mode: "update",
@@ -220,12 +259,12 @@ describe("setup args & prefix validation", () => {
         r2DomainAction: "already-attached",
         dnsCheck: "skipped-attached",
         cacheRuleAction: "noop",
-        cacheRuleRef: "castloop_cache_pod",
+        cacheRuleRef: "podaerie_cache_pod",
         purgeTokenAction: "preserve",
       },
     });
     expect(updateOut).toContain("already attached to pod-d (idempotent)");
-    expect(updateOut).toContain("already up to date (castloop_cache_pod)");
+    expect(updateOut).toContain("already up to date (podaerie_cache_pod)");
     expect(updateOut).toContain("preserve existing management Worker secret");
   });
 
@@ -297,10 +336,10 @@ describe("R2 token policies, SHA-256 derivation, and manual fallback", () => {
         },
       },
       env: {
-        CASTLOOP_CLI_R2_ACCESS_KEY_ID: "manual-cli-id",
-        CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "manual-cli-secret",
-        CASTLOOP_WORKER_R2_ACCESS_KEY_ID: "manual-copier-id",
-        CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: "manual-copier-secret",
+        PODAERIE_CLI_R2_ACCESS_KEY_ID: "manual-cli-id",
+        PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "manual-cli-secret",
+        PODAERIE_WORKER_R2_ACCESS_KEY_ID: "manual-copier-id",
+        PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: "manual-copier-secret",
       },
       log: (msg) => logs.push(msg),
     });
@@ -406,7 +445,7 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
       if (!target.endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       const headers = init?.headers as Record<string, string> | undefined;
       if (headers?.Authorization !== "Bearer valid-tok") return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -449,27 +488,57 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     expect(exposedCalls).toBe(1);
   });
 
-  test("cloudflare.config.ts.template stays in parity with all three wrangler*.jsonc files", async () => {
-    const template = await readFile(join(import.meta.dir, "cloudflare.config.ts.template"), "utf8");
+  test("prebuilt Worker manifest and Build Output generator stay in parity with all three wrangler*.jsonc files", async () => {
+    const manifest = await loadPrebuiltManifest(resolveWorkersDir());
     const mgmt = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.jsonc"), "utf8"));
     const copier = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.copier.jsonc"), "utf8"));
     const delivery = JSON.parse(await readFile(join(REPO_ROOT, "packages/delivery/wrangler.jsonc"), "utf8"));
 
-    for (const key of Object.keys(mgmt.vars)) expect(template).toContain(key);
-    for (const key of mgmt.secrets.required) expect(template).toContain(key);
-    for (const r2 of mgmt.r2_buckets) expect(template).toContain(r2.binding);
-    for (const svc of mgmt.services) expect(template).toContain(svc.binding);
-    for (const dob of mgmt.durable_objects.bindings) expect(template).toContain(dob.name);
-    expect(template).toContain('storage: "sqlite"');
+    expect(manifest.roles.management.compatibilityDate).toBe(mgmt.compatibility_date);
+    expect(manifest.roles.management.exports).toEqual(expect.arrayContaining(["default", "ShowDO", "Notifier", "Routing"]));
+    expect(manifest.roles.copier.compatibilityDate).toBe(copier.compatibility_date);
+    expect(manifest.roles.delivery.compatibilityDate).toBe(delivery.compatibility_date);
 
-    for (const key of Object.keys(copier.vars)) expect(template).toContain(key);
-    for (const key of copier.secrets.required) expect(template).toContain(key);
-    expect(template).toContain("workersDev: false");
+    const names = deriveResourceNames("parity");
+    const runtime = {
+      deliveryBase: "https://parity-d.acct.workers.dev",
+      customDeliveryBase: "https://podcasts.example.com",
+      customZoneId: "11111111111111111111111111111111",
+      emailFrom: "from@example.com",
+      emailTo: "to@example.com",
+      hasZonePurgeToken: true,
+      emailDestination: "to@example.com",
+    };
 
-    for (const key of Object.keys(delivery.vars)) expect(template).toContain(key);
-    for (const r2 of delivery.r2_buckets) expect(template).toContain(r2.binding);
-    for (const svc of delivery.services) expect(template).toContain(svc.binding);
-    expect(template).toContain("cache: { enabled: true }");
+    const mgmtOut = buildRoleOutputConfig({ role: "management", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      exports: Record<string, { type: string; storage: string }>;
+    };
+    for (const key of Object.keys(mgmt.vars)) expect(mgmtOut.env).toHaveProperty(key);
+    for (const key of mgmt.secrets.required) expect(mgmtOut.env[key]).toEqual({ type: "secret" });
+    for (const r2 of mgmt.r2_buckets) expect(mgmtOut.env[r2.binding]).toMatchObject({ type: "r2" });
+    for (const svc of mgmt.services) expect(mgmtOut.env[svc.binding]).toMatchObject({ type: "worker" });
+    for (const dob of mgmt.durable_objects.bindings) expect(mgmtOut.env[dob.name]).toMatchObject({ type: "durable-object" });
+    expect(mgmtOut.exports.ShowDO).toEqual({ type: "durable-object", storage: "sqlite" });
+    expect(mgmtOut.env.ZONE_PURGE_TOKEN).toEqual({ type: "secret" });
+    expect(mgmtOut.env.EMAIL).toEqual({ type: "send-email", destinationAddress: "to@example.com" });
+
+    const copierOut = buildRoleOutputConfig({ role: "copier", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      workersDev: boolean;
+    };
+    for (const key of Object.keys(copier.vars)) expect(copierOut.env).toHaveProperty(key);
+    for (const key of copier.secrets.required) expect(copierOut.env[key]).toEqual({ type: "secret" });
+    expect(copierOut.workersDev).toBe(false);
+
+    const deliveryOut = buildRoleOutputConfig({ role: "delivery", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      cache: { enabled: boolean };
+    };
+    for (const key of Object.keys(delivery.vars)) expect(deliveryOut.env).toHaveProperty(key);
+    for (const r2 of delivery.r2_buckets) expect(deliveryOut.env[r2.binding]).toMatchObject({ type: "r2" });
+    for (const svc of delivery.services) expect(deliveryOut.env[svc.binding]).toMatchObject({ type: "worker" });
+    expect(deliveryOut.cache).toEqual({ enabled: true });
   });
 
   test("invokes cf CLI with exact arguments for zones, DNS, R2 custom domains, and rulesets", async () => {
@@ -510,10 +579,10 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
           return { code: 0, stdout: JSON.stringify({ id: "rs-new", phase: "http_request_cache_settings", rules: [] }), stderr: "" };
         }
         if (key.startsWith("rulesets rules create")) {
-          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "podaerie_cache_pod" }] }), stderr: "" };
         }
         if (key.startsWith("rulesets rules update")) {
-          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "podaerie_cache_pod" }] }), stderr: "" };
         }
         throw new Error(`Unexpected cf args: ${cfArgs.join(" ")}`);
       },
@@ -537,9 +606,9 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     });
     expect((await client.getZoneRulesetEntrypoint(zoneId, "http_request_cache_settings")).id).toBe("rs-1");
     expect((await client.listZoneRulesets(zoneId)).length).toBe(1);
-    expect((await client.createZoneRuleset(zoneId, { name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })).id).toBe("rs-new");
-    expect((await client.createZoneRulesetRule(zoneId, "rs-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
-    expect((await client.updateZoneRulesetRule(zoneId, "rs-1", "rule-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
+    expect((await client.createZoneRuleset(zoneId, { name: "PodAerie", kind: "zone", phase: "http_request_cache_settings", rules: [] })).id).toBe("rs-new");
+    expect((await client.createZoneRulesetRule(zoneId, "rs-1", { ref: "podaerie_cache_pod" })).id).toBe("rs-1");
+    expect((await client.updateZoneRulesetRule(zoneId, "rs-1", "rule-1", { ref: "podaerie_cache_pod" })).id).toBe("rs-1");
 
     expect(seen).toEqual([
       ["zones", "list", "--account-id", ACCOUNT_A, "--status", "active", "--per-page", "50", "--page", "1"],
@@ -550,9 +619,9 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
       ["r2", "buckets", "domains", "custom", "get", "podcasts.example.com", "--bucket-name", "pod-d"],
       ["rulesets", "entrypoint", "get", "http_request_cache_settings", "--zone", zoneId],
       ["rulesets", "list", "--zone", zoneId],
-      ["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify({ name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })],
-      ["rulesets", "rules", "create", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
-      ["rulesets", "rules", "update", "rule-1", "--ruleset-id", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
+      ["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify({ name: "PodAerie", kind: "zone", phase: "http_request_cache_settings", rules: [] })],
+      ["rulesets", "rules", "create", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "podaerie_cache_pod" })],
+      ["rulesets", "rules", "update", "rule-1", "--ruleset-id", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "podaerie_cache_pod" })],
     ]);
   });
 
@@ -568,7 +637,7 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
         const cfArgs = args.slice(1);
         if (cfArgs[0] === "deploy" && !cfArgs.includes("--dry-run")) {
           stagingDirs.push(opts.cwd);
-          const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+          const runJson = await readStagedBuildOutput(opts.cwd);
           let secrets: Record<string, string> | undefined;
           if (cfArgs.includes("--secrets-file")) {
             const s = await stat(join(opts.cwd, "secrets.json"));
@@ -746,7 +815,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
         };
       }
       if (cfArgs[0] === "deploy") {
-        const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+        const runJson = await readStagedBuildOutput(opts.cwd);
         const isDryRun = cfArgs.includes("--dry-run");
         const hasSecretsFile = cfArgs.includes("--secrets-file");
         if (!isDryRun) {
@@ -812,7 +881,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -842,10 +911,10 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       profile: "my-pod",
     });
 
-    const stateJson = JSON.parse(await readFile(join(workspace, ".castloop", "state.json"), "utf8"));
+    const stateJson = JSON.parse(await readFile(join(workspace, ".podaerie", "state.json"), "utf8"));
     expect(stateJson).toEqual({ version: 1, shows: {} });
 
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     const cliSecrets = await readSecrets(credDir, {}, cliConfig.profile);
     expect(cliSecrets).toEqual({
       admin_token: generatedAdmin,
@@ -885,7 +954,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
   test("per-profile credentials avoid collisions across prefixes and guard same-profile overwrites", async () => {
     const tmp = await makeTempDir();
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-legacy-admin-token");
     await setSecret(credDir, "admin_token", "existing-prod-admin-token", "my-pod");
 
@@ -894,7 +963,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -950,7 +1019,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     const tmp = await makeTempDir();
     const workspace = join(tmp, "ws");
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-admin-tok");
     await writeInstallationManifest(workspace, {
       version: 1,
@@ -975,7 +1044,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== "Bearer existing-admin-tok") return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -1036,7 +1105,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
         const cfArgs = args.slice(1);
         if (cfArgs[0] === "deploy") {
           observedStagingDir = opts.cwd;
-          const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as { role: string };
+          const runJson = await readStagedBuildOutput(opts.cwd) as { role: string };
           if (runJson.role === "placeholder") {
             return { code: 0, stdout: "https://fail-d.acct.workers.dev", stderr: "" };
           }
@@ -1099,8 +1168,8 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
     expect(createSummary).toContain("Custom delivery: https://podcasts.example.com");
     expect(createSummary).toContain(`Custom zone ID:  ${zoneId}`);
-    expect(createSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(createSummary).toContain("castloop check --delivery");
+    expect(createSummary).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(createSummary).toContain("podaerie check --delivery");
 
     const updateSummary = formatSetupSummary({
       mode: "update",
@@ -1109,8 +1178,8 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       credentialsPath: "/tmp/creds.toml",
     });
     expect(updateSummary).toContain("Custom delivery: https://podcasts.example.com");
-    expect(updateSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(updateSummary).toContain("castloop check --delivery");
+    expect(updateSummary).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(updateSummary).toContain("podaerie check --delivery");
   });
 });
 
@@ -1286,7 +1355,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
         };
       }
       if (cfArgs[0] === "deploy") {
-        const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+        const runJson = await readStagedBuildOutput(opts.cwd);
         const isDryRun = cfArgs.includes("--dry-run");
         if (!isDryRun) {
           let secrets: Record<string, string> | undefined;
@@ -1332,7 +1401,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -1354,7 +1423,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code).toBe(0);
     expect(mock.attachedDomains).toEqual([{ domain: "podcasts.example.com", enabled: true, zoneId: ZONE_ID }]);
     expect(mock.cacheRules).toHaveLength(1);
-    expect(mock.cacheRules[0]?.ref).toBe("castloop_cache_pod");
+    expect(mock.cacheRules[0]?.ref).toBe("podaerie_cache_pod");
 
     const mgmt = mock.deployedRoles.find((r) => r.role === "management")!;
     const delivery = mock.deployedRoles.find((r) => r.role === "delivery")!;
@@ -1365,31 +1434,31 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(delivery.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
     expect(delivery.secrets).toBeUndefined();
 
-    // .castloop/config.toml stays on workers.dev
+    // .podaerie/config.toml stays on workers.dev
     const cliConfig = await readConfig(workspace);
     expect(cliConfig.delivery_base).toBe("https://pod-d.acct.workers.dev");
 
-    // .castloop/installation.json records optional custom domain metadata without secrets
+    // .podaerie/installation.json records optional custom domain metadata without secrets
     const manifest = await readInstallationManifest(workspace);
     expect(manifest?.custom_delivery_base).toBe("https://podcasts.example.com");
     expect(manifest?.custom_zone_id).toBe(ZONE_ID);
 
     const manifestRaw = await readFile(manifestPath(workspace), "utf8");
-    const credsRaw = await readFile(join(xdg, "castloop", "credentials.toml"), "utf8");
-    const configRaw = await readFile(join(workspace, ".castloop", "config.toml"), "utf8");
+    const credsRaw = await readFile(join(xdg, "podaerie", "credentials.toml"), "utf8");
+    const configRaw = await readFile(join(workspace, ".podaerie", "config.toml"), "utf8");
     const publicOutput = [...logs, ...errors, manifestRaw, configRaw].join("\n");
     expect(publicOutput).not.toContain(mock.purgeTokenSecret);
     expect(publicOutput).not.toContain(generatedAdmin);
     expect(credsRaw).not.toContain(mock.purgeTokenSecret);
-    expect(logs.join("\n")).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(logs.join("\n")).toContain("castloop check --delivery");
+    expect(logs.join("\n")).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(logs.join("\n")).toContain("podaerie check --delivery");
   });
 
   test("--update --custom-domain attaches initially and preserves ZONE_PURGE_TOKEN on idempotent re-run", async () => {
     const tmp = await makeTempDir();
     const workspace = join(tmp, "ws");
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-admin-tok", "pod");
     await writeInstallationManifest(workspace, {
       version: 1,
@@ -1436,7 +1505,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code1).toBe(0);
     expect(mock1.cacheRules).toHaveLength(2);
     expect(mock1.cacheRules[0]).toEqual(unrelatedRule);
-    expect(mock1.cacheRules[1]?.ref).toBe("castloop_cache_pod");
+    expect(mock1.cacheRules[1]?.ref).toBe("podaerie_cache_pod");
     expect(mock1.calls.some((c) => c.includes("rulesets") && c.includes("replace"))).toBe(false);
     expect(mock1.deployedRoles.find((r) => r.role === "management")?.secrets).toEqual({
       ZONE_PURGE_TOKEN: mock1.purgeTokenSecret,
@@ -1492,7 +1561,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code).toBe(0);
     expect(logs.join("\n")).toContain("Custom domain:     https://podcasts.example.com");
     expect(logs.join("\n")).toContain("DNS preflight:     clear");
-    expect(logs.join("\n")).toContain("castloop_cache_pod");
+    expect(logs.join("\n")).toContain("podaerie_cache_pod");
     expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create") || c.includes("update"))).toBe(false);
     await expect(readInstallationManifest(workspace)).resolves.toBeNull();
   });
@@ -1566,5 +1635,111 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(leakCode).toBe(1);
     expect(leakErrors.join("\n")).toContain("[REDACTED]");
     expect(leakErrors.join("\n")).not.toContain(leakMock.purgeTokenSecret);
+  });
+});
+
+describe("defaultCommandRunner subprocess and timeout handling", () => {
+  test("captures stdout, stderr, and exit codes with ignored stdin", async () => {
+    const ok = await defaultCommandRunner(
+      [process.execPath, "-e", 'process.stdout.write("hello"); process.stderr.write("warn");'],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 5_000 },
+    );
+    expect(ok).toEqual({ code: 0, stdout: "hello", stderr: "warn" });
+
+    const fail = await defaultCommandRunner(
+      [process.execPath, "-e", 'process.stderr.write("boom"); process.exit(7);'],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 5_000 },
+    );
+    expect(fail).toEqual({ code: 7, stdout: "", stderr: "boom" });
+  });
+
+  test("terminates hanging subprocesses after timeoutMs", async () => {
+    const started = Date.now();
+    const result = await defaultCommandRunner(
+      [process.execPath, "-e", "setTimeout(() => {}, 30000);"],
+      { cwd: process.cwd(), env: process.env, timeoutMs: 250 },
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("Command timed out after 250ms");
+  });
+});
+
+describe("cf prerequisite checks and PATH resolution", () => {
+  test("validates minimum Node.js version >=22.23.0", () => {
+    expect(isNodeVersionSupported("22.22.9")).toBe(false);
+    expect(isNodeVersionSupported("22.23.0")).toBe(true);
+    expect(isNodeVersionSupported("24.0.0")).toBe(true);
+    expect(isNodeVersionSupported("v26.12.0")).toBe(true);
+  });
+
+  test("checkCfPrerequisite rejects missing cf and old Node.js with actionable guidance", async () => {
+    await expect(
+      checkCfPrerequisite({
+        nodeVersion: "20.19.0",
+        cfBin: "cf",
+        runner: async () => ({ code: 0, stdout: "cf 1.1.0", stderr: "" }),
+      }),
+    ).rejects.toThrow(/>=22\.23\.0/);
+
+    await expect(
+      checkCfPrerequisite({
+        nodeVersion: "24.24.0",
+        cfBin: "cf",
+        runner: async () => {
+          const err = new Error("spawn cf ENOENT") as NodeJS.ErrnoException;
+          err.code = "ENOENT";
+          throw err;
+        },
+      }),
+    ).rejects.toThrow(/npm install -g cf/);
+
+    const version = await checkCfPrerequisite({
+      nodeVersion: "24.24.0",
+      cfBin: "cf",
+      runner: async () => ({ code: 0, stdout: "1.1.0\n", stderr: "" }),
+    });
+    expect(version).toBe("1.1.0");
+  });
+
+  test("resolveCfExecutable prefers PATH and only falls back to repo node_modules inside a dev checkout", async () => {
+    const tmp = await makeTempDir();
+    const fakeBinDir = join(tmp, "bin");
+    const { mkdir, chmod } = await import("node:fs/promises");
+    await mkdir(fakeBinDir, { recursive: true });
+    const fakeCf = join(fakeBinDir, "cf");
+    await writeFile(fakeCf, "#!/bin/sh\necho 1.1.0\n");
+    await chmod(fakeCf, 0o755);
+
+    expect(resolveCfExecutable(REPO_ROOT, { PATH: fakeBinDir })).toBe(fakeCf);
+    expect(resolveCfExecutable(tmp, { PATH: "" })).toBe("cf");
+    expect(resolveCfExecutable(REPO_ROOT, { PATH: "" })).toBe(join(REPO_ROOT, "node_modules", ".bin", "cf"));
+  });
+
+  test("runSetup runs checkPrerequisite before client creation and skips it on --help", async () => {
+    let checks = 0;
+    const helpCode = await runSetup(["--help"], {
+      checkPrerequisite: async () => {
+        checks++;
+        return "1.1.0";
+      },
+      log: () => {},
+      errorLog: () => {},
+    });
+    expect(helpCode).toBe(0);
+    expect(checks).toBe(0);
+
+    const errors: string[] = [];
+    const failCode = await runSetup(["--prefix", "my-pod", "--dry-run"], {
+      checkPrerequisite: async () => {
+        checks++;
+        throw new Error("`cf` was not found on PATH. Install with npm install -g cf");
+      },
+      log: () => {},
+      errorLog: (msg) => errors.push(msg),
+    });
+    expect(failCode).toBe(1);
+    expect(checks).toBe(1);
+    expect(errors.join("\n")).toContain("npm install -g cf");
   });
 });

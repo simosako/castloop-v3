@@ -8,7 +8,7 @@ import { inspectUpload, registerUpload, selectedAsset } from "../src/assets";
 import { readInventory, registerInventory } from "../src/inventory";
 import { claimMedia, completeMedia } from "../src/media-cleanup";
 import { ensureShowPlaceholder } from "../src/objects";
-import { canonicalToml, newGuid, publicationValue, type MetadataV4, type MutationV4 } from "@castloop/domain";
+import { canonicalToml, newGuid, publicationValue, type MetadataV4, type MutationV4 } from "@podaerie/domain";
 import { acceptMutation } from "../src/acceptance";
 import { selectedEpisode, selectedShow } from "../src/versions";
 

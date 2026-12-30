@@ -1,4 +1,4 @@
-import { publicAudioMime } from "@castloop/domain";
+import { publicAudioMime } from "@podaerie/domain";
 const id = "[0-9abcdefghjkmnpqrstvwxyz]{8}";
 const showPath = `s-${id}`;
 const episodePath = `e-${id}`;

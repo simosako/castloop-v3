@@ -1,4 +1,4 @@
-import {expect,test} from "bun:test";
+import {expect,test} from "vitest";
 import {validateDestination, verifyRoutes} from "../src/redirect";
 import {RedirectRule} from "../src/redirect-rule";
 
@@ -67,13 +67,13 @@ test("repair of a completed transfer requires confirmation and a current transfe
   expect(await repairForwardingRule(rule,"Repair",{yes:true},current)).toBe(true);
   expect(await repairForwardingRule(rule,"Repair",{json:true},current)).toBe(false);
   expect(writes).toBe(1);
-  rules[0] = {ref:"castloop_s_01234567",id:"other"};
+  rules[0] = {ref:"podaerie_s_01234567",id:"other"};
   await expect(repairForwardingRule(rule,"Repair",{yes:true},current)).rejects.toThrow("Conflicting");
   expect(writes).toBe(1);
 });
 
 test("custom-domain redirects use the administrator token unless explicitly overridden", async () => {
-  const keys = ["CLOUDFLARE_API_TOKEN", "CASTLOOP_REDIRECT_API_TOKEN", "ZONE_PURGE_TOKEN"];
+  const keys = ["CLOUDFLARE_API_TOKEN", "PODAERIE_REDIRECT_API_TOKEN", "ZONE_PURGE_TOKEN"];
   const saved = keys.map(key => process.env[key]);
   const headers: (string | null)[] = [];
   const rule = () => new RedirectRule("s-01234567","old.example.org",destination,"a".repeat(32),undefined,async (_,init) => {
@@ -81,15 +81,15 @@ test("custom-domain redirects use the administrator token unless explicitly over
     return Response.json({success:true,result:{id:"set",rules:[]}});
   });
   try {
-    delete process.env.CASTLOOP_REDIRECT_API_TOKEN;
+    delete process.env.PODAERIE_REDIRECT_API_TOKEN;
     delete process.env.CLOUDFLARE_API_TOKEN;
     process.env.ZONE_PURGE_TOKEN = "worker";
     expect(rule).toThrow("CLOUDFLARE_API_TOKEN");
     process.env.CLOUDFLARE_API_TOKEN = "admin";
     await rule().inspect();
-    process.env.CASTLOOP_REDIRECT_API_TOKEN = "dedicated";
+    process.env.PODAERIE_REDIRECT_API_TOKEN = "dedicated";
     await rule().inspect();
-    process.env.CASTLOOP_REDIRECT_API_TOKEN = "";
+    process.env.PODAERIE_REDIRECT_API_TOKEN = "";
     expect(rule).toThrow("CLOUDFLARE_API_TOKEN");
     expect(headers).toEqual(["Bearer admin","Bearer dedicated"]);
   } finally {

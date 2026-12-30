@@ -1,4 +1,4 @@
-import { objectRefSchema, showIdPattern, type ObjectRef } from "@castloop/domain";
+import { objectRefSchema, showIdPattern, type ObjectRef } from "@podaerie/domain";
 import { IdentityConflict } from "./storage";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

@@ -1,4 +1,4 @@
-import { objectRefSchema, type ObjectRef } from "@castloop/domain";
+import { objectRefSchema, type ObjectRef } from "@podaerie/domain";
 import { assertSourceOwnership, SourceIdentityError, type SourceOwner } from "./source-ownership";
 export { assertSourceOwnership, SourceIdentityError } from "./source-ownership";
 export { copyMediaObject } from "./copy";

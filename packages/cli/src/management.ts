@@ -2,9 +2,10 @@ import { recoveryCommand } from "./restore";
 import type { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { MANAGEMENT_PROTOCOL, episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
   MAX_REQUEST_BYTES, oversizedToml, previewV4Schema, previewResponseSchema, metadataV4Schema, parseToml, stringifyToml, episodeSchema,
-  showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@castloop/domain";
+  showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@podaerie/domain";
 import { detail, managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
 import { credentialsDirectory, feedUrlFor, readConfig, readSecrets, resolveDeliveryBase } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
@@ -62,7 +63,7 @@ export async function finishSubmission(root: string, origin: string, token: stri
 }
 
 export function localRecovery(result: SubmissionResult) {
-  return `castloop operation ${result.acceptance === "unchanged" ? "abandon" : "retry"} ${result.operation_id}`;
+  return `podaerie operation ${result.acceptance === "unchanged" ? "abandon" : "retry"} ${result.operation_id}`;
 }
 
 export function printSubmission(result: SubmissionResult, local: Awaited<ReturnType<typeof finishSubmission>>) {
@@ -94,7 +95,7 @@ function withDate(row: EpisodeSummary) {
 function printShow(info: {show_id: string; publish: boolean; restore_hold: boolean; withdrawal: string | null}) {
   console.log(`${info.show_id}  ${info.publish ? "enabled" : "unpublished"}${info.restore_hold ? " (restore hold)" : ""}`);
   if (info.withdrawal && info.withdrawal !== "applied")
-    console.error(`Withdrawal ${info.withdrawal}. Content may remain accessible. Run castloop check --show ${info.show_id} and recover if needed.`);
+    console.error(`Withdrawal ${info.withdrawal}. Content may remain accessible. Run podaerie check --show ${info.show_id} and recover if needed.`);
 }
 
 function numberOption(value?: string) {
@@ -125,7 +126,7 @@ async function list(origin: string, token: string, show: string, opts: Options) 
 async function description(opts: Options) {
   if (opts.descriptionFile === undefined) return opts.description;
   if (opts.description !== undefined) throw new UsageError("Choose --description or --description-file");
-  return opts.descriptionFile === "-" ? Bun.stdin.text() : readFile(opts.descriptionFile, "utf8");
+  return opts.descriptionFile === "-" ? text(process.stdin) : readFile(opts.descriptionFile, "utf8");
 }
 
 function dateInput(value: string) {
@@ -143,7 +144,7 @@ export function printFailure(command: string, error: unknown, json: boolean, ope
     error instanceof RejectedOperationError ? error.status === 409 ? 3 : [400,413].includes(error.status) ? 2 : 1 :
     error instanceof UsageError || error instanceof RangeError || (error instanceof Error && error.name === "ZodError") ? 2 : 1;
   const next = error instanceof UncertainOperationError && operationId ?
-    message.includes("displaced") ? "Inspect current metadata and pull" : "castloop operation retry " + operationId : null;
+    message.includes("displaced") ? "Inspect current metadata and pull" : "podaerie operation retry " + operationId : null;
   if (json) console.log(JSON.stringify({ version: 1, command, data: operationId ? { operation_id: operationId } : null,
     issues: [{ code, message, path: "", severity: "error" }], next_action: next, exit_code: exit }));
   else console.error(message, next ?? "");
@@ -293,7 +294,7 @@ async function manage(action: string, explicitShow: string | undefined, episode:
         await recoveryCommand(show,"recover",{yes:true,json:opts.json,approved:{...preview.rebuild, revision:result.accepted_revision}});
         result.delivery = "applied";
       } catch (error) {
-        throw Error(`Publication accepted, rebuild interrupted. Run castloop recover ${show} --rebuild. ${String(error)}`);
+        throw Error(`Publication accepted, rebuild interrupted. Run podaerie recover ${show} --rebuild. ${String(error)}`);
       }
     }
     const validation = result.acceptance === "unchanged" ? [] : result.validation_issues;
@@ -301,7 +302,7 @@ async function manage(action: string, explicitShow: string | undefined, episode:
       result.acceptance !== "unchanged" && ["pending", "failed", "blocked"].includes(result.delivery) ? 1 : 0;
     const next = issue ? localRecovery(result) :
       result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(show) :
-      local_refresh === "skipped" ? "castloop pull --show " + show : exit ? "castloop check --show " + show : null;
+      local_refresh === "skipped" ? "podaerie pull --show " + show : exit ? "podaerie check --show " + show : null;
     if (!opts.json) {
       printSubmission(result, local);
       if (publishFeedUrl && !issue && !exit) console.log("Feed URL:", publishFeedUrl);

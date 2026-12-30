@@ -1,4 +1,4 @@
-import { MANAGEMENT_PROTOCOL, showIdPattern, holdV4Schema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, showIdPattern, holdV4Schema } from "@podaerie/domain";
 import { managementRequest, requireGuards } from "./api";
 import { readConfig, readSecrets, credentialsDirectory } from "./config";
 import { confirmAction, CancelledOperation } from "./operations";
@@ -55,7 +55,7 @@ export async function recoveryCommand(explicitShow: string | undefined, mode: "r
       // A successful ctx.abort disconnects this RPC. Never replay a rewind.
       const after = await status();
       if (after.hold_id && after.hold_id !== before.hold_id && after.outcome === "applied") return report(after);
-      throw Error(`Rewind unconfirmed. Run castloop restore ${show} --status before retrying. ${String(error)}`);
+      throw Error(`Rewind unconfirmed. Run podaerie restore ${show} --status before retrying. ${String(error)}`);
     }
   }
   const hold = holdV4Schema.parse(mode === "recover" ? await post(mode, { action: "current" }) : await status());

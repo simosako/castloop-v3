@@ -1,5 +1,6 @@
 import type { Command } from "commander";
-import { MANAGEMENT_PROTOCOL, configuredHttpsOrigin, readImportFeed, redirectStatusSchema, showIdPattern } from "@castloop/domain";
+import { setTimeout as delay } from "node:timers/promises";
+import { MANAGEMENT_PROTOCOL, configuredHttpsOrigin, readImportFeed, redirectStatusSchema, showIdPattern } from "@podaerie/domain";
 import { managementRequest, requireGuards } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { limits, publicResponse, type Transport, type Resolver } from "./download";
@@ -50,7 +51,7 @@ export async function verifyRoutes(aliases:string[],destination:string|null,offl
         break;
       }
       if (Date.now() >= deadline) throw Error(`Routing mismatch at ${url} (HTTP ${response.status}, Location ${location ?? "absent"}). Inspect redirect-status and retry.`);
-      await Bun.sleep(1000);
+      await delay(1000);
     }
   }
   return observed;
@@ -108,7 +109,7 @@ async function redirect(action:Action,explicitShow:string|undefined,raw:string|u
     const destination = raw ? new URL(raw).href : state.destination;
     if (action==="start" && state.destination && state.destination!==destination) throw Error("A different transfer is active");
     const rule = delivery!==workers && destination ? new RedirectRule(show,new URL(delivery).hostname,destination) : null;
-    if (rule && state.rule_ref && state.rule_ref!=="castloop_"+show.replace("-","_")) throw Error("Rule ownership mismatch");
+    if (rule && state.rule_ref && state.rule_ref!=="podaerie_"+show.replace("-","_")) throw Error("Rule ownership mismatch");
     const warnings = state.drafts ? [state.drafts+" draft or unpublished Episodes are absent from public RSS."] : [];
     const done = !state.pending && (action==="start" && state.state==="forwarding" || action==="finish" && state.state==="stopped" ||
       action==="cancel" && state.state==="normal" && state.operation_id);
@@ -154,7 +155,7 @@ async function redirect(action:Action,explicitShow:string|undefined,raw:string|u
     const forwarding = state.pending!=="cancel" && !retired && (state.pending==="start" || state.state==="forwarding" || state.state==="finishing");
     if (rule && !!(await rule.inspect()).found!==forwarding) {
       if (state.state === "forwarding" && !state.pending)
-        state.next_action = `Run castloop show redirect ${show} ${destination} to restore the missing rule`;
+        state.next_action = `Run podaerie show redirect ${show} ${destination} to restore the missing rule`;
       throw Error("Zone rule differs from transfer state. " + (state.next_action ?? "Inspect the zone."));
     }
     const observed = await verifyRoutes(aliases,forwarding ? state.destination : null,!!retired,fetch,changing || repaired);
@@ -173,7 +174,7 @@ async function redirect(action:Action,explicitShow:string|undefined,raw:string|u
       console.log(show,state.state,state.destination ?? "", "revision",state.revision);
       for (const route of observed) console.log(route.url,route.status,route.location ?? "");
       if (state.next_action) console.log(state.next_action);
-      if (action==="finish") console.log("Run castloop pull before editing the stopped Show.");
+      if (action==="finish") console.log("Run podaerie pull before editing the stopped Show.");
     }
   } catch(error) {
     if (state && opts.json) {

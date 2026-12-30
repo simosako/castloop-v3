@@ -1,6 +1,6 @@
-# Agent Guide for castloop
+# Agent Guide for PodAerie
 
-castloop hosts podcasts in the administrator's Cloudflare account. Administrators use the standalone CLI to edit and publish shows; listeners retrieve feeds and episodes.
+PodAerie (formerly Castloop) hosts podcasts in the administrator's Cloudflare account. Administrators use the Node.js CLI (`podaerie` / `podae`, published on npm as `podaerie`) to deploy, edit, and publish shows; listeners retrieve feeds and episodes.
 
 ## Development and release decisions
 
@@ -20,7 +20,8 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 
 ## Cloudflare operations
 - Use the `cf` CLI for Cloudflare operations. See the [Cloudflare CLI documentation](https://developers.cloudflare.com/cf/).
-- For a disposable end-to-end Cloudflare check, follow the [automated live test instructions](docs/verification.md#automated-cloudflare-test) and run `bun run test:live`. This creates real resources and briefly publishes test media.
+- Keep `cf` and `wrangler` strictly outside published runtime `dependencies`, `optionalDependencies`, and `peerDependencies`; users install `cf` globally themselves (`npm install -g cf`).
+- For a disposable end-to-end Cloudflare check, follow the [automated live test instructions](docs/verification.md#automated-cloudflare-test) and run `npm run test:live`. This creates real resources and briefly publishes test media.
 
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.
@@ -29,15 +30,15 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Put design reviews and Goldfish review reports in `docs/designs/reviews/`. See the [CLI management reviews](docs/designs/reviews/cli-management/) for the extension.
 - Put EGM brainstorming, alternatives, decision history and other working notes in `docs/designs/working-notes/`. Preserve useful history, but label superseded proposals clearly and link to the authoritative design.
 - See [delivery domains](docs/delivery-domains.md) and the [Japanese guide](docs/delivery-domains_ja.md) for workers.dev and R2 custom-domain differences.
-- See the [host transfer guide](docs/migration-and-restore.md) and [migration tests](docs/verification.md#podcast-migration). Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within Castloop. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
+- See the [host transfer guide](docs/migration-and-restore.md) and [migration tests](docs/verification.md#podcast-migration). Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within PodAerie. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
 - Use the [approved CLI management design](docs/designs/cli-management.md) for the CLI extension for people and agents. It takes precedence over the MVP design where the extension changes behavior. Keep the [concepts brief](docs/designs/working-notes/cli-management/concepts_brief.md) as decision history.
 - See the [release notes](docs/release-notes.md) for release details and the [recovery guide](docs/migration-and-restore.md) for operating instructions.
 - Use the [approved SQLite metadata design](docs/designs/metadata-storage.md) for schema 2, protocol 2, media verification, Show discovery and PITR. It supersedes conflicting storage and recovery rules in the MVP and CLI designs.
 - Use the [approved Episode metadata design](docs/designs/episode-metadata.md) for the v0.5.0 changes to credits, artwork, import diagnostics, protocol 4 and storage schema 4. See the [review decisions](docs/designs/reviews/episode-metadata/goldfish_review_report.md).
 - When moving or adding documentation, update relative Markdown links and this guide so agents can find the current source of truth.
 
-- Use the lifecycle agent skills for Castloop workflows:
-  - [castloop-setup](skills/castloop-setup/SKILL.md) for initial Cloudflare deployment (`bun run setup`) and Worker updates (`--update`).
-  - [castloop-onboarding](skills/castloop-onboarding/SKILL.md) for creating a new Show and publishing the first Episode.
-  - [castloop-migrate](skills/castloop-migrate/SKILL.md) for RSS import, warning triage, upload verification and host transfer.
-  - [castloop](skills/castloop/SKILL.md) for day-2 Show/Episode operations, schedules and recovery through the CLI.
+- Use the lifecycle agent skills for PodAerie workflows:
+  - [podaerie-setup](skills/podaerie-setup/SKILL.md) for initial Cloudflare deployment (`podaerie setup`) and Worker updates (`--update`).
+  - [podaerie-onboarding](skills/podaerie-onboarding/SKILL.md) for creating a new Show and publishing the first Episode.
+  - [podaerie-migrate](skills/podaerie-migrate/SKILL.md) for RSS import, warning triage, upload verification and host transfer.
+  - [podaerie](skills/podaerie/SKILL.md) for day-2 Show/Episode operations, schedules and recovery through the CLI.

@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { ShowDO } from "../src";
 import { selectedShow, selectedEpisode } from "../src/versions";
-import { newGuid, audioFilename, type AudioMime } from "@castloop/domain";
+import { newGuid, audioFilename, type AudioMime } from "@podaerie/domain";
 export const id = "s-01234567",
   ep = "e-01234567";
 export const base = (expected_revision: number) => ({

@@ -1,27 +1,27 @@
 import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MANAGEMENT_PROTOCOL, mutationV4Schema, episodeIdPattern, newId, operationFingerprint, showIdPattern, showSchema, parseToml, type MutationV4 as Operation } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, mutationV4Schema, episodeIdPattern, newId, operationFingerprint, showIdPattern, showSchema, parseToml, type MutationV4 as Operation } from "@podaerie/domain";
 import { episodeTemplate, showTemplate } from "./templates";
 import { MAX_OPERATION_BYTES, operationBody, type RejectedOperationError } from "./api";
 import { UsageError } from "./errors";
 
 async function assertWorkspace(root: string): Promise<void> {
-  try { await readFile(join(root, ".castloop", "config.toml")); }
-  catch { throw new Error("Workspace not initialized; run castloop init first"); }
+  try { await readFile(join(root, ".podaerie", "config.toml")); }
+  catch { throw new Error("Workspace not initialized; run podaerie init first"); }
 }
 
 export async function initWorkspace(root: string): Promise<void> {
-  const dir = join(root, ".castloop");
+  const dir = join(root, ".podaerie");
   await mkdir(dir, { recursive: true });
   if ((await readdir(dir)).some(name => name !== "import")) throw new Error("Workspace already exists");
-  await writeFile(join(root, ".castloop", "config.toml"), "# Nonsecret installation configuration\n", { flag: "wx" });
-  await writeFile(join(root, ".castloop", "state.json"), '{"version":1,"shows":{}}\n', { flag: "wx" });
+  await writeFile(join(root, ".podaerie", "config.toml"), "# Nonsecret installation configuration\n", { flag: "wx" });
+  await writeFile(join(root, ".podaerie", "state.json"), '{"version":1,"shows":{}}\n', { flag: "wx" });
 }
 
 /** IDs remain reserved even if their local directories were removed. */
 export async function reservedDraftIds(root: string, showId?: string): Promise<Set<string>> {
-  const raw: unknown = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+  const raw: unknown = JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8"));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid workspace state");
   const state = raw as Record<string, unknown>;
   if (state.version !== 1 || !state.shows || typeof state.shows !== "object" || Array.isArray(state.shows)) throw new Error("Invalid workspace state");
@@ -38,7 +38,7 @@ export async function reservedDraftIds(root: string, showId?: string): Promise<S
     }
   }
   let files: string[];
-  try { files = await readdir(join(root, ".castloop", "pending")); }
+  try { files = await readdir(join(root, ".podaerie", "pending")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; files = []; }
   for (const filename of files) {
     const id = filename.endsWith(".json") ? filename.slice(0, -5) : "";
@@ -69,7 +69,7 @@ export async function resolveWorkspaceShows(root: string): Promise<string[]> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   try {
-    const raw: unknown = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+    const raw: unknown = JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8"));
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       const state = raw as { version?: unknown; shows?: Record<string, { files?: Record<string, { deleted?: unknown }> }> };
       if (state.version === 1 && state.shows && typeof state.shows === "object") {
@@ -92,7 +92,7 @@ export async function resolveShowId(root: string, explicitShow?: string): Promis
   const shows = await resolveWorkspaceShows(root);
   if (shows.length === 1) return shows[0]!;
   if (shows.length === 0) {
-    throw new UsageError("No Show found in workspace; specify <show> or run castloop show new / castloop show create / castloop pull");
+    throw new UsageError("No Show found in workspace; specify <show> or run podaerie show new / podaerie show create / podaerie pull");
   }
   throw new UsageError(`Multiple Shows found in workspace (${shows.join(", ")}); specify <show>`);
 }
@@ -180,7 +180,7 @@ export async function savePendingOperation(root: string, showId: string, raw: Op
   const receipt: PendingOperation = {...common,version:2,operation};
   const serialized = `${JSON.stringify(receipt)}\n`;
   if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw new UsageError("Pending operation is too large");
-  const directory = join(root, ".castloop", "pending");
+  const directory = join(root, ".podaerie", "pending");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, `${operation.operation_id}.json`);
   const temp = `${path}.${crypto.randomUUID()}.tmp`;
@@ -203,7 +203,7 @@ export async function readPendingOperation(root:string,operationId:string,versio
 
 async function readReceipt(root: string, operationId: string): Promise<PendingOperation> {
   if (!uuidPattern.test(operationId)) throw new UsageError("Invalid operation ID");
-  const bytes = await readFile(join(root, ".castloop", "pending", `${operationId}.json`));
+  const bytes = await readFile(join(root, ".podaerie", "pending", `${operationId}.json`));
   if (bytes.length > MAX_RECEIPT_BYTES) throw new Error("Pending operation is too large");
   const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid pending operation");
@@ -222,27 +222,27 @@ async function readReceipt(root: string, operationId: string): Promise<PendingOp
 export async function assertNoPendingOperations(root: string, showIds: readonly string[]): Promise<void> {
   if (!showIds.length) return;
   let files: string[];
-  try { files = await readdir(join(root, ".castloop", "pending")); }
+  try { files = await readdir(join(root, ".podaerie", "pending")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   for (const name of files.sort()) {
     if (!name.endsWith(".json")) continue;
     const id = name.slice(0, -5);
     if (!uuidPattern.test(id)) continue; // Other receipt types have their own prefix.
     const receipt = await readReceipt(root, id);
-    if (showIds.includes(receipt.show_id)) throw new Error(`Show ${receipt.show_id} has an unresolved operation; run castloop operation retry ${id} before pushing`);
+    if (showIds.includes(receipt.show_id)) throw new Error(`Show ${receipt.show_id} has an unresolved operation; run podaerie operation retry ${id} before pushing`);
   }
 }
 
 export async function removePendingOperation(root: string, operationId: string): Promise<void> {
   await readReceipt(root, operationId);
-  await unlink(join(root, ".castloop", "pending", `${operationId}.json`));
+  await unlink(join(root, ".podaerie", "pending", `${operationId}.json`));
 }
 
 /** Explicitly stop retrying without destroying the only copy of the request. */
 export async function abandonPendingOperation(root: string, operationId: string): Promise<PendingOperation> {
   const receipt = await readPendingOperation(root, operationId);
-  const source = join(root, ".castloop", "pending", `${operationId}.json`);
-  const directory = join(root, ".castloop", "abandoned"), target = join(directory, `${operationId}.json`);
+  const source = join(root, ".podaerie", "pending", `${operationId}.json`);
+  const directory = join(root, ".podaerie", "abandoned"), target = join(directory, `${operationId}.json`);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   try { await link(source, target); }
   catch (error) {

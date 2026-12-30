@@ -1,6 +1,9 @@
 import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { open, unlink } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { UsageError } from "./errors";
 
 export const limits = { rss: 16 * 2**20, cover: 20 * 2**20, audio: 2**30, total: 64 * 2**30 };
@@ -23,12 +26,44 @@ export function publicAddress(ip: string): boolean {
 }
 
 const resolve: Resolver = async host => (await lookup(host, { all: true, family: 0 })).map(r => r.address);
-const connect: Transport = (url, address) => {
-  const pinned = new URL(url);
-  pinned.hostname = isIP(address) === 6 ? "[" + address + "]" : address;
-  return fetch(pinned, { headers: { Host: url.host }, tls: { serverName: url.hostname.replace(/^\[|\]$/g,"") },
-    proxy: false, redirect: "manual", keepalive: false, signal: AbortSignal.timeout(30 * 60 * 1000) });
-};
+const connect: Transport = (url, address) => new Promise((resolveResponse, reject) => {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(address);
+  const reqFn = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const req = reqFn({
+    protocol: url.protocol,
+    hostname: host,
+    port: url.port || undefined,
+    path: url.pathname + url.search,
+    method: "GET",
+    agent: false,
+    signal: AbortSignal.timeout(30 * 60 * 1000),
+    ...(url.protocol === "https:" ? { servername: isIP(host) ? undefined : host } : {}),
+    lookup: (_hostname, options, cb) => {
+      if (options && typeof options === "object" && options.all) {
+        (cb as (err: NodeJS.ErrnoException | null, addresses: { address: string; family: number }[]) => void)(null, [{ address, family }]);
+      } else {
+        (cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(null, address, family);
+      }
+    },
+  }, (res) => {
+    const status = res.statusCode ?? 500;
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(res.headers)) {
+      if (value === undefined) continue;
+      if (Array.isArray(value)) {
+        for (const item of value) headers.append(key, item);
+      } else {
+        headers.set(key, value);
+      }
+    }
+    const noBody = status === 204 || status === 205 || status === 304;
+    if (noBody) res.resume();
+    resolveResponse(new Response(noBody ? null : Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers }));
+  });
+  req.on("error", reject);
+  req.end();
+});
 
 export async function publicResponse(source: string, transport = connect, resolver = resolve, check?: (url: URL) => void) {
   if (!URL.canParse(source)) throw new UsageError("Expected an absolute RSS or media URL");

@@ -1,6 +1,6 @@
 import { assetRecord, discoverAsset, type AssetRow } from "./assets";
 import { mediaOwner } from "./source-ownership";
-import { MANAGEMENT_PROTOCOL, reservedShowKey, objectRefSchema, showIdPattern, type ObjectRef } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, reservedShowKey, objectRefSchema, showIdPattern, type ObjectRef } from "@podaerie/domain";
 import { IdentityConflict } from "./storage";
 
 /** Inspect unregistered objects without selecting or publishing any source. */

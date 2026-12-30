@@ -1,6 +1,6 @@
 import { selectedAsset } from "./assets";
 import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, episodeIdPattern, showIdPattern, snapshotV4Schema, canonicalToml, episodeSchema, publicationText, publicationValue, sha256Text, showSchema,
-  type Episode, type Show } from "@castloop/domain";
+  type Episode, type Show } from "@podaerie/domain";
 
 import { IdentityConflict, SnapshotChanged, SnapshotNotFound } from "./storage";
 

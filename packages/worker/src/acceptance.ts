@@ -1,7 +1,7 @@
 import { largePublication } from "./candidate";
 import { MANAGEMENT_PROTOCOL, MAX_REQUEST_BYTES, checkEpisodeReadiness, checkShowReadiness, configuredHttpsOrigin, metadataResultV4Schema,
   mutationV4Schema, operationFingerprint, parseMetadata, resolveRelease, showIdPattern,
-  type Episode, type EpisodeStatus, type MutationV4, type ReadinessIssue, type Show } from "@castloop/domain";
+  type Episode, type EpisodeStatus, type MutationV4, type ReadinessIssue, type Show } from "@podaerie/domain";
 import { inspectUpload, registerUpload, selectedAsset } from "./assets";
 import { ensureShowPlaceholder } from "./objects";
 import { checkEpisodeCreations, checkSerialTransition, MissingConsent, releaseDecision, selectTarget,

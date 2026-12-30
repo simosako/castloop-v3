@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { episodeSchema, newGuid, newId, parseToml, showSchema, stringifyToml, Temporal } from "../src";
 
 describe("metadata acceptance", () => {

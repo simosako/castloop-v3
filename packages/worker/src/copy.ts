@@ -1,6 +1,6 @@
-import { publicAudioMime } from "@castloop/domain";
-import { episodeIdPattern, showIdPattern } from "@castloop/domain/identity";
-import { objectRefSchema, type ObjectRef } from "@castloop/domain/contracts";
+import { publicAudioMime } from "@podaerie/domain";
+import { episodeIdPattern, showIdPattern } from "@podaerie/domain/identity";
+import { objectRefSchema, type ObjectRef } from "@podaerie/domain/contracts";
 import { AwsClient } from "aws4fetch";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { assertSourceOwnership } from "./source-ownership";
@@ -9,7 +9,7 @@ export interface CopyConfiguration { accountId: string; sourceBucket: string; de
 const encodeKey = (key: string) => key.split("/").map(part => encodeURIComponent(part)).join("/");
 
 /** Promote one selected media object via a conditional R2-side CopyObject request. */
-export async function copyMediaObject(config: CopyConfiguration, source: ObjectRef, targetKey: string, mime: import("@castloop/domain").AudioMime | "image/jpeg" | "image/png", transport: (request: Request) => Promise<Response> = request => fetch(request), signer?: AwsClient): Promise<void> {
+export async function copyMediaObject(config: CopyConfiguration, source: ObjectRef, targetKey: string, mime: import("@podaerie/domain").AudioMime | "image/jpeg" | "image/png", transport: (request: Request) => Promise<Response> = request => fetch(request), signer?: AwsClient): Promise<void> {
   objectRefSchema.parse(source);
   if (!/^[a-f0-9]{32}$/.test(config.accountId) || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.sourceBucket) ||
     !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.deliveryBucket) || !config.accessKeyId || !config.secretAccessKey) throw new Error("R2 copy credentials or bucket configuration are invalid");

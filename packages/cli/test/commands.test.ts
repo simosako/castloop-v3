@@ -1,13 +1,17 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { chmod, mkdir, stat, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { initWorkspace, newEpisode, newShow, savePendingOperation } from "../src/workspace";
 import { setConfigValue, setSecret } from "../src/config";
 import { recordAcceptedOperation } from "../src/metadata";
-import type { MutationV4 as Operation } from "@castloop/domain";
+import type { MutationV4 as Operation } from "@podaerie/domain";
 import { PNG } from "pngjs";
+import { serveFetch, spawnCapture, spawnLive } from "./helpers";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 function hashes(input:unknown) {
   const op=input as Extract<Operation,{action:"metadata.batch"}>;
@@ -23,14 +27,13 @@ function info(show_id:string,revision:number,episode_id?:string,toml="source",in
     {...base,next_reservation:null,counts:{draft:0,unpublished:0,scheduled:0,publishing:0,published:0,error:0}});
 }
 
-const binary = resolve(import.meta.dir, "../../../dist/castloop");
-const adminEnv = { CASTLOOP_ADMIN_TOKEN: "admin-test" };
-const uploadEnv = { ...adminEnv, CASTLOOP_CLI_R2_ACCESS_KEY_ID: "test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "test" };
+const cliBundle = resolve(TEST_DIR, "../../../dist/podaerie.mjs");
+const adminEnv = { PODAERIE_ADMIN_TOKEN: "admin-test" };
+const uploadEnv = { ...adminEnv, PODAERIE_CLI_R2_ACCESS_KEY_ID: "test", PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "test" };
 
 async function runCli(root: string, credentials: Record<string, string>, ...args: string[]) {
-  const env = { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...credentials };
-  const child = Bun.spawn([binary, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env });
-  const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "config"), ...credentials };
+  const { code, stdout: output, stderr: error } = await spawnCapture(process.execPath, [cliBundle, ...args], { cwd: root, env });
   return { code, output, error };
 }
 
@@ -39,11 +42,11 @@ function cliCommand(root: string, credentials: Record<string, string>, ...comman
 }
 
 test("CLI reports usage errors and refuses to overwrite workspace configuration", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-usage-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-usage-"));
   const run = cliCommand(root, {});
   try {
     expect((await run("--help")).code).toBe(0);
-    expect(await run("--version")).toMatchObject({ code: 0, output: "0.6.0\n" });
+    expect(await run("--version")).toMatchObject({ code: 0, output: "0.7.0\n" });
     const missing = await run("episode", "info");
     expect(missing.code).toBe(2);
     expect(missing.error.match(/missing required argument/g)).toHaveLength(1);
@@ -52,7 +55,7 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
     expect(missingShow.error).toContain("No Show found in workspace");
     expect((await run("no-such-command")).code).toBe(2);
     expect((await run("init")).code).toBe(0);
-    const config = join(root, ".castloop/config.toml");
+    const config = join(root, ".podaerie/config.toml");
     await writeFile(config, "# user configuration");
     expect((await run("init")).code).not.toBe(0);
     expect(await readFile(config, "utf8")).toBe("# user configuration");
@@ -68,19 +71,19 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
       expect({ code: result.code, reported: JSON.parse(result.output).exit_code }).toEqual({ code: 2, reported: 2 });
     }
     const truncated = join(root, "truncated.mp3");
-    await writeFile(truncated, (await readFile(join(import.meta.dir, "fixture.mp3"))).subarray(0, 800));
+    await writeFile(truncated, (await readFile(join(TEST_DIR, "fixture.mp3"))).subarray(0, 800));
     const shortAudio = await run("episode", "upload-audio", "s-01234567", "e-01234567", truncated, "--json");
     expect({ code: shortAudio.code, body: JSON.parse(shortAudio.output) }).toMatchObject({ code: 2, body: { exit_code: 2, acceptance: "not_submitted", error: { message: expect.stringContaining("MP3 is truncated") } } });
     const absent = await run("episode", "upload-audio", "s-01234567", "e-01234567", join(root, "missing.mp3"), "--json");
     expect({ code: absent.code, reported: JSON.parse(absent.output).exit_code }).toEqual({ code: 1, reported: 1 });
     expect((await run("check", "--show", "s-01234567")).code).toBe(1);
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 15000);
+}, 30000);
 
 test("push rejects any malformed TOML before uploading or normalizing another Show", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-push-preflight-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-push-preflight-"));
   let requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response(null, { status: 500 }); } });
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch() { requests++; return new Response(null, { status: 500 }); } });
   try {
     await initWorkspace(root);
     const first = await newShow(root), second = await newShow(root);
@@ -107,11 +110,11 @@ test("push rejects any malformed TOML before uploading or normalizing another Sh
 });
 
 test("standalone push retains and replays the exact intent after an uncertain response", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-push-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-push-command-"));
   let stored: Uint8Array<ArrayBuffer> | undefined;
   let sha = "";
   const requests: unknown[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -142,7 +145,7 @@ test("standalone push retains and replays the exact intent after an uncertain re
     const first = await run("push", "--show", showId, "--json");
     expect(first.code).toBe(1);
     expect(first.error).toBe("");
-    const [receipt] = await readdir(join(root, ".castloop", "pending"));
+    const [receipt] = await readdir(join(root, ".podaerie", "pending"));
     expect(receipt).toMatch(/\.json$/);
     const id = receipt!.slice(0, -5);
     expect(JSON.parse(first.output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, operation_id: id, acceptance: "unknown", receipt_retained: true }] });
@@ -155,7 +158,7 @@ test("standalone push retains and replays the exact intent after an uncertain re
     expect(uncertain.error).toBe("");
     expect(JSON.parse(uncertain.output)).toMatchObject({ version: 1, show_id: showId, operation_id: id, acceptance: "unknown", receipt_retained: true, exit_code: 1 });
     expect(JSON.parse(uncertain.output).error.message).toContain("pull");
-    expect(await readdir(join(root, ".castloop", "pending"))).toContain(receipt!);
+    expect(await readdir(join(root, ".podaerie", "pending"))).toContain(receipt!);
     const retry = await run("operation", "retry", id, "--json");
     expect(retry.code).toBe(1);
     expect(retry.error).toBe("");
@@ -164,13 +167,13 @@ test("standalone push retains and replays the exact intent after an uncertain re
     expect(requests).toHaveLength(3);
     expect(requests[1]).toEqual(requests[0]);
     expect(requests[2]).toEqual(requests[0]);
-    expect((await readdir(join(root, ".castloop", "pending"))).length).toBe(0);
-    expect(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")).shows[showId].revision).toBe(1);
+    expect((await readdir(join(root, ".podaerie", "pending"))).length).toBe(0);
+    expect(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")).shows[showId].revision).toBe(1);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
 test("abandoning an uncertain operation requires confirmation and retains its local record", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-abandon-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-abandon-command-"));
   try {
     await initWorkspace(root);
     const showId = await newShow(root), operationId = "12345678-1234-4234-8234-123456789abc";
@@ -180,17 +183,17 @@ test("abandoning an uncertain operation requires confirmation and retains its lo
       return { code, body: JSON.parse(output) };
     }
     expect(await run("--json")).toMatchObject({ code: 4, body: { abandoned: false } });
-    expect(await readFile(join(root, ".castloop", "pending", `${operationId}.json`))).toBeDefined();
+    expect(await readFile(join(root, ".podaerie", "pending", `${operationId}.json`))).toBeDefined();
     expect(await run("--json", "--yes")).toMatchObject({ code: 0, body: { operation_id: operationId, show_id: showId, abandoned: true } });
-    expect(JSON.parse(await readFile(join(root, ".castloop", "abandoned", `${operationId}.json`), "utf8"))).toMatchObject({ show_id: showId, operation: { operation_id: operationId } });
-    await expect(readFile(join(root, ".castloop", "pending", `${operationId}.json`))).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(root, ".podaerie", "abandoned", `${operationId}.json`), "utf8"))).toMatchObject({ show_id: showId, operation: { operation_id: operationId } });
+    await expect(readFile(join(root, ".podaerie", "pending", `${operationId}.json`))).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("retry reports accepted but pending withdrawal as incomplete", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-retry-pending-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-retry-pending-"));
   const showId = "s-01234567", operationId = "12345678-1234-4234-8234-123456789abc";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const operation = await request.json() as { operation_id: string };
     return Response.json({ protocol_version: 4, operation_id: operation.operation_id, targets:[],accepted_revision: 2, acceptance: "already_accepted", validation_issues: [], delivery: "pending" });
@@ -201,17 +204,17 @@ test("retry reports accepted but pending withdrawal as incomplete", async () => 
     await savePendingOperation(root, showId, { protocol_version: 4, operation_id: operationId, expected_revision: 1, action: "show.delete", payload: { confirmed: true } });
     const { code, output, error } = await runCli(root, adminEnv, "operation", "retry", operationId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
-    expect(JSON.parse(output)).toMatchObject({ show_id: showId, next_action: `castloop check --show ${showId} --delivery`, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
-    expect(await readdir(join(root, ".castloop", "pending"))).toEqual([]);
+    expect(JSON.parse(output)).toMatchObject({ show_id: showId, next_action: `podaerie check --show ${showId} --delivery`, result: { acceptance: "already_accepted", delivery: "pending" }, exit_code: 1 });
+    expect(await readdir(join(root, ".podaerie", "pending"))).toEqual([]);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves a known rejection when removing its local receipt fails", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-rejected-receipt-"));
-  const pending = join(root, ".castloop", "pending"), objects = new Map<string, { size: number; digest: string }>();
+  const root = await mkdtemp(join(tmpdir(), "podaerie-rejected-receipt-"));
+  const pending = join(root, ".podaerie", "pending"), objects = new Map<string, { size: number; digest: string }>();
   let blockRemoval = true;
   let targetId = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(targetId,1);
@@ -248,10 +251,10 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("preserves
 });
 
 test("reports accepted metadata when a subsequent local baseline update fails", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-accepted-local-failure-"));
-  const statePath = join(root, ".castloop", "state.json");
+  const root = await mkdtemp(join(tmpdir(), "podaerie-accepted-local-failure-"));
+  const statePath = join(root, ".podaerie", "state.json");
   let stored: Uint8Array<ArrayBuffer> | undefined, digest = "", requests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     if (new URL(request.url).pathname.endsWith("/operations")) {
       const operation = await request.json() as { operation_id: string; expected_revision: number };
@@ -270,33 +273,33 @@ test("reports accepted metadata when a subsequent local baseline update fails", 
     const run = cliCommand(root, uploadEnv);
     const first = await run("push", "--show", showId);
     expect(first.code).toBe(1);
-    const [receipt] = await readdir(join(root, ".castloop", "pending"));
+    const [receipt] = await readdir(join(root, ".podaerie", "pending"));
     const id = receipt!.slice(0, -5);
     expect(first.error).toContain(`Operation ${id} was accepted at revision 1; delivery: applied`);
     expect(first.error).toContain("show.title: Required for publication");
-    expect(first.error).toContain(`castloop operation retry ${id}`);
+    expect(first.error).toContain(`podaerie operation retry ${id}`);
     const retryFailure = await run("operation", "retry", id);
     expect(retryFailure.code).toBe(1);
     expect(retryFailure.error).toContain(`Operation ${id} was accepted at revision 1; delivery: applied`);
-    expect(retryFailure.error).toContain(`castloop operation retry ${id}`);
+    expect(retryFailure.error).toContain(`podaerie operation retry ${id}`);
     const retryJson = await run("operation", "retry", id, "--json");
     expect({ code: retryJson.code, body: JSON.parse(retryJson.output) }).toMatchObject({ code: 1, body: { acceptance: "already_accepted", receipt_retained: true, result: { accepted_revision: 1, delivery: "applied" } } });
     await writeFile(statePath, originalState);
     const retry = await run("operation", "retry", id, "--json");
     expect({ code: retry.code, body: JSON.parse(retry.output) }).toMatchObject({ code: 2, body: { result: { acceptance: "already_accepted", accepted_revision: 1 }, baseline_updated: true } });
-    expect((await readdir(join(root, ".castloop", "pending"))).length).toBe(0);
+    expect((await readdir(join(root, ".podaerie", "pending"))).length).toBe(0);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
 test("standalone pull reads inline TOML without accessing S3", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-pull-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-pull-command-"));
   const showId = "s-01234567";
   const source = `schema_version = 1\nid = "${showId}"\npublish = false\n`;
   const sha256 = createHash("sha256").update(source).digest("hex");
   const key = `${showId}/_versions/12345678-1234-4234-8234-123456789abc/show.toml`;
   let s3Requests = 0;
   let snapshotFailure = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname === `/v1/shows/${showId}/snapshot`) {
@@ -336,10 +339,10 @@ test("standalone pull reads inline TOML without accessing S3", async () => {
 });
 
 test("standalone push normalizes a new episode and sends a single metadata batch", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-episode-push-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-episode-push-"));
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   let accepted: { payload: { episodes: { episode_id: string; guid: string; toml:string }[] } } | undefined;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -369,7 +372,7 @@ test("standalone push normalizes a new episode and sends a single metadata batch
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
     const { code, error, output } = await runCli(root, uploadEnv, "push", "--show", showId, "--json");
     expect({ code, error }).toEqual({ code: 1, error: "" });
-    expect(JSON.parse(output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, next_action: `castloop check --show ${showId} --delivery`, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } }],
+    expect(JSON.parse(output)).toMatchObject({ version: 1, exit_code: 1, shows: [{ show_id: showId, next_action: `podaerie check --show ${showId} --delivery`, result: { acceptance: "accepted", accepted_revision: 2, delivery: "pending" } }],
       normalizations: [{ path: episodePath, timezone: "Asia/Tokyo", backup: `${episodePath}.bak` }] });
     expect(accepted?.payload.episodes).toHaveLength(1);
     expect(accepted?.payload.episodes[0]?.episode_id).toBe(episodeId);
@@ -382,10 +385,10 @@ test("standalone push normalizes a new episode and sends a single metadata batch
 });
 
 test("push regenerates only a confirmed new Episode collision and preserves local files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-episode-collision-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-episode-collision-"));
   const objects = new Map<string, { bytes: Uint8Array<ArrayBuffer>; sha256: string }>();
   const sent: { operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string; guid: string }[] } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/operations")) {
@@ -424,13 +427,13 @@ test("push regenerates only a confirmed new Episode collision and preserves loca
 });
 
 test("push recovers an interrupted Episode ID change before reading metadata", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-interrupted-id-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-interrupted-id-"));
   try {
     await initWorkspace(root);
     const show = await newShow(root), episode = await newEpisode(root, show), next = "e-01234567";
     const original = await readFile(join(root, show, episode, "episode.toml"));
     const replacement = Buffer.from(original.toString().replace(episode, next));
-    await writeFile(join(root, ".castloop", "reidentify.json"), JSON.stringify({ version: 1, kind: "episode", showId: show, oldId: episode, newId: next,
+    await writeFile(join(root, ".podaerie", "reidentify.json"), JSON.stringify({ version: 1, kind: "episode", showId: show, oldId: episode, newId: next,
       files: [{ relative: "episode.toml", original: original.toString("base64"), replacement: replacement.toString("base64") }] }));
     await rename(join(root, show, episode), join(root, show, next));
     await writeFile(join(root, show, next, "episode.toml"), replacement);
@@ -442,25 +445,25 @@ test("push recovers an interrupted Episode ID change before reading metadata", a
       expect(blocked.code).toBe(1);
       expect(JSON.parse(blocked.output)).toEqual({ version: 1, command: args.slice(0, 2).join("."), data: null,
         issues: [{ code: "local_recovery_required", message: expect.any(String), severity: "error", path: "" }],
-        next_action: "castloop operation recover-local", exit_code: 1 });
+        next_action: "podaerie operation recover-local", exit_code: 1 });
     }
     expect(await readFile(join(root, show, next, "episode.toml"))).toEqual(replacement);
     const { code, output } = await runCli(root, {}, "push", "--show", show, "--json");
     expect(code).toBe(1); // No remote credentials are configured.
     expect(JSON.parse(output).error.message).toContain("management URL and token");
     expect(await readFile(join(root, show, episode, "episode.toml"))).toEqual(original);
-    await expect(readFile(join(root, ".castloop", "reidentify.json"))).rejects.toThrow();
+    await expect(readFile(join(root, ".podaerie", "reidentify.json"))).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("recover-local restores an interrupted move without contacting a server", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-local-recovery-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-local-recovery-command-"));
   try {
     await initWorkspace(root);
     const show = await newShow(root), episode = await newEpisode(root, show), next = "e-01234567";
     const original = await readFile(join(root, show, episode, "episode.toml"));
     const replacement = Buffer.from(original.toString().replace(episode, next));
-    await writeFile(join(root, ".castloop", "reidentify.json"), JSON.stringify({ version: 1, kind: "episode", showId: show, oldId: episode, newId: next,
+    await writeFile(join(root, ".podaerie", "reidentify.json"), JSON.stringify({ version: 1, kind: "episode", showId: show, oldId: episode, newId: next,
       files: [{ relative: "episode.toml", original: original.toString("base64"), replacement: replacement.toString("base64") }] }));
     await rename(join(root, show, episode), join(root, show, next));
     await writeFile(join(root, show, next, "episode.toml"), replacement);
@@ -472,11 +475,11 @@ test("recover-local restores an interrupted move without contacting a server", a
 });
 
 test("push verifies an occupied Show ID and retries with a new ID and updated Episode", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-show-collision-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-show-collision-"));
   const objects = new Map<string, { size: number; sha256: string }>();
   const sent: { show: string; operation_id: string; expected_revision: number; payload: { episodes: { episode_id: string }[] } }[] = [];
   let oldShow = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(oldShow,2);
@@ -511,14 +514,14 @@ test("push verifies an occupied Show ID and retries with a new ID and updated Ep
 });
 
 test("deletion requires confirmation and reports pending withdrawal", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-delete-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-delete-command-"));
   const showId = "s-01234567";
   const episodeId = "e-01234567";
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let revision = 1;
   let uncertain = false;
   const sent: { operation_id: string; action: string; payload: { confirmed: boolean } }[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     if (request.method==="GET") return info(showId,revision,new URL(request.url).pathname.includes("/episodes/")?episodeId:undefined);
     const operation = await request.json() as { operation_id: string; action: string; payload: { confirmed: boolean } };
@@ -542,8 +545,8 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
     expect(sent[0]).toMatchObject({ action: "episode.delete", payload: { episode_id: episodeId, confirmed: true } });
     const showResult = await run("show", "delete", showId, "--yes");
     expect(showResult.code).toBe(1);
-    expect(showResult.output).toContain(`castloop check --show ${showId} --delivery`);
-    expect(showResult.output).toContain(`castloop recover ${showId}`);
+    expect(showResult.output).toContain(`podaerie check --show ${showId} --delivery`);
+    expect(showResult.output).toContain(`podaerie recover ${showId}`);
     expect(sent[1]).toMatchObject({ action: "show.delete", payload: { confirmed: true } });
     uncertain = true;
     const lost = await run("show", "delete", showId, "--yes", "--json");
@@ -554,7 +557,7 @@ test("deletion requires confirmation and reports pending withdrawal", async () =
 });
 
 test("standalone cover upload validates and selects the accepted logical filename", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-cover-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-cover-command-"));
   const showId = "s-01234567";
   const showBody = `schema_version = 1\nid = "${showId}"\nartwork = "cover.png"\n`;
   const showRef = { key: `${showId}/_versions/12345678-1234-4234-8234-123456789abc/show.toml`, etag: '"show-etag"', size: Buffer.byteLength(showBody), sha256: createHash("sha256").update(showBody).digest("hex") };
@@ -562,7 +565,7 @@ test("standalone cover upload validates and selects the accepted logical filenam
   let coverDigest = "";
   let submitted: { operation_id: string; action: string; payload: { logical_name: string; cover: { key: string } } } | undefined;
   let uncertain = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return info(showId,1,undefined,showBody);
@@ -602,12 +605,12 @@ test("standalone cover upload validates and selects the accepted logical filenam
 });
 
 test("delivery migration and rollback require confirmation and send revision-bound requests", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-delivery-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-delivery-command-"));
   const showId = "s-01234567";
   let submitted: { action: string; expected_revision: number; payload: { target_base: string; confirmed: boolean }; operation_id: string } | undefined;
   let pending: string | null = null;
   let deliveryResult = "applied";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const path = new URL(request.url).pathname;
     if (path.endsWith("/check")) return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 4, issues: [], outcomes: [], cleanup_claims: [],
@@ -642,9 +645,9 @@ test("delivery migration and rollback require confirmation and send revision-bou
 });
 
 test("check displays the publication reason and notification failure", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-check-notification-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-check-notification-"));
   const showId = "s-01234567";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 1, issues: [],
       outcomes: [{ target: "feed", state: "failed", error: { code: "delivery_failed", message: "Feed publication did not complete" }, notification: "failed" }],
@@ -666,7 +669,7 @@ test("check displays the publication reason and notification failure", async () 
 });
 
 test("standalone audio upload validates show and sends checksum-bound media directly before acceptance", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-audio-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-audio-command-"));
   const showId = "s-01234567", episodeId = "e-01234567";
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let audio: Uint8Array | undefined;
@@ -674,7 +677,7 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   let submitted: { action: string; payload: { episode_id: string; audio: { key: string; sha256: string }; facts: { duration_ms: number } } } | undefined;
   let invalidShow = true;
   let origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(showId,1,url.pathname.endsWith("/info")?undefined:episodeId,undefined,invalidShow);
@@ -696,7 +699,7 @@ test("standalone audio upload validates show and sends checksum-bound media dire
   try {
     await initWorkspace(root);
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const file = resolve(import.meta.dir, "fixture.mp3");
+    const file = resolve(TEST_DIR, "fixture.mp3");
     const run = cliCommand(root, uploadEnv, "episode", "upload-audio", showId, episodeId, file);
     expect((await run()).error).toContain("Show is invalid");
     expect(audio).toBeUndefined();
@@ -712,11 +715,11 @@ test("standalone audio upload validates show and sends checksum-bound media dire
 });
 
 test.skipIf(process.platform === "win32")("standalone audio upload reports SIGINT without selecting the interrupted audio", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-audio-signal-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-audio-signal-"));
   const show = "s-01234567", episode = "e-01234567";
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let sendSignal: (() => void) | undefined, signalled = false, accepted = 0, copies = 0, origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info") || url.pathname.includes("/episodes/")) return info(show,1,url.pathname.endsWith("/info")?undefined:episode);
@@ -735,12 +738,12 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
   try {
     await initWorkspace(root);
     for (const [key, value] of [["management_url", server.url.origin], ["r2_endpoint", server.url.origin], ["account_id", "a".repeat(32)], ["management_bucket", "test-bucket"]]) await setConfigValue(root, key!, value!);
-    const fixture = await readFile(resolve(import.meta.dir, "fixture.mp3"));
+    const fixture = await readFile(resolve(TEST_DIR, "fixture.mp3"));
     const bytes = Buffer.alloc(17 * 1024 * 1024); fixture.copy(bytes);
     const path = join(root, "audio.mp3"); await writeFile(path, bytes);
-    const child = Bun.spawn([binary, "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...Bun.env, XDG_CONFIG_HOME: join(root, "config"), ...uploadEnv } });
+    const { child, exited } = spawnLive(process.execPath, [cliBundle, "episode", "upload-audio", show, episode, path, "--json"], { cwd: root, env: { ...process.env, XDG_CONFIG_HOME: join(root, "config"), ...uploadEnv } });
     sendSignal = () => { child.kill("SIGINT"); };
-    const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const { code, stdout: output, stderr: error } = await exited;
     expect(signalled).toBe(true);
     expect({ code, error }).toEqual({ code: 1, error: "" });
     expect(JSON.parse(output)).toMatchObject({ acceptance: "not_submitted", error: { message: expect.stringContaining("incomplete multipart parts") }, exit_code: 1 });
@@ -750,12 +753,12 @@ test.skipIf(process.platform === "win32")("standalone audio upload reports SIGIN
 }, 20_000);
 
 test("standalone inventory discovers, registers and displays source records and cleanup claims", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-inventory-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-inventory-command-"));
   const showId = "s-01234567", operationId = "12345678-1234-4234-8234-123456789abc";
   const key = `${showId}/_versions/${operationId}/cover.png`, sha256 = "a".repeat(64);
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let registered = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname==="/v1/shows") return Response.json({protocol_version:4,shows:[{show_id:showId,revision:1,deleted:false}],incomplete:false,issues:[],next_cursor:null});
@@ -785,9 +788,9 @@ test("standalone inventory discovers, registers and displays source records and 
 });
 
 test("show list follows pages, filters deleted shows and reports partial failures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-show-list-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-show-list-"));
   let partial = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname !== "/v1/shows" || request.headers.get("authorization") !== "Bearer admin-test") return new Response(null, { status: 401 });
@@ -817,12 +820,12 @@ test("show list follows pages, filters deleted shows and reports partial failure
 });
 
 test("cleanup previews, requires confirmation, and resumes an uncertain claimed deletion", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-cleanup-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-cleanup-command-"));
   const showId = "s-01234567", sourceOp = "12345678-1234-4234-8234-123456789abc";
   const key = `${showId}/_versions/${sourceOp}/cover.png`, sha256 = "a".repeat(64);
   const ref = { key, etag: '"etag"', size: 7, sha256 };
   let exists = true, claimId: string | null = null, state = "present", failCompletion = true, deletes = 0, claims = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/inventory")) return Response.json({ protocol_version: 4, show_id: showId, records: [{ record_version: 1, ref, state,
@@ -861,24 +864,24 @@ test("cleanup previews, requires confirmation, and resumes an uncertain claimed 
     expect(uncertain.code).toBe(1);
     expect(JSON.parse(uncertain.output)).toMatchObject({ apply_requested: true, events: [{ type: "claim_prepared", show_id: showId, operation_id: expect.any(String) }], exit_code: 1 });
     expect(deletes).toBe(1);
-    expect((await readdir(join(root, ".castloop", "pending"))).some(name => name.startsWith("cleanup-"))).toBe(true);
+    expect((await readdir(join(root, ".podaerie", "pending"))).some(name => name.startsWith("cleanup-"))).toBe(true);
     const resumed = await run("--apply", "--yes", "--json");
     expect({ code: resumed.code, error: resumed.error }).toEqual({ code: 0, error: "" });
     expect(JSON.parse(resumed.output)).toMatchObject({ events: [{ type: "pending", show_id: showId }, { type: "deleted", show_id: showId, key }], exit_code: 0 });
     expect(deletes).toBe(1);
     expect(state).toBe("deleted");
-    expect((await readdir(join(root, ".castloop", "pending"))).filter(name => name.startsWith("cleanup-"))).toHaveLength(0);
+    expect((await readdir(join(root, ".podaerie", "pending"))).filter(name => name.startsWith("cleanup-"))).toHaveLength(0);
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
 test("check reports issues and optionally probes delivery without forwarding management credentials", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-check-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-check-command-"));
   const showId = "s-01234567";
   const feedPath = `/${showId}/feed.xml`;
   const audioPath = `/${showId}/e-01234567/audio.mp3`;
   const probes: { path: string; method: string; auth: string | null; range: string | null }[] = [];
   let origin = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/check")) return Response.json({ protocol_version: 4, probes:0, incomplete:false, next_cursor:null, show_id: showId, revision: 3, issues: [], outcomes: [], cleanup_claims: [], delivery_base: origin, delivery_paths: [feedPath, audioPath] });
@@ -900,13 +903,13 @@ test("check reports issues and optionally probes delivery without forwarding man
 });
 
 test("recover submits the latest snapshot revision and reports the observed result", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-recover-command-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-recover-command-"));
   const showId = "s-01234567";
   const ref = { key: "key", etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   let received: { expected_revision: number; episode_id?: string } | undefined;
   let conflict = false;
   let delivery = "applied";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     if (request.method==="GET") return info(showId,5);
     const input = await request.json() as { operation_id: string; expected_revision: number; episode_id?: string };
@@ -935,10 +938,10 @@ test("recover submits the latest snapshot revision and reports the observed resu
 });
 
 test("edits check Worker support before detail or preview and distinguish authentication failures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-capabilities-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-capabilities-"));
   const requests: string[] = [];
   let status = 404;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     requests.push(new URL(request.url).pathname);
     if (status === 404) return new Response("Not Found", { status });
     if (status === 401) return Response.json({ issues: [{ code: "unauthorized", message: "Invalid token" }] }, { status });
@@ -954,18 +957,18 @@ test("edits check Worker support before detail or preview and distinguish authen
       expect(JSON.parse(result.output)).toMatchObject({ exit_code: 1, issues: [{ code: status === 401 ? "unauthorized" : "unsupported_worker" }] });
     }
     status = 404;
-    expect((await edit()).error).toContain("matching Castloop CLI and management Worker");
+    expect((await edit()).error).toContain("matching PodAerie CLI and management Worker");
     expect(requests).toEqual(Array(4).fill("/v1/capabilities"));
   } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
 });
 
 test("management CLI reads without a local copy, rejects dirty files and previews without staging", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-direct-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-direct-"));
   const show = "s-01234567", episode = "e-01234567", sha256 = "a".repeat(64);
   const state = { protocol_version: 4, show_id: show, revision: 3, publish: true, restore_hold: false, withdrawal: null };
   const row = { status: "scheduled", episode_id: episode, title: "日本語", episode_number: 2, published_at_ms: 1900000000000, sha256 };
   let preview = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/v1/capabilities") return Response.json({ protocol_version: 4 });
     if (path.endsWith("/episodes")) return Response.json({ ...state, observed_at_ms: 1, episodes: [row], next_cursor: null });
@@ -994,11 +997,11 @@ test("management CLI reads without a local copy, rejects dirty files and preview
     const result = await run("update", show, episode, "--description", "A\nB", "--dry-run");
     expect(result.exit_code).toBe(0);
     expect(result.data.toml).toContain("description");
-    const file = join(root, ".castloop", "description.txt");
+    const file = join(root, ".podaerie", "description.txt");
     await writeFile(file, "音".repeat(90000));
     expect(await run("update", show, episode, "--description-file", file, "--dry-run")).toMatchObject({
       exit_code: 2, issues: [{ code: "preview_too_large", message: expect.stringContaining("256 KiB") }] });
-    expect(await readdir(root)).toEqual([".castloop"]);
+    expect(await readdir(root)).toEqual([".podaerie"]);
     await newShow(root, () => show);
     await newEpisode(root, show, () => episode);
     expect((await run("update", show, episode, "--title", "blocked")).exit_code).toBe(3);
@@ -1007,16 +1010,16 @@ test("management CLI reads without a local copy, rejects dirty files and preview
 });
 
 async function directEditFixture() {
-  const root = await mkdtemp(join(tmpdir(), "castloop-edit-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-edit-"));
   await initWorkspace(root);
   const show = await newShow(root), path = join(root, show, "show.toml");
-  const statePath = join(root, ".castloop", "state.json"), pending = join(root, ".castloop", "pending");
+  const statePath = join(root, ".podaerie", "state.json"), pending = join(root, ".podaerie", "pending");
   const original = await readFile(path, "utf8");
   const hash = (text: string) => createHash("sha256").update(text).digest("hex");
   let remote = original, uploaded = "", revision = 7;
   const requests: string[] = [];
   const hooks = { unchanged: false, delivery: "applied", supersede: () => { remote = original; revision++; }, afterSubmit: async () => {} };
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.endsWith("/info")) return Response.json({ protocol_version: 4, show_id: show, revision, publish: false,
       restore_hold: false, withdrawal: null, sha256: hash(remote), toml: remote, feed_url: null, next_reservation: null, issues: [],
@@ -1074,7 +1077,7 @@ test("direct edit retries after TOML replacement but before baseline persistence
     const failed = await f.edit("--json");
     const id = JSON.parse(f.requests[0]!).operation_id;
     expect(failed.code).toBe(1);
-    expect(JSON.parse(failed.output)).toMatchObject({ exit_code: 1, next_action: "castloop operation retry " + id,
+    expect(JSON.parse(failed.output)).toMatchObject({ exit_code: 1, next_action: "podaerie operation retry " + id,
       data: { acceptance: "accepted", accepted_revision: 9, delivery: "applied", local_refresh: "failed", receipt_retained: true },
       issues: [{ code: "local_refresh_failed" }] });
     const installed = await readFile(f.path, "utf8"), inode = (await stat(f.path)).ino;
@@ -1100,7 +1103,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("cleanup f
     const id = JSON.parse(f.requests[0]!).operation_id;
     expect(first.code).toBe(1);
     expect(first.error).toBe("");
-    expect(JSON.parse(first.output)).toMatchObject({ exit_code: 1, next_action: "castloop operation retry " + id,
+    expect(JSON.parse(first.output)).toMatchObject({ exit_code: 1, next_action: "podaerie operation retry " + id,
       data: { acceptance: "accepted", accepted_revision: 9, delivery: "applied", local_refresh: "updated", receipt_retained: true },
       issues: [{ code: "local_cleanup_failed" }] });
     const retry = await f.run("operation", "retry", id);
@@ -1111,7 +1114,7 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("cleanup f
     await chmod(f.pending, 0o700);
     await writeFile(f.path, "new local edit");
     const last = await f.run("operation", "retry", id, "--json");
-    expect(JSON.parse(last.output)).toMatchObject({ exit_code: 0, local_refresh: "skipped", next_action: "castloop pull --show " + f.show });
+    expect(JSON.parse(last.output)).toMatchObject({ exit_code: 0, local_refresh: "skipped", next_action: "podaerie pull --show " + f.show });
     expect(await readFile(f.path, "utf8")).toBe("new local edit");
     expect(await readdir(f.pending)).toEqual([]);
   } finally { await f.close(); }
@@ -1126,7 +1129,7 @@ test("direct edits leave an absent target absent and preserve superseded local s
       const before = await readFile(f.statePath, "utf8");
       const result = await f.edit("--json");
       expect(result.code).toBe(0);
-      expect(JSON.parse(result.output)).toMatchObject({ exit_code: 0, next_action: missing ? null : "castloop pull --show " + f.show,
+      expect(JSON.parse(result.output)).toMatchObject({ exit_code: 0, next_action: missing ? null : "podaerie pull --show " + f.show,
         data: { acceptance: "accepted", local_refresh: missing ? "absent" : "skipped", receipt_retained: false } });
       if (missing) await expect(stat(f.path)).rejects.toMatchObject({ code: "ENOENT" });
       else expect(await readFile(f.path, "utf8")).toBe(f.original);
@@ -1142,7 +1145,7 @@ test("pending direct edits recommend a delivery probe in text and JSON", async (
     try {
       f.hooks.delivery = "pending";
       const result = await f.edit(...(json ? ["--json"] : []));
-      const command = `castloop check --show ${f.show} --delivery`;
+      const command = `podaerie check --show ${f.show} --delivery`;
       expect(result.code).toBe(1);
       if (json) expect(JSON.parse(result.output)).toMatchObject({ next_action: command, data: { delivery: "pending" } });
       else expect(result.error).toContain(command);
@@ -1151,13 +1154,13 @@ test("pending direct edits recommend a delivery probe in text and JSON", async (
 });
 
 test("Episode text and JSON keep the same order and limit across pages and only label overdue reservations", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-pages-")), show = "s-01234567";
+  const root = await mkdtemp(join(tmpdir(), "podaerie-pages-")), show = "s-01234567";
   const state = { protocol_version: 4, show_id: show, revision: 7, publish: true, restore_hold: false, withdrawal: null };
   const rows = ["scheduled", "publishing", "published", "scheduled", "scheduled"].map((status, i) => ({
     episode_id: "e-0123456" + i, title: "Test " + i, status, published_at_ms: 1000 + i, episode_number: i + 1, sha256: "a".repeat(64),
   }));
   const calls: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname==="/v1/capabilities") return Response.json({protocol_version:4});
     const url = new URL(request.url);
     if (url.pathname.endsWith("/episodes")) {
@@ -1191,9 +1194,9 @@ test("Episode text and JSON keep the same order and limit across pages and only 
 });
 
 test("old Worker stops media staging and keeps a pending retry intact",async()=>{
-  const root=await mkdtemp(join(tmpdir(),"castloop-protocol-"));
+  const root=await mkdtemp(join(tmpdir(),"podaerie-protocol-"));
   const calls:string[]=[];
-  const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(request){
+  const server=await serveFetch({hostname:"127.0.0.1",port:0,fetch(request){
     calls.push(new URL(request.url).pathname);
     return Response.json({protocol_version:2});
   }});
@@ -1202,20 +1205,20 @@ test("old Worker stops media staging and keeps a pending retry intact",async()=>
     for(const [key,value] of Object.entries({management_url:server.url.origin,r2_endpoint:server.url.origin,
       account_id:"a".repeat(32),management_bucket:"test-bucket"})) await setConfigValue(root,key,value);
     for (const file of ["fixture.mp3", "fixture.aac"]) {
-      const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(import.meta.dir,file),"--json");
+      const upload=await runCli(root,uploadEnv,"episode","upload-audio","s-01234567","e-01234567",join(TEST_DIR,file),"--json");
       expect(JSON.parse(upload.output)).toMatchObject({acceptance:"rejected",error:{code:"unsupported_worker"}});
     }
     const id=crypto.randomUUID();
     await savePendingOperation(root,"s-01234567",{protocol_version:4,operation_id:id,expected_revision:1,action:"show.delete",payload:{confirmed:true}});
     const retry=await runCli(root,adminEnv,"operation","retry",id,"--json");
     expect(JSON.parse(retry.output).receipt_retained).toBe(true);
-    expect(await readdir(join(root,".castloop/pending"))).toContain(id+".json");
+    expect(await readdir(join(root,".podaerie/pending"))).toContain(id+".json");
     expect(calls).toEqual(Array(3).fill("/v1/capabilities"));
   } finally {server.stop(true);await rm(root,{recursive:true,force:true});}
 });
 
 test("offline import dispatch and local check reject invalid options without configuration", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-import-cli-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-import-cli-"));
   const run = cliCommand(root, {});
   try {
     expect((await run("import", "--help")).output).toContain("--max-download-bytes");
@@ -1229,11 +1232,11 @@ test("offline import dispatch and local check reject invalid options without con
 });
 
 test("failed retirement reports the persisted transition without repeating the write", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-retirement-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-retirement-"));
   const show = "s-01234567";
   const actions: string[] = [];
   let operation: string | null = null;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:4});
     const input = await request.json() as {action:string, operation_id:string};
     actions.push(input.action);
@@ -1259,11 +1262,11 @@ test("failed retirement reports the persisted transition without repeating the w
 });
 
 test("cancel during start requires consent and submits a fresh operation at the current revision", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-cancel-start-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-cancel-start-"));
   const show = "s-01234567";
   const start = crypto.randomUUID();
   const writes: {action:string,operation_id:string,expected_revision:number}[] = [];
-  const server = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(request) {
+  const server = await serveFetch({hostname:"127.0.0.1",port:0,async fetch(request) {
     if (new URL(request.url).pathname === "/v1/capabilities") return Response.json({protocol_version:4});
     const input = await request.json() as typeof writes[number];
     if (input.action !== "status") {
@@ -1293,9 +1296,9 @@ test("cancel during start requires consent and submits a fresh operation at the 
 
 test("import upload reports unsupported_worker before writing to an old installation", async () => {
   const { prepareImport } = await import("../src/import");
-  const root = await mkdtemp(join(tmpdir(), "castloop-import-protocol-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-import-protocol-"));
   const calls: string[] = [];
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch({ hostname: "127.0.0.1", port: 0, fetch(request) {
     calls.push(new URL(request.url).pathname);
     return Response.json({ protocol_version: 2 });
   }});
@@ -1310,7 +1313,7 @@ test("import upload reports unsupported_worker before writing to an old installa
     const input = await prepareImport(root, source, { timezone: "UTC" }, async url => {
       if (url === source) return new Response(rss);
       if (url.endsWith("/pic")) return new Response(new Uint8Array(PNG.sync.write(new PNG({width:1400,height:1400}),{colorType:2})));
-      return new Response(await readFile(join(import.meta.dir, "fixture.aac")));
+      return new Response(await readFile(join(TEST_DIR, "fixture.aac")));
     });
     expect(input.exit_code).toBe(0);
     await initWorkspace(root);
@@ -1329,9 +1332,9 @@ test("import upload reports unsupported_worker before writing to an old installa
 });
 
 test("phase 2 CLI UX: profiles, auth list, feed URLs, single-Show omission, and import verify", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-phase2-cli-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-phase2-cli-"));
   const xdg = join(root, "xdg");
-  const credDir = join(xdg, "castloop");
+  const credDir = join(xdg, "podaerie");
   const showId = "s-01234567";
   const epId = "e-01234567";
   const showToml = `schema_version = 1\nid = "${showId}"\npublish = true\ntitle = "Demo"\ndescription = "About"\nwebsite = "https://example.org"\nlanguage = "ja"\nartwork = "cover.jpg"\ncategories = [{ name = "Technology" }]\nexplicit = false\ntimezone = "UTC"\ntype = "episodic"\n`;
@@ -1341,7 +1344,7 @@ test("phase 2 CLI UX: profiles, auth list, feed URLs, single-Show omission, and 
   const audioBytes = Buffer.alloc(512, 7);
 
   let serverOrigin = "";
-  const server = Bun.serve({
+  const server = await serveFetch({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {

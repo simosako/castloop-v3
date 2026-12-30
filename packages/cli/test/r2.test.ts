@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createR2Client, deleteClaimedR2Object, putR2Audio, putR2Cover } from "../src/r2";
+import { serveFetch, spawnLive } from "./helpers";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 test("rejects insecure nonlocal endpoints", async () => {
   const credentials = { accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test" };
@@ -16,7 +19,7 @@ test("cover upload uses create-only writes and reuses only identical existing co
   let stored: Uint8Array<ArrayBuffer> | undefined;
   let storedDigest = "";
   let conditional = "";
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch(async (request) => {
     if (request.method === "PUT") {
       conditional = request.headers.get("if-none-match") ?? "";
       if (stored) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412, headers: { "content-type": "application/xml" } });
@@ -27,7 +30,7 @@ test("cover upload uses create-only writes and reuses only identical existing co
     if (!stored) return new Response(null, { status: 404 });
     const headers = { etag: '"opaque"', "content-length": String(stored.length), "x-amz-meta-sha256": storedDigest };
     return new Response(request.method === "HEAD" ? null : stored, { headers });
-  } });
+  });
   const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
   try {
     const bytes = new TextEncoder().encode("schema_version = 1\n");
@@ -41,14 +44,14 @@ test("cover upload uses create-only writes and reuses only identical existing co
 });
 
 test("audio upload streams a conditional checksum-bound object and rejects changed bodies or existing keys", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-audio-put-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-audio-put-"));
   const path = join(root, "audio.mp3");
   const bytes = Buffer.from("audio fixture");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   let stored: Buffer | undefined;
   let digest = "";
   let bodyRequests = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch(async (request) => {
     if (request.method === "PUT") {
       bodyRequests++;
       if (stored) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412, headers: { "content-type": "application/xml" } });
@@ -59,7 +62,7 @@ test("audio upload streams a conditional checksum-bound object and rejects chang
       return new Response(null, { headers: { etag: '"audio-etag"' } });
     }
     return stored ? new Response(null, { headers: { etag: '"audio-etag"', "content-length": String(stored.length), "x-amz-meta-sha256": digest } }) : new Response(null, { status: 404 });
-  } });
+  });
   const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
   try {
     await writeFile(path, Buffer.alloc(bytes.length, 1));
@@ -74,14 +77,14 @@ test("audio upload streams a conditional checksum-bound object and rejects chang
 });
 
 test("50 MiB audio uses multipart staging and conditional copy, rejects changed content and never overwrites", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-multipart-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-multipart-"));
   const path = join(root, "audio.mp3"), bytes = Buffer.alloc(50 * 1024 * 1024 + 11, 42);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const key = "s-01234567/e-01234567/_versions/12345678-1234-4234-8234-123456789abc/audio.mp3";
   const objects = new Map<string, { size: number; sha256: string }>();
   const uploads = new Map<string, { sha256: string; sizes: number[] }>();
   let copyAttempts = 0, parts = 0, maxConcurrent = 0, concurrent = 0, aborts = 0, rejectPart = false, loseCopyResponse = false, interruptPart = false, signalled = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch(async (request) => {
     const url = new URL(request.url), objectKey = decodeURIComponent(url.pathname.slice("/bucket/".length));
     const params = url.searchParams;
     if (request.method === "POST" && params.has("uploads")) {
@@ -119,7 +122,7 @@ test("50 MiB audio uses multipart staging and conditional copy, rejects changed 
     }
     if (request.method === "DELETE") { if (params.has("uploadId")) aborts++; objects.delete(objectKey); return new Response(null, { status: 204 }); }
     return new Response(null, { status: 500 });
-  } });
+  });
   const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
   try {
     await writeFile(path, Buffer.alloc(bytes.length, 1));
@@ -158,10 +161,10 @@ test("50 MiB audio uses multipart staging and conditional copy, rejects changed 
 });
 
 test.skipIf(process.platform === "win32")("OS SIGINT and SIGTERM interrupt multipart uploads before promotion", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-os-signal-")), path = join(root, "audio.mp3");
+  const root = await mkdtemp(join(tmpdir(), "podaerie-os-signal-")), path = join(root, "audio.mp3");
   const bytes = Buffer.alloc(17 * 1024 * 1024, 3), sha256 = createHash("sha256").update(bytes).digest("hex");
   let signal: (() => void) | undefined, signalled = false, copies = 0;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const server = await serveFetch(async (request) => {
     const url = new URL(request.url);
     if (request.method === "POST" && url.searchParams.has("uploads")) return new Response('<InitiateMultipartUploadResult><UploadId>signal-upload</UploadId></InitiateMultipartUploadResult>', { headers: { "content-type": "application/xml" } });
     if (request.method === "PUT" && url.searchParams.has("partNumber")) {
@@ -171,33 +174,33 @@ test.skipIf(process.platform === "win32")("OS SIGINT and SIGTERM interrupt multi
     if (request.method === "PUT" && request.headers.has("x-amz-copy-source")) copies++;
     if (request.method === "DELETE") return new Response(null, { status: 204 });
     return new Response(null, { status: 500 });
-  } });
+  });
   try {
     await writeFile(path, bytes);
-    const moduleUrl = pathToFileURL(resolve(import.meta.dir, "../src/r2.ts")).href;
+    const moduleUrl = pathToFileURL(resolve(TEST_DIR, "../src/r2.ts")).href;
     const script = `import { createR2Client, putR2Audio } from ${JSON.stringify(moduleUrl)};
       const client = createR2Client({ accountId: ${JSON.stringify("a".repeat(32))}, bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: ${JSON.stringify(server.url.origin)} });
       try { await putR2Audio(client, "bucket", "s-01234567/e-01234567/_versions/12345678-1234-4234-8234-123456789abc/audio.mp3", ${JSON.stringify(path)}, { size: ${bytes.length}, sha256: ${JSON.stringify(sha256)} }); }
       catch (error) { console.error(error.message); process.exitCode = 1; } finally { client.destroy(); }`;
     for (const signalName of ["SIGINT", "SIGTERM"] as const) {
       signalled = false;
-      const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" });
+      const { child, exited } = spawnLive(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script]);
       signal = () => { child.kill(signalName); };
-      const [code, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      const { code, stderr: error } = await exited;
       expect(signalled).toBe(true);
       expect(code).toBe(1);
       expect(error).toContain("Audio upload interrupted; incomplete multipart parts are handled by the R2 lifecycle policy");
       expect(copies).toBe(0);
     }
-  } finally { server.stop(true); await rm(root, { recursive: true, force: true }); }
+  } finally { await server.stop(true); await rm(root, { recursive: true, force: true }); }
 }, 45_000);
 
 test("cleanup refuses deletion if a claimed object's current identity differs", async () => {
   let deleted = false;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const server = await serveFetch((request) => {
     if (request.method === "DELETE") { deleted = true; return new Response(null, { status: 204 }); }
     return new Response(null, { headers: { etag: '"different"', "content-length": "5", "x-amz-meta-sha256": "a".repeat(64) } });
-  } });
+  });
   const client = createR2Client({ accountId: "a".repeat(32), bucket: "bucket", accessKeyId: "test", secretAccessKey: "test", endpoint: server.url.origin });
   try {
     await expect(deleteClaimedR2Object(client, "bucket", { key: "key", etag: '"old"', size: 5, sha256: "a".repeat(64) })).rejects.toThrow("identity changed");

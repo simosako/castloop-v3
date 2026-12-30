@@ -1,5 +1,5 @@
 import { MANAGEMENT_PROTOCOL, checkEpisodeReadiness, checkShowReadiness, MAX_MEDIA_PROBES, MAX_REQUEST_BYTES,
-  type ReadinessIssue } from "@castloop/domain";
+  type ReadinessIssue } from "@podaerie/domain";
 import { selectedAsset } from "./assets";
 import { showState } from "./management";
 import { mediaDigestMatches } from "./objects";
@@ -50,7 +50,7 @@ export async function diagnostics(storage: DurableObjectStorage, env: Env, showI
     const key = row.id.slice(1);
     const issues: MutationIssue[] = [];
     if (row.id==="0" && control.held) issues.push({code:"restore_hold",path:"show",severity:"warning",
-      message:"Publication paused. Run castloop restore "+showId+" --status before changing this Show."});
+      message:"Publication paused. Run podaerie restore "+showId+" --status before changing this Show."});
     const invalid = (prefix: string, errors: ReadinessIssue[]) => {
       for (const e of errors) issues.push({code:e.code,path:prefix+e.path,message:e.message,severity:"error"});
     };

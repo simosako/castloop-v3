@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { episodeIdPattern, inspectFeedEpisode, showIdPattern } from "../packages/domain/src/index";
 
 export interface SmokeInput { workspace: string; binary: string; show: string; episode: string; audio: string; origin: string; guid: string; releaseAt: number }
@@ -64,7 +67,7 @@ export async function probeRangeVariants(audio: string, size: number, transport 
   let ifRange = "not checked: no strong ETag";
   if (head.ok && etag && !etag.startsWith("W/")) {
     await check({ Range: "bytes=0-0", "If-Range": etag }, 206, `bytes 0-0/${size}`);
-    await check({ Range: "bytes=0-0", "If-Range": '"castloop-nonmatching-etag"' }, 200);
+    await check({ Range: "bytes=0-0", "If-Range": '"podaerie-nonmatching-etag"' }, 200);
     ifRange = "passed";
   }
   const multi = await transport(audio, { headers: { Range: "bytes=0-0,2-2" } });
@@ -76,7 +79,7 @@ export async function probeRangeVariants(audio: string, size: number, transport 
 export async function runSmoke(input: SmokeInput, dependencies: {
   now?: () => number; sleep?: (ms: number) => Promise<unknown>; transport?: typeof request; upload?: (input: SmokeInput) => Promise<number>
 } = {}): Promise<void> {
-  const nowTime = dependencies.now ?? Date.now, sleep = dependencies.sleep ?? Bun.sleep, transport = dependencies.transport ?? request;
+  const nowTime = dependencies.now ?? Date.now, sleep = dependencies.sleep ?? delay, transport = dependencies.transport ?? request;
   const now = nowTime();
   if (input.releaseAt < now + 30_000 || input.releaseAt > now + 30 * 60_000) throw new Error("Release must be 30 seconds to 30 minutes in the future");
   const size = (await stat(input.audio)).size;
@@ -89,7 +92,14 @@ export async function runSmoke(input: SmokeInput, dependencies: {
   if (initial.status !== 404) throw new Error(`Disposable Episode must not already have public audio: HTTP ${initial.status}`);
   const started = performance.now();
   console.log(`Disposable smoke: ${input.show}/${input.episode}; upload ${size} bytes; release ${new Date(input.releaseAt).toISOString()}`);
-  const upload = dependencies.upload ?? (async (item: SmokeInput) => Bun.spawn([item.binary, "episode", "upload-audio", item.show, item.episode, item.audio], { cwd: item.workspace, stdout: "inherit", stderr: "inherit" }).exited);
+  const upload = dependencies.upload ?? ((item: SmokeInput) => new Promise<number>((resolveCode, reject) => {
+    const args = ["episode", "upload-audio", item.show, item.episode, item.audio];
+    const child = item.binary.endsWith(".mjs")
+      ? spawn(process.execPath, [item.binary, ...args], { cwd: item.workspace, stdio: "inherit" })
+      : spawn(item.binary, args, { cwd: item.workspace, stdio: "inherit" });
+    child.on("error", reject);
+    child.on("close", (code) => resolveCode(code ?? 1));
+  }));
   if (await upload(input) !== 0) throw new Error("CLI upload or acceptance failed; inspect the disposable installation");
   const deadline = input.releaseAt + 3 * 60_000;
   if (nowTime() >= input.releaseAt) throw new Error("Upload finished after the release time; schedule a new disposable Episode to verify the pre-release state");
@@ -122,7 +132,7 @@ export async function runSmoke(input: SmokeInput, dependencies: {
   throw new Error(`Scheduled delivery did not become ready before deadline: ${lastError}`);
 }
 
-if (import.meta.main) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { await runSmoke(parseSmokeArgs(process.argv.slice(2))); }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
 }

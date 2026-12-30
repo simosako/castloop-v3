@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { deriveResourceNames, normalizeCustomDomain } from "./args";
+import { describe, expect, test } from "vitest";
+import { deriveResourceNames, normalizeCustomDomain } from "../../packages/cli/src/setup/args";
 import type {
   CloudflareDnsRecord,
   CloudflareRuleset,
@@ -7,7 +7,7 @@ import type {
   CloudflareZone,
   R2CustomDomainRecord,
   WorkerRuntimeVars,
-} from "./cloudflare";
+} from "../../packages/cli/src/setup/cloudflare";
 import {
   applyCacheRule,
   assertNoCustomDomainChange,
@@ -23,8 +23,8 @@ import {
   resolveCachePurgePermissionGroupId,
   resolveZone,
   type CustomDomainClient,
-} from "./custom-domain";
-import type { AccountTokenPolicy, PermissionGroup } from "./r2-tokens";
+} from "../../packages/cli/src/setup/custom-domain";
+import type { AccountTokenPolicy, PermissionGroup } from "../../packages/cli/src/setup/r2-tokens";
 
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
@@ -217,11 +217,11 @@ describe("Cache Rule inspection and single-rule reconciliation", () => {
   const zone = { id: ZONE_ROOT, name: "example.com" };
 
   test("builds deterministic ref and matching Cache Rule payload", () => {
-    expect(cacheRuleRef("my-pod-01")).toBe("castloop_cache_my_pod_01");
+    expect(cacheRuleRef("my-pod-01")).toBe("podaerie_cache_my_pod_01");
     const desired = buildDesiredCacheRule("my-pod", "podcasts.example.com");
     expect(desired).toEqual({
-      ref: "castloop_cache_my_pod",
-      description: "Castloop delivery cache (podcasts.example.com)",
+      ref: "podaerie_cache_my_pod",
+      description: "PodAerie delivery cache (podcasts.example.com)",
       enabled: true,
       expression: '(http.host eq "podcasts.example.com")',
       action: "set_cache_settings",
@@ -262,7 +262,7 @@ describe("Cache Rule inspection and single-rule reconciliation", () => {
 
     await applyCacheRule({ client, accountId: ACCOUNT_A, zone, plan });
     expect(createdRulesetBody).toEqual({
-      name: "Castloop delivery cache",
+      name: "PodAerie delivery cache",
       kind: "zone",
       phase: CACHE_RULESET_PHASE,
       rules: [plan.desiredRule],
@@ -296,7 +296,7 @@ describe("Cache Rule inspection and single-rule reconciliation", () => {
     });
     expect(addPlan.action).toBe("add-rule");
     await applyCacheRule({ client: addClient, accountId: ACCOUNT_A, zone, plan: addPlan });
-    expect(addedRule?.ref).toBe("castloop_cache_pod");
+    expect(addedRule?.ref).toBe("podaerie_cache_pod");
 
     // noop
     const desired = buildDesiredCacheRule("pod", "podcasts.example.com");

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { canonicalToml, parseMetadata, sha256Text } from "@castloop/domain";
+import { canonicalToml, parseMetadata, sha256Text } from "@podaerie/domain";
 
 test("Worker exports the same canonical bytes as Bun", async () => {
   const source = 'categories=[]\nadmin={}\nschema_version=1\nid="s-01234567"\npublish=false\ntitle="番組"';

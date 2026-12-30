@@ -1,10 +1,10 @@
 import { frozen, feedRedirect, transferStatus, transition } from "./redirect";
-import { redirectRequestSchema } from "@castloop/domain";
+import { redirectRequestSchema } from "@podaerie/domain";
 import { Recovery, RecoveryError } from "./restore";
-import { MANAGEMENT_PROTOCOL, restoreV4Schema, rebuildV4Schema } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, restoreV4Schema, rebuildV4Schema } from "@podaerie/domain";
 import { publish, preflightMigration, type Delivery } from "./publication";
 import { notifyFailures } from "./notification";
-import { recoverRequestSchema, type RecoverRequest } from "@castloop/domain";
+import { recoverRequestSchema, type RecoverRequest } from "@podaerie/domain";
 import { managementRead, showState } from "./management";
 import { diagnostics } from "./diagnostics";
 import { acceptMutation } from "./acceptance";
@@ -22,7 +22,7 @@ import {
   type CleanupClaim,
   type CleanupComplete,
   type InventoryRegister,
-} from "@castloop/domain";
+} from "@podaerie/domain";
 import {
   CreationCollision,
   IdentityConflict,
@@ -485,8 +485,8 @@ export default {
     if (request.method === "GET" && url.pathname === "/v1/capabilities") {
       return Response.json({ protocol_version: MANAGEMENT_PROTOCOL }, { headers: { "Cache-Control": "no-store" } });
     }
-    if (request.headers.get("Castloop-Protocol") !== String(MANAGEMENT_PROTOCOL))
-      return issue(409, "unsupported_client", "Use a matching Castloop CLI and Worker (protocol 4).");
+    if (request.headers.get("PodAerie-Protocol") !== String(MANAGEMENT_PROTOCOL))
+      return issue(409, "unsupported_client", "Use a matching PodAerie CLI and Worker (protocol 4).");
     const scoped = /^\/v1\/shows\/(s-[0-9abcdefghjkmnpqrstvwxyz]{8})\/(.+)$/.exec(url.pathname);
     if (scoped) {
       const [, showId, resource] = scoped;

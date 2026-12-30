@@ -1,7 +1,7 @@
 import {requireGuards,discoverShows} from "./api";
 import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MANAGEMENT_PROTOCOL, canonicalJson, cleanupClaimSchema, showIdPattern, type CleanupClaim, type ObjectRef } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, canonicalJson, cleanupClaimSchema, showIdPattern, type CleanupClaim, type ObjectRef } from "@podaerie/domain";
 import { fetchInventory, submitCleanupClaim, submitCleanupComplete, type InventoryRecord } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { CancelledOperation, confirmAction } from "./operations";
@@ -20,7 +20,7 @@ export async function cleanupShows(root: string, days: number, onlyShow?: string
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
   if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
-  const dir = join(root, ".castloop", "pending");
+  const dir = join(root, ".podaerie", "pending");
   try {
     const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
     const localReceipts: Receipt[] = [];

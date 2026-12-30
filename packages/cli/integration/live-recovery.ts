@@ -1,9 +1,15 @@
-import { join } from "node:path";
-import { newGuid, newId, type MutationV4 } from "@castloop/domain";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { newGuid, newId, type MutationV4 } from "@podaerie/domain";
 import type { Installation } from "../../../scripts/live/cloud";
 import { UncertainOperationError, detail, submitOperation } from "../src/api";
 import { createR2Client, putR2Audio, putR2Cover } from "../src/r2";
 import { inspectAudio } from "../src/media";
+
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
 type Json = (args: string[], code?: number) => Promise<any>;
 function ensure(ok: unknown, message: string): asserts ok {
@@ -17,10 +23,10 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer, a
   const source = createR2Client({
     bucket,
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
-    accessKeyId: process.env.CASTLOOP_CLI_R2_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY!,
+    accessKeyId: process.env.PODAERIE_CLI_R2_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY!,
   });
-  const path = join(import.meta.dir, "../test/fixture.mp3");
+  const path = join(SCRIPT_DIR, "../test/fixture.mp3");
   const facts = await inspectAudio(path);
   const feedUrl = run.deliveryUrl + "/" + show + "/feed.xml";
   const guids = new Set<string>();
@@ -33,12 +39,12 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer, a
     );
     const audio = run.deliveryUrl + "/" + show + "/" + eid(count) + "/audio.mp3";
     ensure(
-      xml.includes(audio) && Buffer.from(await (await fetch(audio)).arrayBuffer()).equals(await Bun.file(path).bytes()),
+      xml.includes(audio) && Buffer.from(await (await fetch(audio)).arrayBuffer()).equals(await readFile(path)),
       "Last enclosure differs",
     );
     if (artwork) {
       const url = run.deliveryUrl + "/" + show + "/" + eid(count) + "/covers/" +
-        new Bun.CryptoHasher("sha256").update(artwork).digest("hex") + ".png";
+        createHash("sha256").update(artwork).digest("hex") + ".png";
       ensure(xml.includes(url) && xml.includes("<dc:creator>Guest " + count + "</dc:creator>"), "Missing Episode overrides");
       ensure(artwork.equals(Buffer.from(await (await fetch(url)).arrayBuffer())), "Restored cover differs");
     }
@@ -156,7 +162,7 @@ published_at=2020-01-01T00:00:00Z`,
         console.log("Staged", numbers.at(-1));
       }
       // Allow the shared purge quota to refill after stopping the first archive.
-      if (artwork && first > 1) await Bun.sleep(39000);
+      if (artwork && first > 1) await delay(39000);
       const started = Date.now();
       const rebuild = artwork ? count > 50 : count > 100;
       if (rebuild) {

@@ -1,12 +1,12 @@
-# Castloop operations
+# PodAerie operations
 
-Run commands in the folder containing `.castloop`. Replace `<show>` and `<episode>` (including the brackets) with the IDs from the first two commands. If you are new to Castloop, start with [your first Episode](getting-started.md).
+Run commands in the folder containing `.podaerie`. You can use either `podaerie` or its shorthand alias `podae`. Replace `<show>` and `<episode>` (including the brackets) with the IDs from the first two commands. If you are new to PodAerie, start with [your first Episode](getting-started.md).
 
 ```sh
-castloop show list
-castloop episode list <show> --sort newest --limit 10
-castloop show info <show>
-castloop episode info <show> <episode>
+podaerie show list
+podaerie episode list <show> --sort newest --limit 10
+podaerie show info <show>
+podaerie episode info <show> <episode>
 ```
 
 | I want to… | What to do |
@@ -19,13 +19,13 @@ castloop episode info <show> <episode>
 | Fix a missing or late Episode | [Check delivery](#recover-a-failed-release) |
 | Recover earlier metadata | [Rewind one Show](migration-and-restore.md#rewind-one-existing-show) |
 
-**Saved and published are separate results.** A revision number confirms that Castloop saved your changes. Check delivery before telling listeners a release is available. A podcast app may still show an older copy after the feed changes.
+**Saved and published are separate results.** A revision number confirms that PodAerie saved your changes. Check delivery before telling listeners a release is available. A podcast app may still show an older copy after the feed changes.
 
 ## Workspace and credentials
 
-For a new workspace, follow [installation step 5](installation.md#5-configure-a-cli-workspace). On another computer, use the matching v0.6.0 CLI, configure the same installation and run `castloop pull --show <show>`. This downloads the editable metadata. Keep your original audio and images separately.
+For a new workspace, follow the [installation guide](installation.md). On another computer, install Node.js `>=22.23.0` and run `npm install -g podaerie` (`cf` is not needed for day-to-day CLI operations), copy `.podaerie/config.toml` and `~/.config/podaerie/credentials.toml` (or set credentials with `podaerie auth set` / `PODAERIE_*` env vars), and run `podaerie pull --show <show>`. This downloads the editable metadata. Keep your original audio and images separately.
 
-Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `castloop auth set <name>` (or `--profile <name>`) in an interactive terminal. Alternatively supply `CASTLOOP_ADMIN_TOKEN`, `CASTLOOP_CLI_R2_ACCESS_KEY_ID` and `CASTLOOP_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/castloop/credentials.toml`, or `~/.config/castloop/credentials.toml` when the variable is unset. Workspaces can isolate credentials across installations by setting `profile` in `.castloop/config.toml` (written automatically as `[profiles.<prefix>]` by `bun run setup`, or overridden with `CASTLOOP_PROFILE`). Run `castloop auth list` to inspect configured profiles and key presence without printing secret values. Environment variables take precedence, even when empty. When a workspace contains a single Show, `<show>` can be omitted on Show, Episode, recovery, redirect, and delivery commands. Keep secrets out of Show and Episode TOML.
+Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `podaerie auth set <name>` (or `--profile <name>`) in an interactive terminal. Alternatively supply `PODAERIE_ADMIN_TOKEN`, `PODAERIE_CLI_R2_ACCESS_KEY_ID` and `PODAERIE_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/podaerie/credentials.toml`, or `~/.config/podaerie/credentials.toml` when the variable is unset. Workspaces can isolate credentials across installations by setting `profile` in `.podaerie/config.toml` (written automatically as `[profiles.<prefix>]` by `podaerie setup`, or overridden with `PODAERIE_PROFILE`). Run `podaerie auth list` to inspect configured profiles and key presence without printing secret values. Environment variables take precedence, even when empty. When a workspace contains a single Show, `<show>` can be omitted on Show, Episode, recovery, redirect, and delivery commands. Keep secrets out of Show and Episode TOML.
 
 ## Publishing
 
@@ -33,14 +33,14 @@ For a new Show, follow [the publishing walkthrough](getting-started.md). For a p
 
 ### Edit local TOML files
 
-1. Save any local edits separately, then run `castloop pull --show <show>`. The server stores accepted values in SQLite. Pull regenerates TOML and may change comments and key order. If both copies changed, compare the local `.bak` with the downloaded file and reapply the edits you want.
+1. Save any local edits separately, then run `podaerie pull --show <show>`. The server stores accepted values in SQLite. Pull regenerates TOML and may change comments and key order. If both copies changed, compare the local `.bak` with the downloaded file and reapply the edits you want.
 2. Edit `<show>/show.toml` or `<show>/<episode>/episode.toml`. Keep the generated IDs and `schema_version = 1`. The Show description limit is 4,000 UTF-8 bytes. The Episode limit is 10,000 characters.
-3. Review **all changed files for this Show**. Run `castloop push --show <show>` to submit them together. Removing a local file does not delete the remote item. A conflict requires a fresh pull and comparison.
-4. Run `castloop check --show <show> --delivery`. Check the specific Episode in the feed if needed. For an uncertain response, keep the operation ID and follow [recovery](#withdrawal-and-recovery).
+3. Review **all changed files for this Show**. Run `podaerie push --show <show>` to submit them together. Removing a local file does not delete the remote item. A conflict requires a fresh pull and comparison.
+4. Run `podaerie check --show <show> --delivery`. Check the specific Episode in the feed if needed. For an uncertain response, keep the operation ID and follow [recovery](#withdrawal-and-recovery).
 
 With `publish = true` on both Show and Episode, a ready Episode can go live as soon as its time arrives. Use an unquoted TOML datetime such as `published_at = 2030-01-03T10:00:00`. Local times use the Episode timezone, initially taken from the Show. An explicit offset distinguishes repeated local times when clocks change. To set the time from the CLI, [use schedule](#inspect-and-change-a-release).
 
-Before switching a Show to `type = "serial"`, assign a positive `episode_number` to each Episode with `publish = true`, including scheduled releases. You can push the Show and Episode changes together. If numbers are missing, Castloop lists the affected Episodes and rejects the whole Show batch. Unpublished drafts can remain unnumbered.
+Before switching a Show to `type = "serial"`, assign a positive `episode_number` to each Episode with `publish = true`, including scheduled releases. You can push the Show and Episode changes together. If numbers are missing, PodAerie lists the affected Episodes and rejects the whole Show batch. Unpublished drafts can remain unnumbered.
 
 ### Upload interruptions
 
@@ -56,15 +56,15 @@ If a large audio upload is interrupted, the CLI attempts to abort its multipart 
 | 3 | Conflict. Compare the current version before editing again. |
 | 4 | Confirmation was missing or cancelled. Review the proposed action. |
 
-For automation, `castloop push --json` reports acceptance and delivery separately for each Show. See the [agent guide](../skills/castloop/SKILL.md). Use `--yes` only after reviewing actions that require confirmation in JSON mode.
+For automation, `podaerie push --json` reports acceptance and delivery separately for each Show. See the [agent guide](../skills/podaerie/SKILL.md). Use `--yes` only after reviewing actions that require confirmation in JSON mode.
 
 ## Episode credits and images
 
 Omit `author` or `artwork` in Episode TOML to inherit the corresponding Show value. An explicit author remains fixed even if it matches the Show. RSS includes item-level `dc:creator` and `itunes:image` only for overrides. Inherited images need no extra copy.
 
 ```sh
-castloop episode info <show> <episode> --json
-castloop episode update <show> <episode> --title "On tour" --author "Alex" --clear-artwork --if-hash <sha256> --dry-run
+podaerie episode info <show> <episode> --json
+podaerie episode update <show> <episode> --title "On tour" --author "Alex" --clear-artwork --if-hash <sha256> --dry-run
 ```
 
 Substitute `data.sha256` from the info result for `<sha256>`. Review the preview and repeat the update without `--dry-run` to apply it.
@@ -72,8 +72,8 @@ Substitute `data.sha256` from the info result for `<sha256>`. Review the preview
 To replace a cover, read the hash again after any edit. Uploading has immediate effect and has no preview.
 
 ```sh
-castloop episode info <show> <episode> --json
-castloop episode upload-cover <show> <episode> guest.png --if-hash <sha256>
+podaerie episode info <show> <episode> --json
+podaerie episode upload-cover <show> <episode> guest.png --if-hash <sha256>
 ```
 
 Use `--clear-author` to return to the Show author. On conflict, inspect the latest Episode and reconcile local edits before retrying. A clean local copy is refreshed after acceptance. Uploading uses the image basename and the Show image format rules. Use the upload command even for same-name replacements. A TOML push can retain the registered filename or omit it to clear the override.
@@ -88,30 +88,30 @@ If an edit exits 1, check the remote result before taking action. An accepted ed
 
 - `local_refresh_failed` means the CLI could not verify or update the local TOML or its saved hash. Preserve local edits and fix the local problem.
 - `local_cleanup_failed` means the CLI could not remove the pending receipt. Check the workspace permissions. The local TOML may already be current.
-- For an accepted operation with a retained receipt, run `castloop operation retry <operation-id>` after fixing the problem. This reuses the original request. If a later edit displaced the receipt, inspect the current remote state and run `castloop pull --show <show>`. For a confirmed unchanged operation with a leftover receipt, use `castloop operation abandon <operation-id>` to archive it.
+- For an accepted operation with a retained receipt, run `podaerie operation retry <operation-id>` after fixing the problem. This reuses the original request. If a later edit displaced the receipt, inspect the current remote state and run `podaerie pull --show <show>`. For a confirmed unchanged operation with a leftover receipt, use `podaerie operation abandon <operation-id>` to archive it.
 
 A direct edit leaves an absent local TOML absent. If the target changed during the operation, the CLI skips replacement and advises a pull. Neither case alone causes exit 1.
 
 ## Recover a failed release
 
-Run `castloop check --show <show>` and correct any reported problems. Metadata edits can be accepted while delivery remains failed. Rescheduling stays blocked even with `--force`.
+Run `podaerie check --show <show>` and correct any reported problems. Metadata edits can be accepted while delivery remains failed. Rescheduling stays blocked even with `--force`.
 
-- To publish a due Episode, run `castloop recover <show> --episode <episode>`. Recovery uses the latest accepted TOML and audio.
-- To keep the Episode private, run `castloop episode unpublish <show> <episode>` first. If withdrawal fails, confirm that the saved TOML has `publish = false` before running recovery. Wait for successful withdrawal before scheduling a new date. A ready Episode returns to `unpublished` and an incomplete one returns to `draft`.
-- If the entire Show is stopped and withdrawal failed, run `castloop recover <show>`. Confirm that `castloop show info <show> --json` reports `withdrawal` as `applied`. This clears delivery failures for the Show and its Episodes. Enabled, ready Episodes that failed remain scheduled with their original dates and can be rescheduled while the Show is stopped. Resuming the Show can immediately publish overdue Episodes.
+- To publish a due Episode, run `podaerie recover <show> --episode <episode>`. Recovery uses the latest accepted TOML and audio.
+- To keep the Episode private, run `podaerie episode unpublish <show> <episode>` first. If withdrawal fails, confirm that the saved TOML has `publish = false` before running recovery. Wait for successful withdrawal before scheduling a new date. A ready Episode returns to `unpublished` and an incomplete one returns to `draft`.
+- If the entire Show is stopped and withdrawal failed, run `podaerie recover <show>`. Confirm that `podaerie show info <show> --json` reports `withdrawal` as `applied`. This clears delivery failures for the Show and its Episodes. Enabled, ready Episodes that failed remain scheduled with their original dates and can be rescheduled while the Show is stopped. Resuming the Show can immediately publish overdue Episodes.
 
 ## Inspect and change a release
 
 Replace placeholders with IDs from the first two commands. Use a future date.
 
 ```sh
-castloop show list
-castloop episode list <show> --sort newest --limit 10
-castloop show info <show> --json
-castloop episode info <show> <episode> --json
-castloop episode list <show> --status scheduled --sort oldest --limit 1 --json
-castloop episode list <show> --search interview --after 2030-01-01 --before 2030-02-01
-castloop episode schedule <show> <episode> --at 2030-01-03T10:00:00 --dry-run
+podaerie show list
+podaerie episode list <show> --sort newest --limit 10
+podaerie show info <show> --json
+podaerie episode info <show> <episode> --json
+podaerie episode list <show> --status scheduled --sort oldest --limit 1 --json
+podaerie episode list <show> --search interview --after 2030-01-01 --before 2030-02-01
+podaerie episode schedule <show> <episode> --at 2030-01-03T10:00:00 --dry-run
 ```
 
 Check the UTC time, then rerun the last command without `--dry-run` to save.
@@ -135,28 +135,28 @@ Check the Show first. A stopped Show retains Episode statuses, and a restore hol
 | `scheduled` | Waiting for release. `(overdue)` means the requested time has passed. Check the Show and delivery before rescheduling. |
 | `publishing` | Publication started. Wait for completion. |
 | `published` | Audio and feed inclusion were confirmed at release. Apps refresh independently. |
-| `error` | Run `castloop check --show <show>` and follow [release recovery](#recover-a-failed-release). |
+| `error` | Run `podaerie check --show <show>` and follow [release recovery](#recover-a-failed-release). |
 
 ### Edit without opening a file
 
 ```sh
-castloop episode update <show> <episode> --title "New title" --dry-run
-castloop show update <show> --description-file description.txt --dry-run
+podaerie episode update <show> <episode> --title "New title" --dry-run
+podaerie show update <show> --description-file description.txt --dry-run
 ```
 
 Resolve unpushed edits first. Review the preview and repeat the chosen command without `--dry-run`. You can combine `--title` with one of `--description`, `--description-file <file>` or `--description-file -` (standard input). Use `--if-hash` as in the [credit example](#episode-credits-and-images) to guard against intervening edits.
 
-- `castloop episode publish <show> <episode>` publishes now and preserves an existing past date. The GUID stays fixed.
+- `podaerie episode publish <show> <episode>` publishes now and preserves an existing past date. The GUID stays fixed.
 - **Rescheduling a public Episode withdraws it until the new date.** This requires `--force` on schedule or push. It cannot bypass conflicts, validation or unresolved delivery.
-- A preview shows changes to the target. A future reservation may say `feed: none` even if Castloop rewrites the feed without adding the Episode. An identical schedule returns `unchanged`. Check Episode info for the actual status.
+- A preview shows changes to the target. A future reservation may say `feed: none` even if PodAerie rewrites the feed without adding the Episode. An identical schedule returns `unchanged`. Check Episode info for the actual status.
 
 ### Diagnostics
 
 In Workers Logs, `publication_preparation_failed` and `publication_failed` include `scheduled_at_ms` in Unix milliseconds. For an Episode this is its publication time. For a feed batch it is the earliest applicable outstanding release time. A batch failure may involve several Episodes. The field is null when no time can be identified.
 
-Direct edits and dry runs check Worker support before fetching the target. For `unsupported_worker`, check the management URL and match the CLI and Workers to the installation. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `castloop operation recover-local` first.
+Direct edits and dry runs check Worker support before fetching the target. For `unsupported_worker`, check the management URL and match the CLI and Workers to the installation. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `podaerie operation recover-local` first.
 
-For a late reservation, check the Show first, then use `castloop check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
+For a late reservation, check the Show first, then use `podaerie check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
 
 ## Withdrawal and recovery
 
@@ -164,36 +164,36 @@ For a late reservation, check the Show first, then use `castloop check --show <s
 
 | Goal | Command |
 | --- | --- |
-| Cancel a reservation or withdraw one Episode | `castloop episode unpublish <show> <episode>` |
-| Stop the feed and all public media | `castloop show unpublish <show>` |
-| Resume a Show, including overdue releases | `castloop show publish <show>` |
+| Cancel a reservation or withdraw one Episode | `podaerie episode unpublish <show> <episode>` |
+| Stop the feed and all public media | `podaerie show unpublish <show>` |
+| Resume a Show, including overdue releases | `podaerie show publish <show>` |
 
-Use `--dry-run` to preview these changes. Stopping a Show requires confirmation. For deletion, use `castloop episode delete <show> <episode>` or `castloop show delete <show>` only if you intend to delete the record. Both ask for confirmation. Deletion retains private source versions. It is separate from [cleanup](#retention-and-backups).
+Use `--dry-run` to preview these changes. Stopping a Show requires confirmation. For deletion, use `podaerie episode delete <show> <episode>` or `podaerie show delete <show>` only if you intend to delete the record. Both ask for confirmation. Deletion retains private source versions. It is separate from [cleanup](#retention-and-backups).
 
 Check the public feed and previously shared audio URLs after withdrawal. Cached copies can remain accessible briefly and downloaded files stay on listeners’ devices. If an app still lists an Episode, check the feed directly before repeating the operation.
 
 ### When a request is interrupted
 
-If an operation's response is uncertain, retain the operation ID shown by the CLI and run `castloop operation retry <operation-id>`. This replays the saved request; do not invent a new operation for an uncertain outcome. If the server accepted an operation but the CLI could not update local state or remove the receipt, the CLI reports the accepted revision and delivery outcome. Fix the local error, then retry the retained operation; use `pull` if instructed to refresh the baseline. `check` reports stored publication and notification outcomes. Cloudflare Workers Logs contain diagnostic events. `recover` starts the applicable publication work again from current accepted intent; there is no automatic publication retry.
+If an operation's response is uncertain, retain the operation ID shown by the CLI and run `podaerie operation retry <operation-id>`. This replays the saved request; do not invent a new operation for an uncertain outcome. If the server accepted an operation but the CLI could not update local state or remove the receipt, the CLI reports the accepted revision and delivery outcome. Fix the local error, then retry the retained operation; use `pull` if instructed to refresh the baseline. `check` reports stored publication and notification outcomes. Cloudflare Workers Logs contain diagnostic events. `recover` starts the applicable publication work again from current accepted intent; there is no automatic publication retry.
 
 Cloudflare limits cache-purge requests, including those made by Workers Caching. In a rapid bulk-upload test, the source audio was accepted but delivery failed when the purge rate limit was reached. Inspect Workers Logs for the cause, allow the limit to replenish, and run `recover` for the affected Episode or Show. Repeated bulk operations can exhaust the limit again; space out subsequent updates. See [verification](verification.md) for the observed behavior and the applicable Cloudflare documentation.
 
-If the CLI stops during local ID collision recovery, run `castloop operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
+If the CLI stops during local ID collision recovery, run `podaerie operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
 
-If the administrator chooses to stop retrying an unresolved operation, `castloop operation abandon <operation-id>` requires confirmation and moves its record to `.castloop/abandoned/`. This only changes the local record: the operation may already have been accepted, so pull the Show before preparing another update. Add `--yes --json` for noninteractive use. If the server explicitly rejected an operation but the CLI could not remove its receipt, fix the filesystem error and retry the saved operation or abandon its record. A revision conflict requires pulling the latest metadata before preparing a new update.
+If the administrator chooses to stop retrying an unresolved operation, `podaerie operation abandon <operation-id>` requires confirmation and moves its record to `.podaerie/abandoned/`. This only changes the local record: the operation may already have been accepted, so pull the Show before preparing another update. Add `--yes --json` for noninteractive use. If the server explicitly rejected an operation but the CLI could not remove its receipt, fix the filesystem error and retry the saved operation or abandon its record. A revision conflict requires pulling the latest metadata before preparing a new update.
 
 ## Retention and backups
 
-`castloop inventory --show <show>` discovers attributable private R2 objects, registers unknown versions and reports unresolved claims. `castloop cleanup --show <show> --older-than <days>` previews eligible old versions; add `--apply` and confirm to delete them. Current, delivered, pinned and uncertain sources are protected. Review the preview, especially after interrupted uploads.
+`podaerie inventory --show <show>` discovers attributable private R2 objects, registers unknown versions and reports unresolved claims. `podaerie cleanup --show <show> --older-than <days>` previews eligible old versions; add `--apply` and confirm to delete them. Current, delivered, pinned and uncertain sources are protected. Review the preview, especially after interrupted uploads.
 
 Retain private R2 objects independently, including old versions needed for recovery. A database rewind will not restore deleted media. See [recovery procedures](migration-and-restore.md) for delivery retries, rebuilds with downtime, SQLite downloads and per-Show point-in-time recovery.
 
 ## Delivery changes
 
-After configuring and verifying the custom domain as described in [deployment](deployment.md), use `castloop delivery migrate <show> --to https://podcasts.example.com`. `castloop delivery rollback <show>` selects the previously committed origin, or cancels a pending migration by returning to the current origin. Both require confirmation. `check` reports the current and pending origin. An unsuccessful cutover remains pending for explicit whole-Show `recover`. Clients may retain a permanent redirect after rollback; do not remove the custom domain until affected clients have been addressed.
+After configuring and verifying the custom domain as described in [deployment](deployment.md), use `podaerie delivery migrate <show> --to https://podcasts.example.com`. `podaerie delivery rollback <show>` selects the previously committed origin, or cancels a pending migration by returning to the current origin. Both require confirmation. `check` reports the current and pending origin. An unsuccessful cutover remains pending for explicit whole-Show `recover`. Clients may retain a permanent redirect after rollback; do not remove the custom domain until affected clients have been addressed.
 
 ### Replace audio or transfer hosting
 
-Upload a replacement with `castloop episode upload-audio <show> <episode> <path>`. MP3, AAC in audio-only MP4 and ADTS AAC retain their original bytes. A change of format changes the enclosure extension and preserves the GUID. Castloop copies and purges the new audio first, updates and purges the feed, then retires the old URL. A saved feed may need a refresh. If you replaced audio at the same URL, try a fresh download before assuming the replacement failed. Use `castloop recover <show>` to retry failed delivery. Withdrawal removes every public format.
+Upload a replacement with `podaerie episode upload-audio <show> <episode> <path>`. MP3, AAC in audio-only MP4 and ADTS AAC retain their original bytes. A change of format changes the enclosure extension and preserves the GUID. PodAerie copies and purges the new audio first, updates and purges the feed, then retires the old URL. A saved feed may need a refresh. If you replaced audio at the same URL, try a fresh download before assuming the replacement failed. Use `podaerie recover <show>` to retry failed delivery. Withdrawal removes every public format.
 
 For incoming RSS and outgoing host changes use [migration and restore](migration-and-restore.md). The CLI retries public route checks for up to 20 seconds per URL while cache changes propagate. An interrupted transfer keeps the Show read-only. Inspect `show redirect-status` and repeat the pending action. If the destination fails during start, use `show redirect-cancel` to restore the original feed. A database rewind cannot rewind an external rule. If a rewind lands inside a transfer, inspect restore status and undo it before choosing a different bookmark.

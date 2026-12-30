@@ -1,3 +1,23 @@
+# PodAerie v0.7.0
+
+Follow the [installation guide](installation.md) (`npm install -g cf podaerie`, `cf auth login`, `podaerie setup`) to set up hosting in your Cloudflare account. PodAerie v0.7.0 keeps protocol 4, SQLite schema 4, and editable TOML `schema_version = 1`.
+
+## What's new
+
+- **Rebranded from Castloop to PodAerie.** The project, GitHub repository (`simosako/podaerie`), npm package (`podaerie`), CLI commands (`podaerie` and shorthand alias `podae`), internal identifiers (`PodAerie-Protocol`, `.podaerie/`, `~/.config/podaerie/credentials.toml`, `PODAERIE_*` environment variables and copier secrets, `podaerie_cache_*` / `podaerie_*` Cloudflare rules, RSS `<generator>PodAerie</generator>`), and lifecycle agent skills (`skills/podaerie*`) have been unified under **PodAerie**.
+- **Node.js sole runtime and npm distribution.** Retires Bun and OS-specific standalone binaries (`SHA256SUMS`). Install and update across all platforms with Node.js `>=22.23.0` and `npm install -g cf podaerie` (day-to-day CLI operations on another computer require only `npm install -g podaerie`, with `cf` excluded from package dependencies).
+- **Integrated `podaerie setup` with pre-bundled Workers.** Ships pre-bundled ESM artifacts for `placeholder`, `copier`, `management`, and `delivery` Workers inside the npm package and deploys them via `cf deploy --prebuilt --no-provision` from any working directory—no `git clone`, `bun`, `wrangler`, `python3`, or `curl` required.
+- **Provenance-backed npm releases.** Replaces the multi-OS Bun release workflow with Node.js verification, isolated `npm pack` smoke testing, and npm Trusted Publishing with provenance.
+
+## Breaking changes from Castloop v0.6.0
+
+- **Internal identifiers renamed to PodAerie:** `Castloop-Protocol` -> `PodAerie-Protocol`, `.castloop/` -> `.podaerie/`, `~/.config/castloop/credentials.toml` -> `~/.config/podaerie/credentials.toml`, `CASTLOOP_*` -> `PODAERIE_*`, `castloop_cache_<prefix>` -> `podaerie_cache_<prefix>`, `castloop_<show>` -> `podaerie_<show>`. Because PodAerie v0.7.0 targets fresh installations, no automated v0.6.0 Castloop -> v0.7.0 PodAerie migration path is provided.
+- **Distribution format:** OS-specific standalone Bun binaries and `SHA256SUMS` are retired in favor of `npm install -g podaerie`.
+
+---
+
+**Historical releases (published under the former name Castloop).** The instructions below apply only to the versions named. Use the [v0.7.0 instructions](#podaerie-v070) for current installations.
+
 # Castloop v0.6.0
 
 Follow the [installation guide](installation.md) (or run `bun run setup`) to set up hosting in your Cloudflare account. Castloop v0.6.0 keeps protocol 4, SQLite schema 4, and editable TOML `schema_version = 1`, so existing `v0.5.0` installations remain compatible without recreating resources.
@@ -11,7 +31,7 @@ See the [2026-12-30 verification notes](verification.md#setup-automation-cli-ux-
 - **One-command Cloudflare setup and updates (`bun run setup`).** Automatically detects your Cloudflare account, validates resource prefixes and collisions, provisions private R2 buckets (`r2.dev` verified disabled + 7-day incomplete-multipart lifecycle rule), mints least-privilege R2 S3 tokens (with `--manual-r2-keys` fallback), deploys `placeholder -> copier -> management -> delivery`, verifies `401`/`200` management authentication, initializes `.castloop/` and per-profile `credentials.toml` (`0600`), and supports `--dry-run` and in-place `--update`.
 - **Automated custom delivery domain provisioning (`--custom-domain <host>`).** Extends `bun run setup` (create, `--update`, and `--dry-run`) with hostname normalization and active Zone resolution, `DNS:Read` collision preflight, R2 Custom Domain attachment (`--min-tls 1.2`), non-destructive single-rule Cache Rule management (`castloop_cache_<prefix>`, preserving unrelated rules), automatic zone-scoped `Cache Purge` `ZONE_PURGE_TOKEN` provisioning/preservation, domain-change guard, and guided `castloop delivery migrate` handoff.
 - **CLI UX improvements.** Adds guided `castloop show create` and `castloop episode create` commands, per-installation `[profiles.<name>]` credential isolation with `castloop auth list`, single-Show `<show>` omission across Show/Episode/delivery/recovery commands, ready-to-subscribe `Feed URL` / `feed_url` output, direct in-workspace or `--workspace` RSS imports, `castloop import verify` (feed parity and HTTP `206` Range probes), and copy-pasteable `ffmpeg` / `magick` media conversion hints.
-- **Lifecycle AI agent skills.** Adds standalone skills for [setup](../skills/castloop-setup/SKILL.md), [new-podcast onboarding](../skills/castloop-onboarding/SKILL.md), and [RSS migration](../skills/castloop-migrate/SKILL.md) alongside day-2 [operations](../skills/castloop/SKILL.md).
+- **Lifecycle AI agent skills.** Adds standalone skills for setup, new-podcast onboarding, and RSS migration alongside day-2 operations (renamed under `skills/podaerie*` in v0.7.0).
 
 ## Upgrade from v0.5.0
 
@@ -19,10 +39,6 @@ Protocol 4 and SQLite schema 4 are unchanged. Existing `v0.5.0` installations do
 
 1. Switch to the `v0.6.0` CLI (verify `SHA256SUMS` and check `castloop --version` prints `0.6.0`).
 2. Optionally pull the `v0.6.0` source tag and run `bun run setup --update --workspace <dir> --dry-run` followed by `bun run setup --update --workspace <dir>` (or add `--custom-domain <host>` to automate custom-domain provisioning).
-
----
-
-**Historical releases.** The upgrade instructions below apply only to the versions named. Use the [v0.6.0 instructions](#castloop-v060) for current installations.
 
 # Castloop v0.5.0
 
