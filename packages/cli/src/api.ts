@@ -1,5 +1,5 @@
 import { UsageError } from "./errors";
-import { MANAGEMENT_PROTOCOL, episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV4Schema, metadataResultV4Schema, snapshotV4Schema, checkV4Schema, capabilitiesV4Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV4 as Operation, type RecoverRequest } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL, episodeInfoSchema, showInfoSchema, canonicalJson, cleanupClaimSchema, cleanupCompleteSchema, episodeIdPattern, objectRefSchema, mutationV4Schema, metadataResultV4Schema, snapshotV4Schema, checkV4Schema, capabilitiesV4Schema, recoverRequestSchema, showIdPattern, type CleanupClaim, type CleanupComplete, type ObjectRef, type MutationV4 as Operation, type RecoverRequest } from "@podaerie/domain";
 
 type SnapshotPage = ReturnType<typeof snapshotV4Schema.parse>;
 type Result = ReturnType<typeof metadataResultV4Schema.parse>;
@@ -70,7 +70,7 @@ export async function fetchSnapshotPage(origin: string, token: string, showId: s
   if (!showIdPattern.test(showId) || !token) throw new Error("Invalid show ID or missing management token");
   const url = new URL(`/v1/shows/${showId}/snapshot`, base);
   if (cursor !== undefined) url.searchParams.set("cursor", cursor);
-  const response = await transport(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
+  const response = await transport(url, { headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
   const body = await boundedJson(response);
   if (!response.ok) {
     const issues = (body as { issues?: { code?: string; message?: string }[] }).issues;
@@ -89,7 +89,7 @@ export async function fetchCheck(origin: string, token: string, showId: string, 
   const seen = new Set<string>();
   let result: CheckResult | undefined;
   for (;;) {
-    const response = await transport(url, {headers:{Authorization:`Bearer ${token}`, "Castloop-Protocol": String(MANAGEMENT_PROTOCOL)}, redirect:"error"});
+    const response = await transport(url, {headers:{Authorization:`Bearer ${token}`, "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL)}, redirect:"error"});
     const raw = await boundedJson(response);
     if (!response.ok) throw new Error(response.status===409 ? "Show changed. Run check again." : "Check request failed (HTTP "+response.status+")");
     const page = checkV4Schema.parse(raw);
@@ -128,7 +128,7 @@ export async function fetchShows(origin: string, token: string): Promise<{ shows
   let cursor: string | undefined;
   do {
     if (cursor) url.searchParams.set("cursor", cursor); else url.searchParams.delete("cursor");
-    const response = await fetch(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
+    const response = await fetch(url, { headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
     const raw = await boundedJson(response) as Record<string, unknown>;
     if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || !Array.isArray(raw.shows) || !Array.isArray(raw.issues) || typeof raw.incomplete !== "boolean" || !(raw.next_cursor === null || typeof raw.next_cursor === "string") || raw.incomplete !== (raw.issues.length > 0)) throw new Error(`Invalid show listing response (HTTP ${response.status})`);
     for (const item of raw.shows) {
@@ -158,7 +158,7 @@ export async function discoverShows(origin:string,token:string) {
 export async function registerInventory(origin: string, token: string, showId: string, objects: ObjectRef[]): Promise<{ registered: ObjectRef[]; skipped: { key: string; issues: string[] }[] }> {
   if (!objects.length || objects.length > 100) throw new Error("Invalid inventory batch size");
   const url = inventoryUrl(origin, token, showId);
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: MANAGEMENT_PROTOCOL, objects }), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ protocol_version: MANAGEMENT_PROTOCOL, objects }), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
   if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || !Array.isArray(raw.registered) || !Array.isArray(raw.skipped)) throw new Error(`Inventory registration failed (HTTP ${response.status})`);
   const expected = new Map(objects.map(ref => [ref.key, canonicalJson(ref)]));
@@ -182,7 +182,7 @@ export async function fetchInventory(origin: string, token: string, showId: stri
   do {
     const url = inventoryUrl(origin, token, showId);
     if (cursor) url.searchParams.set("cursor", cursor);
-    const response = await fetch(url, { headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
+    const response = await fetch(url, { headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}` }, redirect: "error" });
     const raw = await boundedJson(response) as Record<string, unknown>;
     if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || !Array.isArray(raw.records) || raw.records.length > 100 || !(raw.next_cursor === null || typeof raw.next_cursor === "string")) throw new Error(`Invalid inventory page (HTTP ${response.status})`);
     for (const item of raw.records) {
@@ -202,7 +202,7 @@ export async function fetchInventory(origin: string, token: string, showId: stri
 export async function submitCleanupClaim(origin: string, token: string, showId: string, input: CleanupClaim): Promise<{ claimed: ObjectRef[]; skipped: { key: string; issues: string[] }[] }> {
   const request = cleanupClaimSchema.parse(input);
   const url = inventoryUrl(origin, token, showId); url.pathname = `/v1/shows/${showId}/cleanup/claim`;
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
   if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Number.isSafeInteger(raw.cutoff_at) || !Array.isArray(raw.claimed) || !Array.isArray(raw.skipped)) throw new Error("Cleanup claim outcome is uncertain; inspect inventory before retrying");
   const expected = new Map(request.candidates.map(ref => [ref.key, canonicalJson(ref)])), seen = new Set<string>();
@@ -222,7 +222,7 @@ export async function submitCleanupClaim(origin: string, token: string, showId: 
 export async function submitCleanupComplete(origin: string, token: string, showId: string, input: CleanupComplete): Promise<{ deleted: string[]; unresolved: { key: string; issues: string[] }[] }> {
   const request = cleanupCompleteSchema.parse(input);
   const url = inventoryUrl(origin, token, showId); url.pathname = `/v1/shows/${showId}/cleanup/complete`;
-  const response = await fetch(url, { method: "POST", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
+  const response = await fetch(url, { method: "POST", headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error" });
   const raw = await boundedJson(response) as Record<string, unknown>;
   if (!response.ok || !raw || raw.protocol_version !== MANAGEMENT_PROTOCOL || raw.show_id !== showId || raw.operation_id !== request.operation_id || !Array.isArray(raw.deleted) || !Array.isArray(raw.unresolved)) throw new Error("Cleanup completion outcome is uncertain; inspect inventory before retrying");
   const expected = new Set(request.keys), seen = new Set<string>();
@@ -240,7 +240,7 @@ export async function submitRecovery(origin: string, token: string, showId: stri
   const base = new URL(origin);
   if (base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
     (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname))) || !showIdPattern.test(showId) || !token) throw new Error("Invalid management origin, show ID or token");
-  const response = await transport(new URL(`/v1/shows/${showId}/recover`, base), { method: "POST", redirect: "error", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request) });
+  const response = await transport(new URL(`/v1/shows/${showId}/recover`, base), { method: "POST", redirect: "error", headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(request) });
   const raw = await boundedJson(response);
   if (!response.ok) {
     const issue = (raw as { issues?: { code?: string; message?: string }[] })?.issues?.[0];
@@ -282,7 +282,7 @@ export async function submitOperation(origin: string, token: string, showId: str
   let response: Response;
   let payload: unknown;
   try {
-    response = await transport(new URL(`/v1/shows/${showId}/operations${retry ? "?retry=1" : ""}`, base), { method:"POST", redirect:"error", headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type":"application/json" }, body });
+    response = await transport(new URL(`/v1/shows/${showId}/operations${retry ? "?retry=1" : ""}`, base), { method:"POST", redirect:"error", headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: `Bearer ${token}`, "Content-Type":"application/json" }, body });
     payload = await boundedJson(response);
   } catch { throw new UncertainOperationError("Operation outcome is uncertain; retry the saved operation"); }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new UncertainOperationError("Operation outcome is uncertain; retry the saved operation");
@@ -314,7 +314,7 @@ export async function managementRequest(origin: string, token: string, show: str
   url.pathname = path === "capabilities" ? "/v1/capabilities" : `/v1/shows/${show}/${path}`;
   url.search = query ?? "";
   const response = await fetch(url, { method: body === undefined ? "GET" : "POST", redirect: "error",
-    headers: { "Castloop-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    headers: { "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL), Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (path === "capabilities" && response.status === 404) throw unsupportedWorker();
   const result = await boundedJson(response).catch(error=>{
     if(path==="capabilities" && response.ok) throw unsupportedWorker();
@@ -328,7 +328,7 @@ export async function managementRequest(origin: string, token: string, show: str
 }
 
 function unsupportedWorker() {
-  return new RejectedOperationError("Use matching Castloop CLI and management Worker versions (protocol 4).", 501, "unsupported_worker");
+  return new RejectedOperationError("Use matching PodAerie CLI and management Worker versions (protocol 4).", 501, "unsupported_worker");
 }
 
 export async function requireGuards(origin: string, token: string, show = "s-00000000") {

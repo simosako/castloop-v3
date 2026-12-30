@@ -3,16 +3,16 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { episodeSchema, parseToml, showSchema } from "@castloop/domain";
+import { episodeSchema, parseToml, showSchema } from "@podaerie/domain";
 import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, resolveShowId, resolveWorkspaceShows, savePendingOperation } from "../src/workspace";
 import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
-import type { MutationV4 as Operation } from "@castloop/domain";
+import type { MutationV4 as Operation } from "@podaerie/domain";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
 
 test("initializes a workspace and creates valid unpublished show and episode drafts", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = await newShow(root);
   const episodeId = await newEpisode(root, showId);
@@ -25,12 +25,12 @@ test("initializes a workspace and creates valid unpublished show and episode dra
 });
 
 test("new drafts do not reuse synced or pending IDs when local directories are absent", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-reserved-ids-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-reserved-ids-")); dirs.push(root);
   await initWorkspace(root);
   const oldShow = "s-01234567", newShowId = "s-12345678", oldEpisode = "e-01234567", pendingEpisode = "e-23456789", newEpisodeId = "e-3456789a";
   const ref = { key: "key", etag: '"etag"', size: 1, sha256: "a".repeat(64) };
   const file = { sha256: ref.sha256, deleted: true };
-  const statePath = join(root, ".castloop", "state.json");
+  const statePath = join(root, ".podaerie", "state.json");
   await writeFile(statePath, JSON.stringify({ version: 1, shows: { [oldShow]: { revision: 1, files: { "show.toml": file } } } }));
   const showCandidates = [oldShow, newShowId];
   expect(await newShow(root, () => showCandidates.shift()!)).toBe(newShowId);
@@ -48,7 +48,7 @@ test("new drafts do not reuse synced or pending IDs when local directories are a
 });
 
 test("reidentifying an Episode preserves its local media and original TOML", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-reidentify-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-reidentify-")); dirs.push(root);
   await initWorkspace(root);
   const show = await newShow(root), episode = await newEpisode(root, show);
   const path = join(root, show, episode, "episode.toml");
@@ -68,7 +68,7 @@ test("reidentifying an Episode preserves its local media and original TOML", asy
 });
 
 test("reidentifying a Show updates Episode ownership and preserves original files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-show-reidentify-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-show-reidentify-")); dirs.push(root);
   await initWorkspace(root);
   const show = await newShow(root), episode = await newEpisode(root, show);
   const showPath = join(root, show, "show.toml"), episodePath = join(root, show, episode, "episode.toml");
@@ -86,7 +86,7 @@ test("reidentifying a Show updates Episode ownership and preserves original file
 });
 
 test("a failed Show reidentification restores already changed TOML and the original directory", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-show-reidentify-failure-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-show-reidentify-failure-")); dirs.push(root);
   await initWorkspace(root);
   const show = await newShow(root), episode = await newEpisode(root, show);
   const showPath = join(root, show, "show.toml"), episodePath = join(root, show, episode, "episode.toml");
@@ -99,7 +99,7 @@ test("a failed Show reidentification restores already changed TOML and the origi
 });
 
 test("interrupted Show ID change restores mixed TOML, but never overwrites later edits", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-id-recovery-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-id-recovery-")); dirs.push(root);
   await initWorkspace(root);
   const show = await newShow(root), episode = await newEpisode(root, show), next = "s-01234567";
   const originalShow = await readFile(join(root, show, "show.toml")), originalEpisode = await readFile(join(root, show, episode, "episode.toml"));
@@ -110,7 +110,7 @@ test("interrupted Show ID change restores mixed TOML, but never overwrites later
     { relative: "show.toml", original: originalShow.toString("base64"), replacement: changedShow.toString("base64") },
     { relative: join(episode, "episode.toml"), original: originalEpisode.toString("base64"), replacement: changedEpisode.toString("base64") },
   ] };
-  await writeFile(join(root, ".castloop", "reidentify.json"), JSON.stringify(record));
+  await writeFile(join(root, ".podaerie", "reidentify.json"), JSON.stringify(record));
   await rename(join(root, show), join(root, next));
   await writeFile(join(root, next, "show.toml"), changedShow);
   await writeFile(join(root, next, episode, "episode.toml"), "administrator edit");
@@ -136,7 +136,7 @@ test("pull decisions preserve divergent edits and tombstones", () => {
 });
 
 test("install preserves existing backups and refuses to replace a missing source", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   const path = join(root, "show.toml");
   await writeFile(path, "local");
   await writeFile(`${path}.bak`, "older");
@@ -149,7 +149,7 @@ test("install preserves existing backups and refuses to replace a missing source
 });
 
 test("preflight validates every targeted TOML and preserves source bytes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = await newShow(root);
   const episodeId = await newEpisode(root, showId);
@@ -163,7 +163,7 @@ test("preflight validates every targeted TOML and preserves source bytes", async
 });
 
 test("pull stages a consistent snapshot, preserves divergent local edits and does not fetch tombstones", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = "s-01234567";
   const episodeId = "e-01234567";
@@ -193,26 +193,26 @@ test("pull stages a consistent snapshot, preserves divergent local edits and doe
   expect(await readFile(`${path}.bak`, "utf8")).toBe(local.toString());
   expect(result.tombstones).toEqual([`${episodeId}/episode.toml`]);
 
-  expect(JSON.parse(await readFile(join(root, ".castloop/state.json"), "utf8")).shows[showId].revision).toBe(2);
+  expect(JSON.parse(await readFile(join(root, ".podaerie/state.json"), "utf8")).shows[showId].revision).toBe(2);
 });
 
 test("revision drift between pages leaves local files and baseline unchanged", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = "s-01234567";
-  const baseline = await readFile(join(root, ".castloop/state.json"), "utf8");
+  const baseline = await readFile(join(root, ".podaerie/state.json"), "utf8");
   const ref = { key: "show", etag: '"etag"', size: 1, sha256: "a".repeat(64) };
   const deps = {
     async getPage(cursor?: string) { return { protocol_version: 4, show_id: showId, revision:cursor?2:1,
       entries:[{episode_id:cursor?"e-01234567":null,deleted:true}],next_cursor:cursor?null:"next"}; }
   };
   await expect(pullShow(root, showId, deps)).rejects.toThrow("changed during pull");
-  expect(await readFile(join(root, ".castloop/state.json"), "utf8")).toBe(baseline);
+  expect(await readFile(join(root, ".podaerie/state.json"), "utf8")).toBe(baseline);
   await expect(readFile(join(root, showId, "show.toml"))).rejects.toThrow();
 });
 
 test("a later backup failure leaves every pulled file and baseline unchanged", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = "s-01234567", episodeId = "e-01234567";
   const showPath = join(root, showId, "show.toml"), episodePath = join(root, showId, episodeId, "episode.toml");
@@ -227,7 +227,7 @@ test("a later backup failure leaves every pulled file and baseline unchanged", a
     ],next_cursor:null}; }
   };
   await pullShow(root, showId, deps);
-  const baseline = await readFile(join(root, ".castloop/state.json"));
+  const baseline = await readFile(join(root, ".podaerie/state.json"));
   const localShow = show("local"), localEpisode = episode("local");
   await writeFile(showPath, localShow);
   await writeFile(episodePath, localEpisode);
@@ -237,11 +237,11 @@ test("a later backup failure leaves every pulled file and baseline unchanged", a
   expect(await readFile(showPath)).toEqual(localShow);
   expect(await readFile(episodePath)).toEqual(localEpisode);
   expect(await readFile(`${showPath}.bak`)).toEqual(localShow);
-  expect(await readFile(join(root, ".castloop/state.json"))).toEqual(baseline);
+  expect(await readFile(join(root, ".podaerie/state.json"))).toEqual(baseline);
 });
 
 test("timezone normalization preserves the existing episode zone and backs up original bytes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   const path = join(root, "episode.toml");
   const original = Buffer.from('# Keep this comment\nschema_version = 1\nid = "e-01234567"\nshow_id = "s-01234567"\npublished_at = 2026-11-01T01:30:00-04:00\n');
   await writeFile(path, original);
@@ -276,7 +276,7 @@ test("push preflights the encoded inline batch including all TOML", () => {
 });
 
 test("a 1 MiB request leaves room for a readable receipt and one extra byte is rejected before saving", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-limit-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-limit-")); dirs.push(root);
   await initWorkspace(root);
   const showId = "s-01234567";
   const episodes = Array.from({length:4},(_,i)=>({mode:"create" as const,episode_id:"e-0000000"+i,
@@ -292,7 +292,7 @@ test("a 1 MiB request leaves room for a readable receipt and one extra byte is r
 });
 
 test("pending receipts preserve exact retry intent and reject tampering or ID reuse", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const operation: Operation = { protocol_version: 4, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
   const saved = await savePendingOperation(root, "s-01234567", operation);
@@ -302,7 +302,7 @@ test("pending receipts preserve exact retry intent and reject tampering or ID re
   expect(await savePendingOperation(root, "s-01234567", operation)).toEqual(saved);
   await expect(savePendingOperation(root, "s-01234567", { ...operation, expected_revision: 1 })).rejects.toThrow("different intent");
   await expect(readPendingOperation(root, "../escape")).rejects.toThrow("Invalid operation ID");
-  const path = join(root, ".castloop", "pending", `${operation.operation_id}.json`);
+  const path = join(root, ".podaerie", "pending", `${operation.operation_id}.json`);
   const tampered = JSON.parse(await readFile(path, "utf8"));
   tampered.operation.expected_revision = 4;
   await writeFile(path, JSON.stringify(tampered));
@@ -315,11 +315,11 @@ test("pending receipts preserve exact retry intent and reject tampering or ID re
 });
 
 test("abandoning preserves a receipt and refuses to overwrite a different record", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-abandon-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-abandon-")); dirs.push(root);
   await initWorkspace(root);
   const operation: Operation = { protocol_version: 4, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "show.delete", payload: { confirmed: true } };
   const saved = await savePendingOperation(root, "s-01234567", operation);
-  const directory = join(root, ".castloop", "abandoned"), path = join(directory, `${operation.operation_id}.json`);
+  const directory = join(root, ".podaerie", "abandoned"), path = join(directory, `${operation.operation_id}.json`);
   await mkdir(directory);
   await writeFile(path, "different");
   await expect(abandonPendingOperation(root, operation.operation_id)).rejects.toThrow("different contents");
@@ -332,7 +332,7 @@ test("abandoning preserves a receipt and refuses to overwrite a different record
 });
 
 test("accepted operations advance only the remote baseline without overwriting local edits", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = await newShow(root);
   const path = join(root, showId, "show.toml");
@@ -340,17 +340,17 @@ test("accepted operations advance only the remote baseline without overwriting l
   const ref = { key: `${showId}/_versions/test/show.toml`, etag: '"etag"', size: 5, sha256: "a".repeat(64) };
   const operation: Operation = { protocol_version: 4, operation_id: "12345678-1234-4234-8234-123456789abc", expected_revision: 0, action: "metadata.batch", payload: { show: { mode: "create", toml:local }, episodes: [] } };
   await recordAcceptedOperation(root, showId, operation, 1,[{episode_id:null,sha256:ref.sha256}]);
-  const state = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+  const state = JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8"));
   expect(state.shows[showId]).toMatchObject({ revision: 1, files: { "show.toml": { sha256: ref.sha256, deleted: false } } });
   expect(await readFile(path, "utf8")).toBe(local);
   await expect(recordAcceptedOperation(root, showId, operation, 3)).rejects.toThrow("hash");
   const staleDelete: Operation = { protocol_version: 4, operation_id: "22345678-1234-4234-8234-123456789abc", expected_revision: 5, action: "show.delete", payload: { confirmed: true } };
   expect(await recordAcceptedOperation(root, showId, staleDelete, 6)).toBe(false);
-  expect(JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8")).shows[showId].revision).toBe(1);
+  expect(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")).shows[showId].revision).toBe(1);
 });
 
 test("push preflight groups changed show and episode metadata in one show plan", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = await newShow(root);
   expect((await planMetadataPush(root, showId))[0]?.show).not.toBeNull();
@@ -361,7 +361,7 @@ test("push preflight groups changed show and episode metadata in one show plan",
 });
 
 test("guarded refresh and retry retain local edits and tolerate unrelated revision gaps", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-test-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-test-")); dirs.push(root);
   await initWorkspace(root);
   const showId = await newShow(root), path = join(root, showId, "show.toml");
   const original = createHash("sha256").update(await readFile(path)).digest("hex");
@@ -379,13 +379,13 @@ test("guarded refresh and retry retain local edits and tolerate unrelated revisi
   await writeFile(path, "new");
   expect(await refreshTarget(path, original, "new", sha256)).toBe(true);
   expect(await recordAcceptedOperation(root, showId, op, 9,[{episode_id:null,sha256}])).toBe(true);
-  const state = JSON.parse(await readFile(join(root, ".castloop", "state.json"), "utf8"));
+  const state = JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8"));
   expect(state.shows[showId].files["show.toml"].sha256).toBe(sha256);
   expect(state.shows[showId].revision).not.toBe(9);
 });
 
 test("a failed direct rename preserves the original TOML and removes the temporary file", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-rename-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-rename-")); dirs.push(root);
   const path = join(root, "episode.toml");
   await writeFile(path, "original");
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -402,7 +402,7 @@ test("pull compares local formatting and remote canonical values independently",
 });
 
 test("inline receipts retain exact TOML and refuse incompatible replay without deleting files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-inline-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-inline-")); dirs.push(root);
   await initWorkspace(root);
   const show = await newShow(root);
   const path = join(root, show, "show.toml");
@@ -418,7 +418,7 @@ test("inline receipts retain exact TOML and refuse incompatible replay without d
 });
 
 test("resolveShowId omits <show> only when the workspace unambiguously contains one Show", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-single-show-")); dirs.push(root);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-single-show-")); dirs.push(root);
   await initWorkspace(root);
   expect(await resolveWorkspaceShows(root)).toEqual([]);
   await expect(resolveShowId(root)).rejects.toThrow("No Show found in workspace");
@@ -430,7 +430,7 @@ test("resolveShowId omits <show> only when the workspace unambiguously contains 
   expect(await resolveShowId(root)).toBe(first);
 
   // Deleted Show in state.json does not break single-Show detection.
-  await writeFile(join(root, ".castloop", "state.json"), JSON.stringify({
+  await writeFile(join(root, ".podaerie", "state.json"), JSON.stringify({
     version: 1,
     shows: { "s-99999999": { revision: 2, files: { "show.toml": { sha256: "a".repeat(64), deleted: true } } } },
   }));

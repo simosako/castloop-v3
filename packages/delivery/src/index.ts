@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { configuredHttpsOrigin } from "@castloop/domain/origin";
+import { configuredHttpsOrigin } from "@podaerie/domain/origin";
 import { isAllowedPurgePrefix, publicShowId, serve } from "./serve";
 
 export default class Delivery extends WorkerEntrypoint<DeliveryEnv> {

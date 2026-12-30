@@ -1,5 +1,6 @@
 {
-  "name": "castloop",
+  "name": "podaerie-monorepo",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -17,9 +18,10 @@
     "types:packages": "tsc -p packages/domain/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/worker/tsconfig.json && tsc -p packages/delivery/tsconfig.json",
     "build:workers": "node scripts/build-workers.mjs",
     "build:cli": "npm run build:workers && node scripts/build-cli.mjs",
+    "stage:npm": "npm run build:cli && node scripts/stage-npm-package.mjs",
     "verify:bundles": "wrangler deploy --dry-run -c packages/worker/wrangler.copier.jsonc && wrangler deploy --dry-run -c packages/worker/wrangler.jsonc && wrangler deploy --dry-run -c packages/delivery/wrangler.jsonc",
     "verify:deployed": "tsx scripts/deployed-smoke.ts",
-    "setup": "npm run build:cli && node dist/castloop.mjs setup",
+    "setup": "npm run build:cli && node dist/podaerie.mjs setup",
     "test:setup": "vitest run --config vitest.config.ts scripts/setup"
   },
   "devDependencies": {

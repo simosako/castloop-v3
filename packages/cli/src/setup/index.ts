@@ -67,9 +67,9 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
 
   const secretsToRedact: Array<string | undefined> = [
     env.CLOUDFLARE_API_TOKEN,
-    env.CASTLOOP_ADMIN_TOKEN,
-    env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY,
-    env.CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY,
+    env.PODAERIE_ADMIN_TOKEN,
+    env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY,
+    env.PODAERIE_WORKER_R2_SECRET_ACCESS_KEY,
     env.ZONE_PURGE_TOKEN,
   ];
 

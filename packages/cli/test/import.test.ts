@@ -10,11 +10,11 @@ import { linkWorkspaceConfig, prepareImport } from "../src/import";
 import { compareFeeds, runImportVerify, selectSampleIndices } from "../src/import-verify";
 import { planMetadataPush } from "../src/metadata";
 import { initWorkspace, newShow } from "../src/workspace";
-import { readVerificationFeed } from "@castloop/domain";
+import { readVerificationFeed } from "@podaerie/domain";
 import { serveFetch, spawnCapture } from "./helpers";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
-const cliBundle = resolve(TEST_DIR, "../../../dist/castloop.mjs");
+const cliBundle = resolve(TEST_DIR, "../../../dist/podaerie.mjs");
 
 const source = "https://example.org/rss";
 const zone = { timezone: "Asia/Tokyo" };
@@ -26,7 +26,7 @@ const xml = `<rss><channel><title>Demo</title><description>About</description><l
 <item><title>Second</title><guid>0003</guid><description>Text</description><pubDate>Wed, 25 Mar 2020 22:00:00 GMT</pubDate>
 <enclosure url="https://example.org/audio2"/></item></channel></rss>`;
 const cover = PNG.sync.write(new PNG({ width: 1400, height: 1400 }), { colorType: 2 });
-const temp = () => mkdtemp(join(tmpdir(), "castloop-import-"));
+const temp = () => mkdtemp(join(tmpdir(), "podaerie-import-"));
 
 test("offline retry reuses the snapshot, verified media and generated identities and keeps local edits", async () => {
   const root = await temp();
@@ -78,7 +78,7 @@ test("offline retry reuses the snapshot, verified media and generated identities
     const media = join(root, one.audio!.path);
     await writeFile(media, Buffer.concat([await readFile(media), Buffer.alloc(10)]));
     expect((await check()).issues.some(i => i.message.includes("differs"))).toBe(true);
-    await writeFile(join(root, ".castloop/import/source.xml"), xml + " ");
+    await writeFile(join(root, ".podaerie/import/source.xml"), xml + " ");
     await expect(check()).rejects.toThrow("Saved RSS changed");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -165,7 +165,7 @@ test("same URL and equal bytes inherit Show artwork, distinct covers survive off
     await writeFile(toml,(await readFile(toml,"utf8")).replace("cover.png","other.png"));
     const mismatch = await prepareImport(root,undefined,{});
     expect(mismatch.issues.filter(i=>i.message==="Restore the imported artwork selection")).toHaveLength(1);
-    const file = join(root,".castloop/import/inventory.json");
+    const file = join(root,".podaerie/import/inventory.json");
     await writeFile(file,JSON.stringify({...result.plan,version:1}));
     await expect(prepareImport(root,undefined,{})).rejects.toThrow("fresh directory");
   } finally { await rm(root,{recursive:true,force:true}); }
@@ -276,7 +276,7 @@ test("import runs directly within an existing configured workspace and protects 
     const plans = await planMetadataPush(root);
     expect(plans.map(p => p.showId)).toEqual([existingShow]);
     // Explicit push targeting the unuploaded imported Show must fail with UsageError.
-    await expect(planMetadataPush(root, plan.show_id)).rejects.toThrow("castloop import upload");
+    await expect(planMetadataPush(root, plan.show_id)).rejects.toThrow("podaerie import upload");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

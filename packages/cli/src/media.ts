@@ -6,7 +6,7 @@ import { parseStream, parseBlob } from "music-metadata";
 import { imageSize } from "image-size";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
-import type { AudioMime } from "@castloop/domain";
+import type { AudioMime } from "@podaerie/domain";
 import { UsageError } from "./errors";
 
 const MAX_AUDIO_BYTES = 1024 * 1024 * 1024;
@@ -27,7 +27,7 @@ function suggestedOutput(inputPath: string, suffix: string, extension: string): 
 
 function withAudioHint(message: string, displayPath: string, reason: "video" | "format" | "corrupt" | "size"): UsageError {
   const input = shellQuote(displayPath);
-  const output = shellQuote(suggestedOutput(displayPath, "castloop", "m4a"));
+  const output = shellQuote(suggestedOutput(displayPath, "podaerie", "m4a"));
   const command = reason === "video"
     ? `ffmpeg -i ${input} -vn -c:a aac -b:a 128k -movflags +faststart ${output}`
     : reason === "size"
@@ -41,8 +41,8 @@ function withAudioHint(message: string, displayPath: string, reason: "video" | "
 function withCoverHint(message: string, displayPath: string, reason: "dimensions" | "alpha" | "colorspace" | "size" | "decode"): UsageError {
   const input = shellQuote(displayPath);
   const output = reason === "alpha"
-    ? shellQuote(suggestedOutput(displayPath, "castloop", "png"))
-    : shellQuote(suggestedOutput(displayPath, "castloop", "jpg"));
+    ? shellQuote(suggestedOutput(displayPath, "podaerie", "png"))
+    : shellQuote(suggestedOutput(displayPath, "podaerie", "jpg"));
   const command = reason === "alpha"
     ? `magick ${input} -background white -alpha remove -alpha off -colorspace sRGB -type TrueColor ${output}`
     : reason === "colorspace"

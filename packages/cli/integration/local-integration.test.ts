@@ -1,4 +1,4 @@
-import {canonicalToml,parseToml,showSchema} from "@castloop/domain";
+import {canonicalToml,parseToml,showSchema} from "@podaerie/domain";
 import { expect, test } from "vitest";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,17 +16,17 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 // Run only against the explicitly started local integration fixture. It exposes
 // an unauthenticated test S3 adapter and must never be deployed.
 test("standalone CLI syncs revisions with the real local management Worker and R2", async () => {
-  const origin = process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN;
+  const origin = process.env.PODAERIE_LOCAL_INTEGRATION_ORIGIN;
   if (origin !== "http://127.0.0.1:18787") throw new Error("Expected the dedicated local integration fixture on 127.0.0.1:18787");
   const canonical = (source:string)=>canonicalToml(showSchema.parse(parseToml(source)));
-  const base = await mkdtemp(join(tmpdir(), "castloop-real-worker-"));
+  const base = await mkdtemp(join(tmpdir(), "podaerie-real-worker-"));
   const first = join(base, "first"), second = join(base, "second"), collision = join(base, "collision");
-  const binary = resolve(SCRIPT_DIR, "../../../dist/castloop.mjs");
-  const env = { ...process.env, XDG_CONFIG_HOME: join(base, "config"), CASTLOOP_ADMIN_TOKEN: "local-integration-token", CASTLOOP_CLI_R2_ACCESS_KEY_ID: "local-test", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "local-test" };
+  const binary = resolve(SCRIPT_DIR, "../../../dist/podaerie.mjs");
+  const env = { ...process.env, XDG_CONFIG_HOME: join(base, "config"), PODAERIE_ADMIN_TOKEN: "local-integration-token", PODAERIE_CLI_R2_ACCESS_KEY_ID: "local-test", PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "local-test" };
   async function run(root: string, ...args: string[]) {
     const media = args.some(a=>["upload-audio","upload-cover","cleanup","inventory"].includes(a));
     const { code, stdout: output, stderr: error } = await spawnCapture(process.execPath, [binary, ...args], { cwd: root, env:media ? env : {...env,
-      CASTLOOP_CLI_R2_ACCESS_KEY_ID:"",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:""} });
+      PODAERIE_CLI_R2_ACCESS_KEY_ID:"",PODAERIE_CLI_R2_SECRET_ACCESS_KEY:""} });
     return { code, output, error };
   }
   try {
@@ -39,7 +39,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     for (const root of [second, collision]) {
       await mkdir(root);
       expect((await run(root, "init")).code).toBe(0);
-      await copyFile(join(first, ".castloop/config.toml"), join(root, ".castloop/config.toml"));
+      await copyFile(join(first, ".podaerie/config.toml"), join(root, ".podaerie/config.toml"));
     }
     const created = await run(first, "show", "new");
     expect(created.code).toBe(0);
@@ -108,17 +108,17 @@ test("standalone CLI syncs revisions with the real local management Worker and R
       const info = await run(second,"episode","info",showId!,episodeId!,"--json");
       expect(JSON.parse(info.output).data.audio.mime).toBe("audio/mpeg");
       const before = await readFile(join(second,showId!,"show.toml"));
-      const state = await readFile(join(second,".castloop","state.json"));
+      const state = await readFile(join(second,".podaerie","state.json"));
       await fetch(origin+"/__local-fixture/interrupt-pull",{method:"POST"});
       expect((await run(second,"pull","--show",showId!)).code).toBe(1);
       expect(await readFile(join(second,showId!,"show.toml"))).toEqual(before);
-      expect(await readFile(join(second,".castloop","state.json"))).toEqual(state);
+      expect(await readFile(join(second,".podaerie","state.json"))).toEqual(state);
       expect((await run(second,"pull","--show",showId!)).code).toBe(0);
       expect(await readFile(join(second,showId!,episodeId!,"episode.toml"),"utf8")).toContain("Local episode");
       expect(await (await fetch(origin+"/__local-fixture/toml-requests")).json()).toEqual({count:0});
     }
     expect({ code: audio.code, error: audio.error, output: JSON.parse(audio.output) }).toMatchObject({ code: 0, error: "", output: { result: { acceptance: "accepted", delivery: "applied" } } });
-    if (process.env.CASTLOOP_LOCAL_LARGE_AUDIO === "1") {
+    if (process.env.PODAERIE_LOCAL_LARGE_AUDIO === "1") {
       for (const name of ["50mib-silence.mp3", "100mib-silence.mp3"]) {
         const largePath = resolve(SCRIPT_DIR, `../../../.local-test/mp3-decoder/${name}`);
         const uploaded = await run(first, "episode", "upload-audio", showId!, episodeId!, largePath, "--json");
@@ -292,7 +292,7 @@ test("standalone CLI syncs revisions with the real local management Worker and R
     const staleRetry = await run(first, "operation", "retry", lostId, "--json");
     expect(staleRetry.code).toBe(1);
     expect(JSON.parse(staleRetry.output)).toMatchObject({ operation_id: lostId, acceptance: "unknown", receipt_retained: true, exit_code: 1 });
-    const pending = join(first, ".castloop", "pending", lostId + ".json");
+    const pending = join(first, ".podaerie", "pending", lostId + ".json");
     expect(JSON.parse(await readFile(pending, "utf8")).operation.operation_id).toBe(lostId);
     const latest = await run(first, "pull", "--show", otherId!, "--json");
     expect({ code: latest.code, body: JSON.parse(latest.output) }).toMatchObject({ code: 0, body: { shows: [{ revision: 2 }] } });
@@ -307,10 +307,10 @@ import { initWorkspace } from "../src/workspace";
 
 test("private import retries lost registrations and verifies mixed-format Episodes", async () => {
   const origin = "http://127.0.0.1:18787";
-  expect(process.env.CASTLOOP_LOCAL_INTEGRATION_ORIGIN).toBe(origin);
-  const root = await mkdtemp(join(tmpdir(), "castloop-bulk-"));
+  expect(process.env.PODAERIE_LOCAL_INTEGRATION_ORIGIN).toBe(origin);
+  const root = await mkdtemp(join(tmpdir(), "podaerie-bulk-"));
   const source = "https://example.org/rss";
-  const count = Number(process.env.CASTLOOP_LOCAL_ARCHIVE_SIZE ?? 36);
+  const count = Number(process.env.PODAERIE_LOCAL_ARCHIVE_SIZE ?? 36);
   if (![36,100,101,1000].includes(count)) throw Error("Unexpected test size");
   const custom = PNG.sync.write(new PNG({width:1401,height:1401}),{colorType:2});
   const xml = `<rss><channel><title>Demo</title><description>About</description><link>https://example.org/</link>
@@ -356,9 +356,9 @@ test("private import retries lost registrations and verifies mixed-format Episod
     return response;
   });
   const run = async (...args:string[]) => {
-    const { code, stdout: out, stderr: err } = await spawnCapture(process.execPath, [resolve(SCRIPT_DIR,"../../../dist/castloop.mjs"),...args], { cwd:root,
-      env:{...process.env,XDG_CONFIG_HOME:join(root,"config"),CASTLOOP_ADMIN_TOKEN:"local-integration-token",
-        CASTLOOP_CLI_R2_ACCESS_KEY_ID:"local-test",CASTLOOP_CLI_R2_SECRET_ACCESS_KEY:"local-test"} });
+    const { code, stdout: out, stderr: err } = await spawnCapture(process.execPath, [resolve(SCRIPT_DIR,"../../../dist/podaerie.mjs"),...args], { cwd:root,
+      env:{...process.env,XDG_CONFIG_HOME:join(root,"config"),PODAERIE_ADMIN_TOKEN:"local-integration-token",
+        PODAERIE_CLI_R2_ACCESS_KEY_ID:"local-test",PODAERIE_CLI_R2_SECRET_ACCESS_KEY:"local-test"} });
     return {code,out,err};
   };
   try {
@@ -370,7 +370,7 @@ test("private import retries lost registrations and verifies mixed-format Episod
     });
     expect(input.issues).toEqual([]);
     await initWorkspace(root);
-    const config = join(root,".castloop/config.toml");
+    const config = join(root,".podaerie/config.toml");
     const settings = `management_url = "${proxy.url.origin}"
 r2_endpoint = "${origin}"
 account_id = "${"a".repeat(32)}"
@@ -382,7 +382,7 @@ delivery_bucket = "test-delivery"`;
     const unpublished = await readFile(showFile,"utf8");
     await writeFile(showFile,unpublished.replace(/publish\s*=\s*false/,"publish = true"));
     expect((await upload()).code).toBe(2);
-    expect(await fileExists(join(root,".castloop/import/upload.json"))).toBe(false);
+    expect(await fileExists(join(root,".podaerie/import/upload.json"))).toBe(false);
     await writeFile(showFile,unpublished);
     if (count === 36) {
       // Four otherwise valid TOMLs exceed 900,000 UTF-8 bytes, but fit the 1 MiB request limit.
@@ -499,7 +499,7 @@ delivery_bucket = "test-delivery"`;
     expect(updated).toContain(firstItem.episode_id+"/audio.m4a");
     const transfer = async (body:object) => {
       const response = await fetch(origin+"/v1/shows/"+show+"/redirect",{method:"POST",headers:{
-        Authorization:"Bearer local-integration-token","Castloop-Protocol":"4","Content-Type":"application/json"},
+        Authorization:"Bearer local-integration-token","PodAerie-Protocol":"4","Content-Type":"application/json"},
         body:JSON.stringify({show_id:show,protocol_version:4,...body})});
       expect(response.status).toBe(200);
       return await response.json() as {revision:number};

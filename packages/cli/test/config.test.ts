@@ -7,7 +7,7 @@ import { feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, 
 import { initWorkspace } from "../src/workspace";
 
 test("workspace configuration excludes credentials; credentials use a separate protected file", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-config-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-config-"));
   try {
     await initWorkspace(root);
     await setConfigValue(root, "management_url", "https://example.test");
@@ -15,16 +15,16 @@ test("workspace configuration excludes credentials; credentials use a separate p
     await setConfigValue(root, "management_bucket", "test-bucket");
     await expect(setConfigValue(root, "admin_token", "not-allowed")).rejects.toThrow();
     await expect(setConfigValue(root, "management_url", "http://example.test")).rejects.toThrow();
-    const directory = join(root, "user-config", "castloop");
+    const directory = join(root, "user-config", "podaerie");
     await setSecret(directory, "admin_token", "private-token");
     await setSecret(directory, "r2_access_key_id", "test-id");
     expect((await readSecrets(directory, {})).admin_token).toBe("private-token");
-    expect((await readSecrets(directory, { CASTLOOP_ADMIN_TOKEN: "override" })).admin_token).toBe("override");
-    const overridden = await readSecrets(directory, { CASTLOOP_CLI_R2_ACCESS_KEY_ID: "override-id", CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "override-secret" });
+    expect((await readSecrets(directory, { PODAERIE_ADMIN_TOKEN: "override" })).admin_token).toBe("override");
+    const overridden = await readSecrets(directory, { PODAERIE_CLI_R2_ACCESS_KEY_ID: "override-id", PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "override-secret" });
     expect(overridden.r2_access_key_id).toBe("override-id");
     expect(overridden.r2_secret_access_key).toBe("override-secret");
     expect((await readConfig(root)).management_bucket).toBe("test-bucket");
-    expect(await readFile(join(root, ".castloop", "config.toml"), "utf8")).not.toContain("private-token");
+    expect(await readFile(join(root, ".podaerie", "config.toml"), "utf8")).not.toContain("private-token");
     if (process.platform !== "win32") expect((await stat(join(directory, "credentials.toml"))).mode & 0o777).toBe(0o600);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -65,7 +65,7 @@ test("secret prompt never echoes input and restores terminal mode on completion 
 });
 
 test("per-profile credentials isolate environments while preserving legacy keys and env overrides", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-profiles-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-profiles-"));
   try {
     const dir = join(root, "config");
     await setSecret(dir, "admin_token", "legacy-token");
@@ -90,13 +90,13 @@ test("per-profile credentials isolate environments while preserving legacy keys 
       r2_access_key_id: undefined,
       r2_secret_access_key: undefined,
     });
-    // CASTLOOP_PROFILE overrides workspace profile; CASTLOOP_* secrets override profile file values.
-    expect(await readSecrets(dir, { CASTLOOP_PROFILE: "staging" }, "prod")).toEqual({
+    // PODAERIE_PROFILE overrides workspace profile; PODAERIE_* secrets override profile file values.
+    expect(await readSecrets(dir, { PODAERIE_PROFILE: "staging" }, "prod")).toEqual({
       admin_token: "staging-token",
       r2_access_key_id: undefined,
       r2_secret_access_key: undefined,
     });
-    expect(await readSecrets(dir, { CASTLOOP_ADMIN_TOKEN: "env-override" }, "prod")).toEqual({
+    expect(await readSecrets(dir, { PODAERIE_ADMIN_TOKEN: "env-override" }, "prod")).toEqual({
       admin_token: "env-override",
       r2_access_key_id: "prod-key",
       r2_secret_access_key: undefined,
@@ -116,10 +116,10 @@ test("per-profile credentials isolate environments while preserving legacy keys 
 });
 
 test("delivery_base and profile config values validate and resolve feed URLs", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-delivery-base-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-delivery-base-"));
   try {
     await initWorkspace(root);
-    await writeFile(join(root, ".castloop", "installation.json"), JSON.stringify({ version: 1, delivery_base: "https://manifest.example" }));
+    await writeFile(join(root, ".podaerie", "installation.json"), JSON.stringify({ version: 1, delivery_base: "https://manifest.example" }));
     expect(await resolveDeliveryBase(root)).toBe("https://manifest.example");
     expect(feedUrlFor(await resolveDeliveryBase(root), "s-01234567")).toBe("https://manifest.example/s-01234567/feed.xml");
 
@@ -130,8 +130,8 @@ test("delivery_base and profile config values validate and resolve feed URLs", a
     expect(config.profile).toBe("prod-1");
     expect(await resolveDeliveryBase(root, config)).toBe("https://podcast.example");
     expect(resolveProfile(config, {})).toBe("prod-1");
-    expect(resolveProfile(config, { CASTLOOP_PROFILE: "env-prof" })).toBe("env-prof");
-    expect(resolveProfile(config, { CASTLOOP_PROFILE: "env-prof" }, "flag-prof")).toBe("flag-prof");
+    expect(resolveProfile(config, { PODAERIE_PROFILE: "env-prof" })).toBe("env-prof");
+    expect(resolveProfile(config, { PODAERIE_PROFILE: "env-prof" }, "flag-prof")).toBe("flag-prof");
 
     await expect(setConfigValue(root, "delivery_base", "http://remote.example")).rejects.toThrow();
     await expect(setConfigValue(root, "delivery_base", "https://podcast.example/path")).rejects.toThrow();

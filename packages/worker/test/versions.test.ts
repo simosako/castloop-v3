@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import { initializeSchema } from "../src/storage";
 
-import { canonicalToml, publicationValue } from "@castloop/domain";
+import { canonicalToml, publicationValue } from "@podaerie/domain";
 import { versionSnapshot, episodePageSql, prepareVersion, insertEpisodeVersion, insertShowVersion, selectedEpisode, selectedShow } from "../src/versions";
 
 function inDatabase(run: (storage: DurableObjectStorage) => void | Promise<void>) {

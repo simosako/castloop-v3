@@ -105,13 +105,13 @@ export function manualR2GuidanceText(accountId: string, names: ResourceNames): s
   return [
     "Manual R2 S3 credentials required.",
     `Create two R2 API tokens in the Cloudflare dashboard: https://dash.cloudflare.com/${accountId}/r2/api-tokens`,
-    `  1. CLI R2 key (CASTLOOP_CLI_R2_*):`,
+    `  1. CLI R2 key (PODAERIE_CLI_R2_*):`,
     `     - Bucket: ${names.managementBucket} (Object Read & Write)`,
-    `  2. Copier R2 key (CASTLOOP_WORKER_R2_*):`,
+    `  2. Copier R2 key (PODAERIE_WORKER_R2_*):`,
     `     - Preferred: ${names.managementBucket} (Object Read) + ${names.deliveryBucket} (Object Read & Write)`,
     `     - Dashboard fallback if split permissions are unavailable: Object Read & Write on both ${names.managementBucket} and ${names.deliveryBucket}`,
-    "You can either export CASTLOOP_CLI_R2_ACCESS_KEY_ID / CASTLOOP_CLI_R2_SECRET_ACCESS_KEY and",
-    "CASTLOOP_WORKER_R2_ACCESS_KEY_ID / CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY, or enter them at the prompts below.",
+    "You can either export PODAERIE_CLI_R2_ACCESS_KEY_ID / PODAERIE_CLI_R2_SECRET_ACCESS_KEY and",
+    "PODAERIE_WORKER_R2_ACCESS_KEY_ID / PODAERIE_WORKER_R2_SECRET_ACCESS_KEY, or enter them at the prompts below.",
   ].join("\n");
 }
 
@@ -134,29 +134,29 @@ export async function readManualR2Credentials(options: {
   const prompt = options.prompt ?? ((label: string) => promptSecret(label));
   const log = options.log ?? console.log;
 
-  const envCliId = env.CASTLOOP_CLI_R2_ACCESS_KEY_ID?.trim();
-  const envCliSecret = env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY?.trim();
-  const envWorkerId = env.CASTLOOP_WORKER_R2_ACCESS_KEY_ID?.trim();
-  const envWorkerSecret = env.CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY?.trim();
+  const envCliId = env.PODAERIE_CLI_R2_ACCESS_KEY_ID?.trim();
+  const envCliSecret = env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY?.trim();
+  const envWorkerId = env.PODAERIE_WORKER_R2_ACCESS_KEY_ID?.trim();
+  const envWorkerSecret = env.PODAERIE_WORKER_R2_SECRET_ACCESS_KEY?.trim();
 
   if (!envCliId || !envCliSecret || !envWorkerId || !envWorkerSecret) {
     log(manualR2GuidanceText(options.accountId, options.names));
   }
 
   const cliAccessKeyId = validateNonEmptyCredential(
-    "CASTLOOP_CLI_R2_ACCESS_KEY_ID",
+    "PODAERIE_CLI_R2_ACCESS_KEY_ID",
     envCliId || (await prompt("CLI R2 Access Key ID (management bucket R/W)")),
   );
   const cliSecretAccessKey = validateNonEmptyCredential(
-    "CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
+    "PODAERIE_CLI_R2_SECRET_ACCESS_KEY",
     envCliSecret || (await prompt("CLI R2 Secret Access Key")),
   );
   const copierAccessKeyId = validateNonEmptyCredential(
-    "CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
+    "PODAERIE_WORKER_R2_ACCESS_KEY_ID",
     envWorkerId || (await prompt("Copier R2 Access Key ID (management R + delivery R/W)")),
   );
   const copierSecretAccessKey = validateNonEmptyCredential(
-    "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
+    "PODAERIE_WORKER_R2_SECRET_ACCESS_KEY",
     envWorkerSecret || (await prompt("Copier R2 Secret Access Key")),
   );
 

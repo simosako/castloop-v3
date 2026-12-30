@@ -10,10 +10,10 @@ export const root = resolve(SCRIPT_DIR, "../..");
 export const credentials = [
   "CLOUDFLARE_ACCOUNT_ID",
   "CLOUDFLARE_API_TOKEN",
-  "CASTLOOP_CLI_R2_ACCESS_KEY_ID",
-  "CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
-  "CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
-  "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_CLI_R2_ACCESS_KEY_ID",
+  "PODAERIE_CLI_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_WORKER_R2_ACCESS_KEY_ID",
+  "PODAERIE_WORKER_R2_SECRET_ACCESS_KEY",
 ];
 
 export function liveMode(args: string[]) {
@@ -255,8 +255,8 @@ export class Installation {
     }
     this.deliveryUrl = workerOrigin(await this.deploy("placeholder", this.delivery), this.delivery);
     await this.deploy("copier", this.copier, {
-      CASTLOOP_WORKER_R2_ACCESS_KEY_ID: process.env.CASTLOOP_WORKER_R2_ACCESS_KEY_ID!,
-      CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: process.env.CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY!,
+      PODAERIE_WORKER_R2_ACCESS_KEY_ID: process.env.PODAERIE_WORKER_R2_ACCESS_KEY_ID!,
+      PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: process.env.PODAERIE_WORKER_R2_SECRET_ACCESS_KEY!,
     });
     this.managementUrl = workerOrigin(await this.deploy("management", this.management, { ADMIN_TOKEN: this.admin }), this.management);
     await this.deploy("delivery", this.delivery);

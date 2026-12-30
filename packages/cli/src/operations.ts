@@ -1,11 +1,11 @@
 import { basename } from "node:path";
-import { episodeSchema } from "@castloop/domain";
+import { episodeSchema } from "@podaerie/domain";
 import { localObservation } from "./metadata";
 import { assertNoPendingOperations } from "./workspace";
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV4 as Operation } from "@castloop/domain";
+import { publicAudioMime, audioFilename, MANAGEMENT_PROTOCOL, canonicalJson, episodeIdPattern, parseToml, showIdPattern, showSchema, type MutationV4 as Operation } from "@podaerie/domain";
 import { requireGuards,detail,discoverShows, fetchCheck, fetchInventory, registerInventory, RejectedOperationError, submitOperation, submitRecovery, UncertainOperationError, type CheckResult, type OperationResponse } from "./api";
 import { credentialsDirectory, feedUrlFor, readConfig, readSecrets } from "./config";
 import { recordAcceptedOperation } from "./metadata";
@@ -15,11 +15,11 @@ import { createR2Client, listR2ShowObjects, putR2Audio, putR2Cover } from "./r2"
 import { UsageError } from "./errors";
 
 export function deliveryCheck(showId: string) {
-  return `castloop check --show ${showId} --delivery`;
+  return `podaerie check --show ${showId} --delivery`;
 }
 
 export function pendingAdvice(showId: string) {
-  return `Delivery is incomplete. Run ${deliveryCheck(showId)}, then castloop recover ${showId} if still pending.`;
+  return `Delivery is incomplete. Run ${deliveryCheck(showId)}, then podaerie recover ${showId} if still pending.`;
 }
 
 export class CancelledOperation extends Error {}
@@ -29,7 +29,7 @@ export function reportAcceptedLocalFailure(result: OperationResponse | undefined
   if (!result) return;
   console.error(`Operation ${result.operation_id} was accepted at revision ${result.accepted_revision}; delivery: ${result.delivery}. A later local step failed.`);
   for (const issue of result.validation_issues) console.error(`${issue.path}: ${issue.message}`);
-  if (receiptRetained) console.error(`The operation receipt was retained; use castloop operation retry ${result.operation_id} after fixing the local error.`);
+  if (receiptRetained) console.error(`The operation receipt was retained; use podaerie operation retry ${result.operation_id} after fixing the local error.`);
 }
 
 function mutationFailure(error: unknown, showId: string, episodeId: string | undefined, operationId: string | undefined, result: OperationResponse | undefined, receiptSaved: boolean): void {
@@ -127,7 +127,7 @@ export async function uploadAudio(root: string, explicitShowId: string | undefin
     try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
     catch (error) {
       if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operationId, error); receiptSaved = false; }
-      else if (!json) console.error(`Retained operation ${operationId}; use castloop operation retry ${operationId}.`);
+      else if (!json) console.error(`Retained operation ${operationId}; use podaerie operation retry ${operationId}.`);
       throw error;
     }
     const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);
@@ -170,7 +170,7 @@ export async function deleteEntity(root: string, explicitShowId: string | undefi
   try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
   catch (error) {
     if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operation.operation_id, error); receiptSaved = false; }
-    else if (!json) console.error(`Retained operation ${operation.operation_id}; use castloop operation retry ${operation.operation_id}.`);
+    else if (!json) console.error(`Retained operation ${operation.operation_id}; use podaerie operation retry ${operation.operation_id}.`);
     throw error;
   }
   const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);
@@ -216,7 +216,7 @@ export async function uploadCover(root: string, explicitShowId: string | undefin
     try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
     catch (error) {
       if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operationId, error); receiptSaved = false; }
-      else if (!json) console.error(`Retained operation ${operationId}; use castloop operation retry ${operationId}.`);
+      else if (!json) console.error(`Retained operation ${operationId}; use podaerie operation retry ${operationId}.`);
       throw error;
     }
     if (episodeId) {
@@ -224,7 +224,7 @@ export async function uploadCover(root: string, explicitShowId: string | undefin
       const local = await finishSubmission(root,config.management_url,secrets.admin_token,receipt,result);
       receiptSaved = local.receipt_retained;
       if (local.issue) throw Error(local.issue.message);
-      if (!json && local.local_refresh === "skipped") console.error("Local file changed. Run castloop pull before editing.");
+      if (!json && local.local_refresh === "skipped") console.error("Local file changed. Run podaerie pull before editing.");
       return mutationSuccess(json,"Cover",showId,episodeId,result,local.baseline_updated);
     }
     const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);
@@ -327,7 +327,7 @@ export async function changeDelivery(root: string, explicitShowId: string | unde
   try { result = await submitOperation(config.management_url, secrets.admin_token, showId, operation); }
   catch (error) {
     if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operation.operation_id, error); receiptSaved = false; }
-    else if (!json) console.error(`Retained operation ${operation.operation_id}; use castloop operation retry ${operation.operation_id}.`);
+    else if (!json) console.error(`Retained operation ${operation.operation_id}; use podaerie operation retry ${operation.operation_id}.`);
     throw error;
   }
   const baselineUpdated = await recordAcceptedOperation(root, showId, operation, result.accepted_revision);

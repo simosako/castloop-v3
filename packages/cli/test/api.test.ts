@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { collectSnapshot, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError } from "../src/api";
-import type { MutationV4 as Operation } from "@castloop/domain";
+import type { MutationV4 as Operation } from "@podaerie/domain";
 
 const id = "s-01234567";
 const ref = { key: "key", etag: '"etag"', size: 1, sha256: "a".repeat(64) };
@@ -57,7 +57,7 @@ test("unchanged requires a successful guarded response with the matching ID and 
 test("check collects diagnostics from every page and rejects a changed revision",async()=>{
   const {fetchCheck}=await import("../src/api");
   const run=(revision:number)=>fetchCheck("https://example.test","token",id,async(url,options)=>{
-    expect(new Headers(options.headers).get("Castloop-Protocol")).toBe("4");
+    expect(new Headers(options.headers).get("PodAerie-Protocol")).toBe("4");
     const second=url.searchParams.get("cursor")==="next";
     return Response.json({protocol_version:4,show_id:id,revision:second?revision:1,delivery_base:"https://example.test",
       outcomes:[],delivery_paths:[],cleanup_claims:[],probes:1,incomplete:second,next_cursor:second?null:"next",

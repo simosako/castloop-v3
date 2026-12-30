@@ -45,7 +45,7 @@ const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export function defaultWorkspacePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const home = env.HOME || homedir();
-  return join(home, "castloop-workspace");
+  return join(home, "podaerie-workspace");
 }
 
 export function validateAccountId(accountId: string): string {
@@ -290,9 +290,9 @@ export function parseArgs(
 
 export function usageText(): string {
   return [
-    "Usage: castloop setup [options]",
+    "Usage: podaerie setup [options]",
     "",
-    "Provision or update a Castloop installation on Cloudflare (workers.dev or custom domain).",
+    "Provision or update a PodAerie installation on Cloudflare (workers.dev or custom domain).",
     "",
     "Options:",
     "  --prefix <name>          Installation prefix (1-61 chars: a-z, 0-9, internal hyphens).",
@@ -301,7 +301,7 @@ export function usageText(): string {
     "  --custom-domain <host>   Configure an R2 custom delivery domain (bare host or https://<host>),",
     "                           Cache Rule, and zone-scoped ZONE_PURGE_TOKEN (works in create and --update).",
     "  --zone-id <id>           Cloudflare Zone ID for --custom-domain (auto-detected from active zones).",
-    "  --workspace <dir>        Local Castloop CLI workspace directory (default: ~/castloop-workspace).",
+    "  --workspace <dir>        Local PodAerie CLI workspace directory (default: ~/podaerie-workspace).",
     "  --manual-r2-keys         Provide pre-created R2 S3 credentials via env vars or TTY prompts",
     "                           instead of auto-creating Account Owned API Tokens.",
     "  --update                 Redeploy Workers for an existing installation without recreating",
@@ -312,10 +312,10 @@ export function usageText(): string {
     "  -h, --help               Show this help message.",
     "",
     "Environment variables for --manual-r2-keys (optional; otherwise prompted on TTY):",
-    "  CASTLOOP_CLI_R2_ACCESS_KEY_ID",
-    "  CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
-    "  CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
-    "  CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
+    "  PODAERIE_CLI_R2_ACCESS_KEY_ID",
+    "  PODAERIE_CLI_R2_SECRET_ACCESS_KEY",
+    "  PODAERIE_WORKER_R2_ACCESS_KEY_ID",
+    "  PODAERIE_WORKER_R2_SECRET_ACCESS_KEY",
   ].join("\n");
 }
 
@@ -365,7 +365,7 @@ function describeCacheRuleAction(action: DryRunCustomDomainPlan["cacheRuleAction
 export function formatDryRunPlan(plan: DryRunPlan): string {
   const accountLabel = plan.accountName ? `${plan.accountId} (${plan.accountName})` : plan.accountId;
   const lines = [
-    `Castloop setup plan (${plan.mode} mode, dry-run)`,
+    `PodAerie setup plan (${plan.mode} mode, dry-run)`,
     `  Account:           ${accountLabel}`,
     `  Prefix:            ${plan.names.prefix}`,
     `  Workers:           ${plan.names.managementWorker} (management), ${plan.names.deliveryWorker} (delivery), ${plan.names.copierWorker} (copier)`,
@@ -401,7 +401,7 @@ export function formatDryRunPlan(plan: DryRunPlan): string {
     lines.push(
       `    ${step++}. Deploy placeholder -> copier -> management -> delivery Workers${plan.customDomain ? " with CUSTOM_DELIVERY_BASE, CUSTOM_ZONE_ID, and ZONE_PURGE_TOKEN" : ""}.`,
       `    ${step++}. Verify HTTP 401 unauthenticated and HTTP 200 authenticated management checks.`,
-      `    ${step++}. Write .castloop/config.toml (keeping workers.dev delivery_base), .castloop/installation.json, and credentials.toml.`,
+      `    ${step++}. Write .podaerie/config.toml (keeping workers.dev delivery_base), .podaerie/installation.json, and credentials.toml.`,
     );
   } else {
     lines.push("  Actions:");
@@ -414,7 +414,7 @@ export function formatDryRunPlan(plan: DryRunPlan): string {
     lines.push(
       `    ${step++}. Preserve existing runtime variables and secrets on Cloudflare.`,
       `    ${step++}. Redeploy copier -> management -> delivery Workers in order${plan.customDomain ? ` with CUSTOM_DELIVERY_BASE=${plan.customDomain.origin} and CUSTOM_ZONE_ID=${plan.customDomain.zoneId}` : ""}.`,
-      `    ${step++}. Verify management endpoint reachability and update .castloop/installation.json.`,
+      `    ${step++}. Verify management endpoint reachability and update .podaerie/installation.json.`,
     );
     if (plan.preservedVars) {
       lines.push(
@@ -425,7 +425,7 @@ export function formatDryRunPlan(plan: DryRunPlan): string {
   }
   if (plan.customDomain) {
     lines.push(
-      `  Note: Existing Shows remain on workers.dev until you run \`castloop delivery migrate --to ${plan.customDomain.origin}\`.`,
+      `  Note: Existing Shows remain on workers.dev until you run \`podaerie delivery migrate --to ${plan.customDomain.origin}\`.`,
     );
   }
   lines.push("Dry-run complete: no Cloudflare resources or local files were modified.");

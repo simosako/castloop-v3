@@ -1,22 +1,22 @@
 ---
-name: castloop-onboarding
-description: Guide a user from a configured Castloop workspace through creating a new podcast Show and publishing the first Episode.
+name: podaerie-onboarding
+description: Guide a user from a configured PodAerie workspace through creating a new podcast Show and publishing the first Episode.
 ---
 
-# Launch a new podcast with Castloop
+# Launch a new podcast with PodAerie
 
-Use this skill in an already-configured Castloop workspace to create a new Show and publish its first Episode. If Cloudflare hosting or the CLI workspace is not set up yet, start with [castloop-setup](../castloop-setup/SKILL.md). For ongoing edits, schedules, and recovery after launch, use [castloop](../castloop/SKILL.md).
+Use this skill in an already-configured PodAerie workspace to create a new Show and publish its first Episode (you can invoke `podaerie` or its shorthand alias `podae`). If Cloudflare hosting or the CLI workspace is not set up yet, start with [podaerie-setup](../podaerie-setup/SKILL.md). For ongoing edits, schedules, and recovery after launch, use [podaerie](../podaerie/SKILL.md).
 
 ## Prerequisites
 
-1. Verify the workspace is configured by running `castloop show list --json` (and `castloop auth list --json` if troubleshooting credentials).
+1. Verify the workspace is configured by running `podaerie show list --json` (and `podaerie auth list --json` if troubleshooting credentials).
 2. In a workspace with a single Show, `<show-id>` can be omitted on Show and Episode commands; when multiple Shows exist, pass `<show-id>` explicitly.
 
 ## Confirmation gates
 
 Always obtain explicit user approval before:
-- Running `castloop show publish` (makes the Show feed publicly accessible).
-- Running `castloop episode publish ...` or `castloop episode schedule ...` without `--dry-run` (publishes or schedules audio for listeners).
+- Running `podaerie show publish` (makes the Show feed publicly accessible).
+- Running `podaerie episode publish ...` or `podaerie episode schedule ...` without `--dry-run` (publishes or schedules audio for listeners).
 - Running local `ffmpeg` or `magick` media conversion commands that write new files to disk.
 
 ## Step-by-step workflow
@@ -30,10 +30,10 @@ Collect from the user:
 
 ### 2. Create the Show and upload cover in one unpublished step
 
-Run `castloop show create` (validates metadata and cover locally before making any writes, absorbs expected intermediate missing-cover steps, and leaves `publish = false`):
+Run `podaerie show create` (validates metadata and cover locally before making any writes, absorbs expected intermediate missing-cover steps, and leaves `publish = false`):
 
 ```sh
-castloop show create \
+podaerie show create \
   --title "<title>" \
   --description "<description>" \
   --website "https://..." \
@@ -46,11 +46,11 @@ castloop show create \
   --json
 ```
 
-- If cover validation fails (exit code 2), the CLI prints a tailored, copy-pasteable `magick` command. **Confirmation gate**: show the command to the user and ask approval before running it, then re-run `castloop show create` with the converted file.
-- For manual TOML editing instead of one-shot flags, `castloop show new` -> edit -> `castloop push` -> `castloop show upload-cover` remains supported.
+- If cover validation fails (exit code 2), the CLI prints a tailored, copy-pasteable `magick` command. **Confirmation gate**: show the command to the user and ask approval before running it, then re-run `podaerie show create` with the converted file.
+- For manual TOML editing instead of one-shot flags, `podaerie show new` -> edit -> `podaerie push` -> `podaerie show upload-cover` remains supported.
 - **Confirmation gate**: summarize the created Show metadata, cover details, and expected feed URL (`data.feed_url`) and ask for explicit approval before enabling Show publication:
   ```sh
-  castloop show publish
+  podaerie show publish
   ```
   (Pass `<show-id>` explicitly if the workspace has multiple Shows.)
 
@@ -58,19 +58,19 @@ castloop show create \
 
 1. Create the Episode and upload audio (and optional Episode-specific `--cover`) in one unpublished step (`publish = false`, exit code 0):
    ```sh
-   castloop episode create \
+   podaerie episode create \
      --title "<episode-title>" \
      --description "<episode-description>" \
      --audio /path/to/episode.m4a \
      --json
    ```
-   - If audio or cover validation fails (exit code 2), the CLI prints a tailored `ffmpeg` or `magick` command. **Confirmation gate**: ask approval before running local conversion commands, then re-run `castloop episode create`.
+   - If audio or cover validation fails (exit code 2), the CLI prints a tailored `ffmpeg` or `magick` command. **Confirmation gate**: ask approval before running local conversion commands, then re-run `podaerie episode create`.
    - Capture `<episode-id>` from `data.episode_id`.
 2. Preview publication or schedule:
    ```sh
-   castloop episode publish <episode-id> --dry-run --json
+   podaerie episode publish <episode-id> --dry-run --json
    ```
-   (Or `castloop episode schedule <episode-id> --at <YYYY-MM-DDTHH:MM:SS> --dry-run --json` for a future release; prefix `<show-id>` when multiple Shows exist.)
+   (Or `podaerie episode schedule <episode-id> --at <YYYY-MM-DDTHH:MM:SS> --dry-run --json` for a future release; prefix `<show-id>` when multiple Shows exist.)
    Inspect the resolved UTC timestamp and issues.
 3. **Confirmation gate**: present the dry-run summary to the user and obtain explicit approval before executing the exact same command without `--dry-run`.
 
@@ -78,10 +78,10 @@ castloop show create \
 
 1. Run delivery verification:
    ```sh
-   castloop check --delivery --json
+   podaerie check --delivery --json
    ```
    Confirm the RSS feed, `feed_url`, and HTTP `206` audio range check pass.
-2. Share the ready-to-subscribe `feed_url` (`<delivery_base>/<show-id>/feed.xml`) reported by `castloop check` / `castloop show info` so the user can test it in a podcast app. See [getting-started](../../docs/getting-started.md) for reference.
+2. Share the ready-to-subscribe `feed_url` (`<delivery_base>/<show-id>/feed.xml`) reported by `podaerie check` / `podaerie show info` so the user can test it in a podcast app. See [getting-started](../../docs/getting-started.md) for reference.
 
 ## Secret hygiene
 

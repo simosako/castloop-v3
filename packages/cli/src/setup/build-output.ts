@@ -70,7 +70,7 @@ export async function loadPrebuiltManifest(workersDir: string): Promise<Prebuilt
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") {
       throw new Error(
-        `Prebuilt Worker manifest not found at ${manifestPath}. Reinstall castloop or run \`npm run build:workers\` in a development checkout.`,
+        `Prebuilt Worker manifest not found at ${manifestPath}. Reinstall podaerie or run \`npm run build:workers\` in a development checkout.`,
       );
     }
     throw error;
@@ -92,7 +92,7 @@ export async function loadPrebuiltManifest(workersDir: string): Promise<Prebuilt
     }
   }
   return {
-    producer: typeof parsed.producer === "string" && parsed.producer ? parsed.producer : "castloop",
+    producer: typeof parsed.producer === "string" && parsed.producer ? parsed.producer : "podaerie",
     version: parsed.version,
     roles: parsed.roles as Record<WorkerRole, PrebuiltRoleManifest>,
   };
@@ -127,8 +127,8 @@ export function buildRoleOutputConfig(options: {
       workersDev: false,
       env: {
         ...storage,
-        CASTLOOP_WORKER_R2_ACCESS_KEY_ID: { type: "secret" },
-        CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: { type: "secret" },
+        PODAERIE_WORKER_R2_ACCESS_KEY_ID: { type: "secret" },
+        PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: { type: "secret" },
       },
     };
   } else if (role === "management") {
@@ -215,7 +215,7 @@ export async function writePrebuiltBuildOutput(options: {
   const sourceBundle = join(options.workersDir, built.bundleFile);
   if (!existsSync(sourceBundle)) {
     throw new Error(
-      `Prebuilt Worker bundle not found at ${sourceBundle}. Reinstall castloop or run \`npm run build:workers\`.`,
+      `Prebuilt Worker bundle not found at ${sourceBundle}. Reinstall podaerie or run \`npm run build:workers\`.`,
     );
   }
 

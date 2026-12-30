@@ -1,4 +1,4 @@
-import { publicAudioKey, canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@castloop/domain";
+import { publicAudioKey, canonicalJson, checkShowReadiness, renderFeed, selectEpisode, type Episode, type Show } from "@podaerie/domain";
 import { selectedAsset } from "./assets";
 import { episodeFromRow, selectedEpisode, selectedShow } from "./versions";
 import { IdentityConflict } from "./storage";

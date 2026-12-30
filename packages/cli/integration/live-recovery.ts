@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { newGuid, newId, type MutationV4 } from "@castloop/domain";
+import { newGuid, newId, type MutationV4 } from "@podaerie/domain";
 import type { Installation } from "../../../scripts/live/cloud";
 import { UncertainOperationError, detail, submitOperation } from "../src/api";
 import { createR2Client, putR2Audio, putR2Cover } from "../src/r2";
@@ -23,8 +23,8 @@ export async function largeArchive(run: Installation, json: Json, png: Buffer, a
   const source = createR2Client({
     bucket,
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
-    accessKeyId: process.env.CASTLOOP_CLI_R2_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY!,
+    accessKeyId: process.env.PODAERIE_CLI_R2_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.PODAERIE_CLI_R2_SECRET_ACCESS_KEY!,
   });
   const path = join(SCRIPT_DIR, "../test/fixture.mp3");
   const facts = await inspectAudio(path);

@@ -233,13 +233,13 @@ export function assertNoCustomDomainChange(options: {
 }
 
 export function cacheRuleRef(prefix: string): string {
-  return `castloop_cache_${prefix.replace(/-/g, "_")}`;
+  return `podaerie_cache_${prefix.replace(/-/g, "_")}`;
 }
 
 export function buildDesiredCacheRule(prefix: string, hostname: string): CloudflareRulesetRule {
   return {
     ref: cacheRuleRef(prefix),
-    description: `Castloop delivery cache (${hostname})`,
+    description: `PodAerie delivery cache (${hostname})`,
     enabled: true,
     expression: `(http.host eq "${hostname}")`,
     action: "set_cache_settings",
@@ -338,7 +338,7 @@ export async function inspectCacheRule(options: {
     const existing = owned[0]!;
     if (!existing.id) {
       throw new Error(
-        `Existing Castloop Cache Rule "${desiredRule.ref}" in zone ${zone.name} is missing a rule ID.`,
+        `Existing PodAerie Cache Rule "${desiredRule.ref}" in zone ${zone.name} is missing a rule ID.`,
       );
     }
     if (cacheRuleMatches(existing, desiredRule)) {
@@ -386,7 +386,7 @@ export async function applyCacheRule(options: {
         return;
       case "create-entrypoint":
         await client.createZoneRuleset(zone.id, {
-          name: "Castloop delivery cache",
+          name: "PodAerie delivery cache",
           kind: "zone",
           phase: CACHE_RULESET_PHASE,
           rules: [plan.desiredRule],
@@ -637,7 +637,7 @@ export async function provisionCustomDomain(options: {
         const ownership = lastStatus.status?.ownership ?? "unknown";
         const ssl = lastStatus.status?.ssl ?? "unknown";
         log(
-          `Warning: R2 custom domain ${plan.hostname} is still activating (ownership: ${ownership}, ssl: ${ssl}). Continuing Worker deployment; wait for TLS activation before running \`castloop delivery migrate --to ${plan.origin}\`.`,
+          `Warning: R2 custom domain ${plan.hostname} is still activating (ownership: ${ownership}, ssl: ${ssl}). Continuing Worker deployment; wait for TLS activation before running \`podaerie delivery migrate --to ${plan.origin}\`.`,
         );
         break;
       }
@@ -650,7 +650,7 @@ export async function provisionCustomDomain(options: {
     r2DomainActive = true;
   }
 
-  // 2. Reconcile single Castloop-owned Cache Rule
+  // 2. Reconcile single PodAerie-owned Cache Rule
   if (plan.cacheRule.action === "noop") {
     log(`Cache Rule ${plan.cacheRule.desiredRule.ref} is already up to date.`);
   } else {

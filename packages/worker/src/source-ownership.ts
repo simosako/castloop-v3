@@ -1,5 +1,5 @@
-import { audioMimeForFilename } from "@castloop/domain";
-import { episodeIdPattern, showIdPattern } from "@castloop/domain/identity";
+import { audioMimeForFilename } from "@podaerie/domain";
+import { episodeIdPattern, showIdPattern } from "@podaerie/domain/identity";
 
 export type SourceOwner = { showId: string; operationId: string } & (
   | { kind: "show_toml"; episodeId?: never }

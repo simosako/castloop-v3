@@ -7,9 +7,9 @@ import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
 import { acceptMutation } from "../src/acceptance";
 import { UncertainReplay } from "../src/show";
-import { mutationV4Schema, showInfoSchema, episodePageSchema } from "@castloop/domain";
+import { mutationV4Schema, showInfoSchema, episodePageSchema } from "@podaerie/domain";
 
-const headers = { "Castloop-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" };
+const headers = { "PodAerie-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" };
 const show = "s-abcd0123", base = "https://example.test/v1/shows/" + show + "/";
 const post = (path: string, data: unknown) => SELF.fetch(base + path, { headers, method: "POST", body: JSON.stringify(data) });
 const get = (path: string) => SELF.fetch(base + path, { headers });
@@ -182,7 +182,7 @@ description = "Details"
 test("preview and acceptance enforce the same new Episode identities", async () => {
   const showId = "s-56789abc";
   const send = (route: string, body: object) => SELF.fetch(`https://example.test/v1/shows/${showId}/${route}`, {
-    method: "POST", headers: { "Castloop-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" },
+    method: "POST", headers: { "PodAerie-Protocol":"4", authorization: "Bearer local-test-token", "content-type": "application/json" },
     body: JSON.stringify({ protocol_version: 4, ...body }),
   });
   const create = crypto.randomUUID(), artwork = crypto.randomUUID();

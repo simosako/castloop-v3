@@ -67,7 +67,7 @@ export async function probeRangeVariants(audio: string, size: number, transport 
   let ifRange = "not checked: no strong ETag";
   if (head.ok && etag && !etag.startsWith("W/")) {
     await check({ Range: "bytes=0-0", "If-Range": etag }, 206, `bytes 0-0/${size}`);
-    await check({ Range: "bytes=0-0", "If-Range": '"castloop-nonmatching-etag"' }, 200);
+    await check({ Range: "bytes=0-0", "If-Range": '"podaerie-nonmatching-etag"' }, 200);
     ifRange = "passed";
   }
   const multi = await transport(audio, { headers: { Range: "bytes=0-0,2-2" } });

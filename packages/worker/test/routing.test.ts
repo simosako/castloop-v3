@@ -3,10 +3,10 @@ import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
-import { checkV4Schema } from "@castloop/domain";
+import { checkV4Schema } from "@podaerie/domain";
 
 const origin = "https://example.test/v1/";
-const headers = { authorization:"Bearer local-test-token", "Castloop-Protocol":"4" };
+const headers = { authorization:"Bearer local-test-token", "PodAerie-Protocol":"4" };
 const get = (path:string) => SELF.fetch(origin+path,{headers});
 const create = (id:string) => ({protocol_version:4,operation_id:crypto.randomUUID(),expected_revision:0,
   action:"metadata.batch",payload:{show:{mode:"create",toml:'schema_version=1\nid="'+id+'"\npublish=true'},episodes:[]}});
@@ -18,7 +18,7 @@ test("authenticate discovery and reject incompatible clients before writes",asyn
   expect((await SELF.fetch(origin+"capabilities")).status).toBe(401);
   const auth = {authorization:headers.authorization};
   expect(await (await SELF.fetch(origin+"capabilities",{headers:auth})).json()).toEqual({protocol_version:4});
-  for(const h of [auth,{...auth,"Castloop-Protocol":"1"},{...auth,"Castloop-Protocol":"2"},{...auth,"Castloop-Protocol":"3"}]) expect((await post(id,create(id),h)).status).toBe(409);
+  for(const h of [auth,{...auth,"PodAerie-Protocol":"1"},{...auth,"PodAerie-Protocol":"2"},{...auth,"PodAerie-Protocol":"3"}]) expect((await post(id,create(id),h)).status).toBe(409);
   expect((await post(id,{...create(id),protocol_version:2})).status).toBe(400);
   expect((await get("shows/"+id+"/snapshot")).status).toBe(404);
   expect(await env.MANAGEMENT_BUCKET.head(id+"/")).toBeNull();

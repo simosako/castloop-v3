@@ -1,4 +1,4 @@
-import { isAudioMime, audioFilename, canonicalJson, objectRefSchema, type MutationV4, type ObjectRef } from "@castloop/domain";
+import { isAudioMime, audioFilename, canonicalJson, objectRefSchema, type MutationV4, type ObjectRef } from "@podaerie/domain";
 import { mediaOwner } from "./source-ownership";
 import { verifySourceRef } from "./objects";
 import { IdentityConflict } from "./storage";

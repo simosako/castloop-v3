@@ -18,7 +18,7 @@ import {
   stringifyToml,
   Temporal,
   type MutationV4 as Operation,
-} from "@castloop/domain";
+} from "@podaerie/domain";
 import {
   detail,
   RejectedOperationError,
@@ -345,7 +345,7 @@ export async function createShowWorkflow(root: string, opts: ShowCreateOptions, 
           pendingOp = undefined;
         }
         throw new Error(
-          `Show ${showId} metadata was created, but cover upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: castloop show upload-cover ${showId} ${coverPath}`,
+          `Show ${showId} metadata was created, but cover upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: podaerie show upload-cover ${showId} ${coverPath}`,
         );
       }
       await recordAcceptedOperation(root, showId, coverOp, coverResult.accepted_revision);
@@ -358,7 +358,7 @@ export async function createShowWorkflow(root: string, opts: ShowCreateOptions, 
     const remainingErrors = coverResult.validation_issues.filter(i => i.severity === "error");
     const exitCode = remainingErrors.length ? 2 : ["failed", "blocked", "pending"].includes(coverResult.delivery) ? 1 : 0;
     const feedUrl = feedUrlFor(await resolveDeliveryBase(root, config), showId);
-    const nextAction = `castloop show publish ${showId}`;
+    const nextAction = `podaerie show publish ${showId}`;
     process.exitCode = exitCode;
     if (json) {
       console.log(JSON.stringify({
@@ -381,7 +381,7 @@ export async function createShowWorkflow(root: string, opts: ShowCreateOptions, 
       console.log(`Local file: ${showId}/show.toml`);
       if (feedUrl) console.log(`Feed URL (once published): ${feedUrl}`);
       for (const issue of coverResult.validation_issues) console.error(`${issue.path}: ${issue.message}`);
-      console.log(`Next: castloop episode create ${showId} ... or ${nextAction}`);
+      console.log(`Next: podaerie episode create ${showId} ... or ${nextAction}`);
     }
   } catch (error) {
     printFailure("show.create", error, json, pendingOp);
@@ -562,7 +562,7 @@ export async function createEpisodeWorkflow(root: string, explicitShow: string |
           pendingOp = undefined;
         }
         throw new Error(
-          `Episode ${episodeId} metadata was created, but audio upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: castloop episode upload-audio ${showId} ${episodeId} ${audioPath}`,
+          `Episode ${episodeId} metadata was created, but audio upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: podaerie episode upload-audio ${showId} ${episodeId} ${audioPath}`,
         );
       }
       await recordAcceptedOperation(root, showId, audioOp, audioResult.accepted_revision);
@@ -604,7 +604,7 @@ export async function createEpisodeWorkflow(root: string, explicitShow: string |
             pendingOp = undefined;
           }
           throw new Error(
-            `Episode ${episodeId} metadata and audio were uploaded, but cover upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: castloop episode upload-cover ${showId} ${episodeId} ${coverPath}`,
+            `Episode ${episodeId} metadata and audio were uploaded, but cover upload failed (${error instanceof Error ? error.message : String(error)}). Resume with: podaerie episode upload-cover ${showId} ${episodeId} ${coverPath}`,
           );
         }
         const local = await finishSubmission(root, origin, token, receipt, coverResult);
@@ -619,7 +619,7 @@ export async function createEpisodeWorkflow(root: string, explicitShow: string |
 
     const reportedIssues = finalResult.validation_issues.filter(issue => !isExpectedDraftIssue(issue));
     const exitCode = reportedIssues.some(i => i.severity === "error") ? 2 : ["failed", "blocked", "pending"].includes(finalResult.delivery) ? 1 : 0;
-    const nextAction = `castloop episode publish ${showId} ${episodeId} --dry-run`;
+    const nextAction = `podaerie episode publish ${showId} ${episodeId} --dry-run`;
     process.exitCode = exitCode;
     if (json) {
       console.log(JSON.stringify({
@@ -643,7 +643,7 @@ export async function createEpisodeWorkflow(root: string, explicitShow: string |
       console.log(`Created episode ${episodeId} in ${showId} at revision ${revision} (unpublished).`);
       console.log(`Local file: ${showId}/${episodeId}/episode.toml`);
       for (const issue of reportedIssues) console.error(`${issue.path}: ${issue.message}`);
-      console.log(`Next: ${nextAction} (or castloop episode schedule ${showId} ${episodeId} --at <datetime> --dry-run)`);
+      console.log(`Next: ${nextAction} (or podaerie episode schedule ${showId} ${episodeId} --at <datetime> --dry-run)`);
     }
   } catch (error) {
     printFailure("episode.create", error, json, pendingOp);

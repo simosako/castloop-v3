@@ -1,9 +1,9 @@
 import { largePublication } from "./candidate";
-import { audioFilename } from "@castloop/domain";
+import { audioFilename } from "@podaerie/domain";
 import { checkBudget, RenderLimit } from "./candidate";
 import { MANAGEMENT_PROTOCOL, canonicalJson, canonicalToml, episodeCursorSchema, episodePageRequestSchema, episodeStatusSchema,
   previewV4Schema, resolveListBound, checkEpisodeReadiness, checkShowReadiness,
-  type EpisodeQuery, type EpisodeSummary } from "@castloop/domain";
+  type EpisodeQuery, type EpisodeSummary } from "@podaerie/domain";
 import { prepareMutation } from "./acceptance";
 import { selectedAsset } from "./assets";
 import { selectedEpisode, selectedShow } from "./versions";

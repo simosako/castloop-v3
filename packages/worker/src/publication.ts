@@ -1,6 +1,6 @@
-import { configuredHttpsOrigin } from "@castloop/domain";
+import { configuredHttpsOrigin } from "@podaerie/domain";
 import { prepareCandidate, RenderLimit, type Candidate } from "./candidate";
-import { audioTypes, publicAudioKey } from "@castloop/domain";
+import { audioTypes, publicAudioKey } from "@podaerie/domain";
 import { COPY_GROUP_SIZE, MAX_PUBLICATION_COPIES, type CopyItem } from "./copy-contract";
 import { configuredRestoreOrigins, probeCustomDelivery, purgeZonePaths } from "./delivery";
 import { SourceIdentityError, verifySourceRef } from "./objects";
@@ -334,7 +334,7 @@ export async function publish(
         }
       }
       if (copies.length > MAX_PUBLICATION_COPIES)
-        throw new RenderLimit(`Need ${copies.length} copies (limit ${MAX_PUBLICATION_COPIES}). Run castloop recover ${id} --rebuild`);
+        throw new RenderLimit(`Need ${copies.length} copies (limit ${MAX_PUBLICATION_COPIES}). Run podaerie recover ${id} --rebuild`);
       for (const d of c.decisions)
         if (d.media && d.status !== "published") sql.exec("UPDATE episodes SET status='publishing' WHERE episode_id=?", d.id);
       stage = "verify";

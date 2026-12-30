@@ -10,7 +10,7 @@ import { inspectAudio, inspectCover } from "../src/media";
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 
 test("audio inspection refuses empty and invalid files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-media-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-media-"));
   try {
     const empty = join(root, "empty.mp3");
     const fake = join(root, "fake.mp3");
@@ -22,7 +22,7 @@ test("audio inspection refuses empty and invalid files", async () => {
 });
 
 test("audio inspection rejects truncated streams with a declared Xing/Info size", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-mp3-size-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-mp3-size-"));
   try {
     const original = await readFile(resolve(TEST_DIR, "fixture.mp3"));
     const valid = join(root, "valid.mp3");
@@ -70,7 +70,7 @@ test("audio inspection rejects truncated streams with a declared Xing/Info size"
 });
 
 test("cover inspection decodes RGB JPEG/PNG and rejects alpha", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-cover-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-cover-"));
   try {
     const image = new PNG({ width: 1400, height: 1400 });
     image.data.fill(255);
@@ -88,7 +88,7 @@ test("cover inspection decodes RGB JPEG/PNG and rejects alpha", async () => {
 
 // One second of synthesized sine, ffmpeg -f lavfi -i sine=duration=1 -c:a aac -b:a 32k fixture.{m4a,aac}
 test("detects original AAC formats despite misleading filenames and rejects truncated files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-aac-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-aac-"));
   try {
     for (const [suffix, mime] of [["m4a", "audio/mp4"], ["aac", "audio/aac"]] as const) {
       const bytes = await readFile(join(TEST_DIR, "fixture." + suffix));
@@ -105,7 +105,7 @@ test("detects original AAC formats despite misleading filenames and rejects trun
 });
 
 test("media validation errors include shell-safe copy-pasteable ffmpeg and magick hints", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-media-hints-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-media-hints-"));
   try {
     // Fake WAV file with spaces and quotes in path
     const wavPath = join(root, "my 'episode' 01.wav");
@@ -127,7 +127,7 @@ test("media validation errors include shell-safe copy-pasteable ffmpeg and magic
 
     // Display path override (as used by import for *.original)
     await expect(inspectAudio(wavPath, "s-01234567/e-01234567/audio.original")).rejects.toThrow(
-      /ffmpeg -i s-01234567\/e-01234567\/audio\.original[\s\S]*s-01234567\/e-01234567\/audio-castloop\.m4a/,
+      /ffmpeg -i s-01234567\/e-01234567\/audio\.original[\s\S]*s-01234567\/e-01234567\/audio-podaerie\.m4a/,
     );
 
     // Empty audio should NOT emit a misleading ffmpeg conversion hint
@@ -154,7 +154,7 @@ test("media validation errors include shell-safe copy-pasteable ffmpeg and magic
     const smallPath = join(root, "small.png");
     await writeFile(smallPath, PNG.sync.write(smallPng, { colorType: 2 }));
     await expect(inspectCover(smallPath, "s-01234567/cover.original")).rejects.toThrow(
-      /Cover must be a square 1400–3000 pixel JPEG or PNG \(got png 800x600\)[\s\S]*magick s-01234567\/cover\.original[\s\S]*-resize 1400x1400\^ -gravity center -extent 1400x1400 s-01234567\/cover-castloop\.jpg/,
+      /Cover must be a square 1400–3000 pixel JPEG or PNG \(got png 800x600\)[\s\S]*magick s-01234567\/cover\.original[\s\S]*-resize 1400x1400\^ -gravity center -extent 1400x1400 s-01234567\/cover-podaerie\.jpg/,
     );
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -1,4 +1,4 @@
-import { showIdPattern, episodeIdPattern } from "@castloop/domain";
+import { showIdPattern, episodeIdPattern } from "@podaerie/domain";
 
 export interface FailureNotice {
   showId: string;
@@ -15,9 +15,9 @@ export async function sendFailureNotice(email: SendEmail | undefined, from: stri
   if (!showIdPattern.test(notice.showId) || !(notice.target === "feed" || notice.target === "show-withdrawal" || episodeIdPattern.test(notice.target)) ||
       !Number.isSafeInteger(notice.revision) || !Number.isSafeInteger(notice.at) || !/^[a-z_]{1,80}$/.test(notice.code) ||
       (notice.operationId !== null && !/^[0-9a-f-]{36}$/.test(notice.operationId))) throw new Error("Invalid notification details");
-  await email.send({ from, to, subject: `Castloop publication failed: ${notice.showId}`,
+  await email.send({ from, to, subject: `PodAerie publication failed: ${notice.showId}`,
     text: [`Show: ${notice.showId}`, `Target: ${notice.target}`, `Revision: ${notice.revision}`, `Operation: ${notice.operationId ?? "unknown"}`,
-      `Time: ${new Date(notice.at).toISOString()}`, `Reason: ${notice.code}`, "Run castloop check and use castloop recover after correcting the problem."].join("\n") });
+      `Time: ${new Date(notice.at).toISOString()}`, `Reason: ${notice.code}`, "Run podaerie check and use podaerie recover after correcting the problem."].join("\n") });
   return "accepted";
 }
 

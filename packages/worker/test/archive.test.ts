@@ -5,7 +5,7 @@ import { prepareCandidate, checkBudget, renderBudget } from "../src/candidate";
 import { publish } from "../src/publication";
 import { selectedShow } from "../src/versions";
 import { diagnostics } from "../src/diagnostics";
-import { newGuid } from "@castloop/domain";
+import { newGuid } from "@podaerie/domain";
 
 test(
   "999 to 1000 uses no archive probes and preserves unchanged SQL outcomes",

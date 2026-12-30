@@ -15,8 +15,8 @@ const workers = {
     name: copier, workersDev: false,
     env: {
       ...storage,
-      CASTLOOP_WORKER_R2_ACCESS_KEY_ID: b.secret(),
-      CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: b.secret(),
+      PODAERIE_WORKER_R2_ACCESS_KEY_ID: b.secret(),
+      PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: b.secret(),
     },
   },
   management: {

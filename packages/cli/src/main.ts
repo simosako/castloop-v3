@@ -5,7 +5,7 @@ import { finishSubmission, localRecovery, printSubmission, registerManagement, p
 import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
-import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@castloop/domain";
+import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@podaerie/domain";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
 import { credentialsDirectory, feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, resolveDeliveryBase, resolveProfile, setConfigValue, setSecret } from "./config";
 import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
@@ -16,23 +16,24 @@ import { importCommand } from "./import";
 import { UsageError } from "./errors";
 import { fileExists } from "./fs";
 import { runSetup } from "./setup";
+import { PODAERIE_VERSION } from "./version";
 
 const program = new Command();
 program.exitOverride();
-program.name("castloop").description("Manage and publish podcasts on Cloudflare (under development)").version("0.6.0");
+program.name("podaerie").description("Manage and publish podcasts on Cloudflare").version(PODAERIE_VERSION);
 program.hook("preAction", async (_command, action) => {
   if (["push", "recover-local", "check", "list", "setup"].includes(action.name())) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;
-  const message = "An ID change was interrupted; run castloop operation recover-local before this command";
+  const message = "An ID change was interrupted; run podaerie operation recover-local before this command";
   const group = action.parent?.name();
   if (action.opts().json && (group === "show" || group === "episode") &&
       ["new", "create", "info", "update", "publish", "unpublish", "schedule"].includes(action.name())) {
     console.log(JSON.stringify({ version: 1, command: group + "." + action.name(), data: null,
       issues: [{ code: "local_recovery_required", message, path: "", severity: "error" }],
-      next_action: "castloop operation recover-local", exit_code: 1 }));
+      next_action: "podaerie operation recover-local", exit_code: 1 }));
   } else if (action.opts().json) console.log(JSON.stringify({ version: 1, error: { message }, exit_code: 1 }));
   else console.error(message);
-  throw new CommanderError(1, "castloop.recoveryRequired", message);
+  throw new CommanderError(1, "podaerie.recoveryRequired", message);
 });
 program.command("import <rss-url> [target]").description("Prepare a local podcast import, upload it privately (import upload), or verify old vs. new RSS (import verify)")
   .option("--verbose", "print each import finding")
@@ -41,12 +42,12 @@ program.command("import <rss-url> [target]").description("Prepare a local podcas
   .option("--workspace <path>", "link non-secret installation settings from an existing configured workspace")
   .option("--show <show>", "show ID for import verify")
   .option("--old <path-or-url>", "old RSS path or URL for import verify")
-  .option("--new <url>", "new Castloop RSS URL for import verify")
+  .option("--new <url>", "new PodAerie RSS URL for import verify")
   .option("--sample <count>", "number of enclosures for HTTP 206 Range checks (default 3, 0 to skip, or 'all')")
   .option("--json", "output a machine-readable report")
   .action(importCommand);
 program.command("setup")
-  .description("Provision or update a Castloop installation on Cloudflare")
+  .description("Provision or update a PodAerie installation on Cloudflare")
   .helpOption(false)
   .allowUnknownOption(true)
   .allowExcessArguments(true)
@@ -324,7 +325,7 @@ program.command("push").description("Upload changed TOML metadata").option("--sh
         try { result = await submitOperation(config.management_url, secrets.admin_token, plan.showId, operation); }
         catch (error) {
           if (error instanceof RejectedOperationError) { await removeRejectedReceipt(root, operationId, error); receiptSaved = false; }
-          else report(`Retained operation ${operationId}; use castloop operation retry ${operationId}.`);
+          else report(`Retained operation ${operationId}; use podaerie operation retry ${operationId}.`);
           throw error;
         }
         const local = await finishSubmission(root, config.management_url, secrets.admin_token, receipt, result);
@@ -437,7 +438,7 @@ operations.command("retry <operation-id>").description("Replay a saved operation
       else if (result.delivery === "failed" || result.delivery === "pending" || (result.delivery === "blocked")) process.exitCode = 1;
     }
     const next_action = issue ? localRecovery(result) :
-      result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(showId) : local_refresh === "skipped" ? `castloop pull --show ${showId}` : null;
+      result.acceptance !== "unchanged" && result.delivery === "pending" ? deliveryCheck(showId) : local_refresh === "skipped" ? `podaerie pull --show ${showId}` : null;
     if (options.json) console.log(JSON.stringify({ version: 1, show_id: showId, operation_id: operationId, result, local_refresh, baseline_updated,
       receipt_retained, next_action, ...(issue ? { acceptance: result.acceptance, error: issue } : {}), exit_code: process.exitCode ?? 0 }));
     else {
@@ -472,7 +473,7 @@ operations.command("abandon <operation-id>").description("Stop retrying an uncer
     await confirmAction(`Stop retrying operation ${operationId}? It may already have been accepted`, options.yes);
     await abandonPendingOperation(root, operationId);
     if (options.json) console.log(JSON.stringify({ version: 1, operation_id: operationId, show_id: showId, abandoned: true, exit_code: 0 }));
-    else console.log(`Stopped retrying ${operationId}; its local record is in .castloop/abandoned/. Run castloop pull --show ${showId} to refresh the remote state.`);
+    else console.log(`Stopped retrying ${operationId}; its local record is in .podaerie/abandoned/. Run podaerie pull --show ${showId} to refresh the remote state.`);
   } catch (error) {
     if (!options.json) throw error;
     const code = error instanceof CancelledOperation ? 4 : error instanceof UsageError ? 2 : 1;
@@ -483,9 +484,9 @@ operations.command("abandon <operation-id>").description("Stop retrying an uncer
 
 try { await program.parseAsync(); }
 catch (error) {
-  if (process.argv.includes("--json") && !(error instanceof CommanderError && (error.exitCode === 0 || error.code === "castloop.recoveryRequired"))) {
+  if (process.argv.includes("--json") && !(error instanceof CommanderError && (error.exitCode === 0 || error.code === "podaerie.recoveryRequired"))) {
     printFailure(process.argv.slice(2, 4).join("."), error instanceof CommanderError ? new UsageError(error.message) : error, true);
   }
-  else if (error instanceof CommanderError) process.exitCode = error.code === "castloop.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
+  else if (error instanceof CommanderError) process.exitCode = error.code === "podaerie.recoveryRequired" ? 1 : error.exitCode === 0 ? 0 : 2;
   else { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = error instanceof CancelledOperation ? 4 : error instanceof MetadataPreflightError || error instanceof UsageError ? 2 : error instanceof RejectedOperationError && error.status === 409 ? 3 : 1; }
 }

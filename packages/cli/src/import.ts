@@ -8,7 +8,7 @@ import {
   canonicalToml, audioFilename, audioTypes, checkEpisodeReadiness, checkShowReadiness, episodeIdPattern, episodeSchema,
   newGuid, newId, parseToml, readImportFeed, resolvePublicationTime, showIdPattern, showSchema, stringifyToml,
   type Show,
-} from "@castloop/domain";
+} from "@podaerie/domain";
 import { readConfig, resolveDeliveryBase, setConfigValue, type ConfigKey } from "./config";
 import { Downloads, limits } from "./download";
 import { UsageError } from "./errors";
@@ -68,7 +68,7 @@ export async function linkWorkspaceConfig(targetRoot: string, sourceWorkspace: s
   }
   const deliveryBase = sourceConfig.delivery_base ?? await resolveDeliveryBase(sourcePath, sourceConfig);
   const mergedSource = { ...sourceConfig, ...(deliveryBase ? { delivery_base: deliveryBase } : {}) };
-  const targetConfigPath = join(targetPath, ".castloop", "config.toml");
+  const targetConfigPath = join(targetPath, ".podaerie", "config.toml");
   let existingTarget: Partial<Record<ConfigKey, string>> = {};
   if (await fileExists(targetConfigPath)) {
     existingTarget = await readConfig(targetPath);
@@ -161,7 +161,7 @@ async function snapshot(root: string, dir: string, downloads: Downloads, source?
     verifyInventory(plan, feed);
     return { plan, feed, save };
   }
-  if (source === undefined || !timezone) throw new UsageError("No import inventory. Run castloop import first.");
+  if (source === undefined || !timezone) throw new UsageError("No import inventory. Run podaerie import first.");
   await mkdir(dir, { recursive: true });
   const temp = rss + "." + crypto.randomUUID() + ".tmp";
   await downloads.receive(source, temp, limits.rss);
@@ -187,7 +187,7 @@ export async function prepareImport(root: string, source: string | undefined, op
   // Offline checks and upload only inspect existing files. An archive prepared
   // with a larger download budget must remain verifiable without that option.
   const downloads = new Downloads(preparing ? +max : Number.MAX_SAFE_INTEGER, request);
-  const { plan, feed, save } = await snapshot(root, join(root, ".castloop", "import"), downloads, source, options.timezone);
+  const { plan, feed, save } = await snapshot(root, join(root, ".podaerie", "import"), downloads, source, options.timezone);
   const showId = plan.show_id;
   if (options.show && options.show !== showId) throw new UsageError("Show ID differs from the import");
   function issue(path: string, message: string, item?: Item, severity: Issue["severity"] = "error",code="import_invalid") {
@@ -361,7 +361,7 @@ export async function importCommand(source: string | undefined, targetOrOptions?
     return;
   }
   if (options.old || options.new || options.sample) {
-    const msg = "--old, --new, and --sample can only be used with castloop import verify";
+    const msg = "--old, --new, and --sample can only be used with podaerie import verify";
     process.exitCode = 2;
     if (options.json) console.log(JSON.stringify({ version: 1, stage: source === "upload" ? "import.upload" : "import", issues: [{ severity: "error", code: "invalid_options", path: "", message: msg }], exit_code: 2 }));
     else console.error(msg);
@@ -374,7 +374,7 @@ export async function importCommand(source: string | undefined, targetOrOptions?
         const msg = message(error);
         const code = error instanceof UsageError ? 2 : 1;
         process.exitCode = code;
-        if (options.json) console.log(JSON.stringify({ version: 1, stage: "import.upload", issues: [{ severity: "error", code: "workspace_link_failed", path: ".castloop/config.toml", message: msg }], exit_code: code }));
+        if (options.json) console.log(JSON.stringify({ version: 1, stage: "import.upload", issues: [{ severity: "error", code: "workspace_link_failed", path: ".podaerie/config.toml", message: msg }], exit_code: code }));
         else console.error(msg);
         return;
       }
@@ -389,7 +389,7 @@ export async function importCommand(source: string | undefined, targetOrOptions?
     result = await prepareImport(process.cwd(),source,options,undefined,issues);
   }
   catch (error) {
-    issues.push({severity:"error",code:"import_failed",path:".castloop/import",message:message(error)});
+    issues.push({severity:"error",code:"import_failed",path:".podaerie/import",message:message(error)});
     process.exitCode = error instanceof UsageError ? 2 : 1;
   }
   const exit_code=result?.exit_code ?? Number(process.exitCode);

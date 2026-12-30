@@ -1,4 +1,4 @@
-import { scheduleConflict, type Show, type EpisodeStatus } from "@castloop/domain";
+import { scheduleConflict, type Show, type EpisodeStatus } from "@podaerie/domain";
 import { CreationCollision, IdentityConflict, RevisionConflict } from "./storage";
 export class ValidationFailure extends Error {}
 

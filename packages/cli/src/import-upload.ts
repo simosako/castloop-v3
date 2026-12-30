@@ -1,7 +1,7 @@
 import {awaitingMedia,summary,reportIssues,type ImportIssue} from "./import-diagnostics";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { parseToml, episodeSchema, canonicalJson, MANAGEMENT_PROTOCOL, mutationV4Schema, operationFingerprint, type MetadataV4, type MutationV4 } from "@castloop/domain";
+import { parseToml, episodeSchema, canonicalJson, MANAGEMENT_PROTOCOL, mutationV4Schema, operationFingerprint, type MetadataV4, type MutationV4 } from "@podaerie/domain";
 import { collectSnapshot, fetchCheck, fetchSnapshotPage, ManagementNotFoundError, RejectedOperationError, requireGuards, submitOperation } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
 import { UsageError } from "./errors";
@@ -21,7 +21,7 @@ type Journal = { target: object; revision: number; pending?: { operation: Mutati
 export async function uploadImport(root: string, options: {verbose?:boolean;json?: boolean; timezone?: string; maxDownloadBytes?: string}) {
   const report = { version: 1, stage: "import.upload", show_id: "", management_url: "", total: 0, total_bytes: 0,
     publish: false, completed: 0, skipped: 0, unresolved: 0, operation_id: "", issues: [] as Prepared["issues"],
-    next_action: "Inspect the errors and retry castloop import upload in this workspace.", exit_code: 0 };
+    next_action: "Inspect the errors and retry podaerie import upload in this workspace.", exit_code: 0 };
   try {
     if (options.timezone || options.maxDownloadBytes) throw new UsageError("Download options cannot be used with upload");
     const input = await prepareImport(root, undefined, {},undefined,report.issues);
@@ -65,7 +65,7 @@ async function register(root: string, input: Prepared,
     r2_endpoint:new URL(config.r2_endpoint ?? `https://${account_id}.r2.cloudflarestorage.com`).origin};
   report.management_url = origin;
   if (!json) console.log(`${origin} ${id} — ${plan.items.length} Episodes, ${input.total_bytes} bytes, publish = false`);
-  const path = join(root, ".castloop/import/upload.json");
+  const path = join(root, ".podaerie/import/upload.json");
   const state: Journal = await fileExists(path) ? JSON.parse(await readFile(path,"utf8")) : {target,revision:0};
   if (canonicalJson(state.target) !== canonicalJson(target) || !Number.isSafeInteger(state.revision) || state.revision < 0)
     throw new Conflict("Import target changed or upload journal is invalid. Inspect the original installation.");
@@ -104,7 +104,7 @@ async function register(root: string, input: Prepared,
       append(issue);
     }
     if (report.issues.some(i=>i.severity==="error")) throw new Reported();
-    if (result.delivery === "failed") throw Error("Registration delivery failed. Inspect castloop check.");
+    if (result.delivery === "failed") throw Error("Registration delivery failed. Inspect podaerie check.");
   }
 
   const items = new Map(plan.items.map(item => [item.episode_id,item]));

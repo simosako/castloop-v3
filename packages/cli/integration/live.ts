@@ -17,11 +17,11 @@ function requireResult(ok: unknown, message: string): asserts ok {
 async function exercise(run: Installation, mode: string) {
   const cwd = join(run.directory, "workspace");
   await mkdir(cwd);
-  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(run.directory, "config"), CASTLOOP_ADMIN_TOKEN: run.admin };
-  for (const key of credentials) if (!key.startsWith("CASTLOOP_CLI_")) delete env[key];
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(run.directory, "config"), PODAERIE_ADMIN_TOKEN: run.admin };
+  for (const key of credentials) if (!key.startsWith("PODAERIE_CLI_")) delete env[key];
   const cli = async (args: string[], code = 0) => {
     run.check();
-    const invoke = () => command([process.execPath, join(root, "dist/castloop.mjs"), ...args], cwd, env, code);
+    const invoke = () => command([process.execPath, join(root, "dist/podaerie.mjs"), ...args], cwd, env, code);
     try {
       return await invoke();
     } catch (error) {
@@ -95,7 +95,7 @@ async function exercise(run: Installation, mode: string) {
     `schema_version = 1
 id = "${show}"
 publish = true
-title = "Castloop verification"
+title = "PodAerie verification"
 description = "Temporary synthetic test"
 website = "https://example.com"
 language = "en"

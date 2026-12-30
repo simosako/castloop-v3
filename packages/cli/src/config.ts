@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { parseToml, stringifyToml } from "@castloop/domain";
+import { parseToml, stringifyToml } from "@podaerie/domain";
 import { UsageError } from "./errors";
 
 const configKeys = ["management_url", "account_id", "management_bucket", "delivery_bucket", "r2_endpoint", "delivery_base", "profile"] as const;
@@ -115,7 +115,7 @@ async function atomicWrite(path: string, contents: string, mode: number): Promis
 }
 
 export async function readConfig(root: string): Promise<Config> {
-  const values = parseStringTable(await readFile(join(root, ".castloop", "config.toml"), "utf8"), configKeys);
+  const values = parseStringTable(await readFile(join(root, ".podaerie", "config.toml"), "utf8"), configKeys);
   for (const key of configKeys) if (values[key] !== undefined) validateConfigValue(key, values[key]!);
   return values;
 }
@@ -126,11 +126,11 @@ export async function setConfigValue(root: string, key: string, value: string): 
   catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
   const values = await readConfig(root);
   values[key as ConfigKey] = value;
-  await atomicWrite(join(root, ".castloop", "config.toml"), stringifyToml(values), 0o600);
+  await atomicWrite(join(root, ".podaerie", "config.toml"), stringifyToml(values), 0o600);
 }
 
 export function resolveProfile(config?: Config, environment: Readonly<Record<string, string | undefined>> = process.env, explicitProfile?: string): string | undefined {
-  const selected = explicitProfile ?? (environment.CASTLOOP_PROFILE || undefined) ?? config?.profile;
+  const selected = explicitProfile ?? (environment.PODAERIE_PROFILE || undefined) ?? config?.profile;
   if (selected !== undefined) validateProfileName(selected);
   return selected;
 }
@@ -143,7 +143,7 @@ export async function resolveDeliveryBase(root: string, config?: Config): Promis
   }
   if (effectiveConfig?.delivery_base) return new URL(effectiveConfig.delivery_base).origin;
   try {
-    const manifest = JSON.parse(await readFile(join(root, ".castloop", "installation.json"), "utf8")) as { delivery_base?: unknown };
+    const manifest = JSON.parse(await readFile(join(root, ".podaerie", "installation.json"), "utf8")) as { delivery_base?: unknown };
     if (typeof manifest.delivery_base === "string" && manifest.delivery_base) {
       validateOriginUrl("delivery_base", manifest.delivery_base);
       return new URL(manifest.delivery_base).origin;
@@ -158,7 +158,7 @@ export function feedUrlFor(deliveryBase: string | undefined, showId: string): st
 }
 
 export function credentialsDirectory(environment: Readonly<Record<string, string | undefined>> = process.env): string {
-  return join(environment.XDG_CONFIG_HOME || join(homedir(), ".config"), "castloop");
+  return join(environment.XDG_CONFIG_HOME || join(homedir(), ".config"), "podaerie");
 }
 
 export async function readCredentialsFile(directory: string): Promise<ParsedCredentials> {
@@ -183,14 +183,14 @@ export async function setSecret(directory: string, key: string, value: string, p
 }
 
 export async function readSecrets(directory: string, environment: Readonly<Record<string, string | undefined>> = process.env, profile?: string): Promise<Secrets> {
-  const effectiveProfile = (environment.CASTLOOP_PROFILE || undefined) ?? profile;
+  const effectiveProfile = (environment.PODAERIE_PROFILE || undefined) ?? profile;
   if (effectiveProfile !== undefined) validateProfileName(effectiveProfile);
   const data = await readCredentialsFile(directory);
   const values: Secrets = effectiveProfile !== undefined ? (data.profiles[effectiveProfile] ?? {}) : data.legacy;
   return {
-    admin_token: environment.CASTLOOP_ADMIN_TOKEN ?? values.admin_token,
-    r2_access_key_id: environment.CASTLOOP_CLI_R2_ACCESS_KEY_ID ?? values.r2_access_key_id,
-    r2_secret_access_key: environment.CASTLOOP_CLI_R2_SECRET_ACCESS_KEY ?? values.r2_secret_access_key,
+    admin_token: environment.PODAERIE_ADMIN_TOKEN ?? values.admin_token,
+    r2_access_key_id: environment.PODAERIE_CLI_R2_ACCESS_KEY_ID ?? values.r2_access_key_id,
+    r2_secret_access_key: environment.PODAERIE_CLI_R2_SECRET_ACCESS_KEY ?? values.r2_secret_access_key,
   };
 }
 

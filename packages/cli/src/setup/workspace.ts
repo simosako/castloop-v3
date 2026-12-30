@@ -27,10 +27,10 @@ const FORBIDDEN_MANIFEST_KEYS = new Set([
   "ADMIN_TOKEN",
   "r2_access_key_id",
   "r2_secret_access_key",
-  "CASTLOOP_CLI_R2_ACCESS_KEY_ID",
-  "CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
-  "CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
-  "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_CLI_R2_ACCESS_KEY_ID",
+  "PODAERIE_CLI_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_WORKER_R2_ACCESS_KEY_ID",
+  "PODAERIE_WORKER_R2_SECRET_ACCESS_KEY",
   "CLOUDFLARE_API_TOKEN",
   "ZONE_PURGE_TOKEN",
   "zone_purge_token",
@@ -54,7 +54,7 @@ async function atomicWrite(path: string, contents: string, mode: number): Promis
 }
 
 export function manifestPath(workspace: string): string {
-  return join(workspace, ".castloop", "installation.json");
+  return join(workspace, ".podaerie", "installation.json");
 }
 
 export function credentialsFilePath(env: Readonly<Record<string, string | undefined>> = process.env): string {
@@ -95,7 +95,7 @@ export async function writeInstallationManifest(workspace: string, manifest: Ins
       throw new Error(`Refusing to write secret key "${key}" to installation manifest`);
     }
   }
-  await mkdir(join(workspace, ".castloop"), { recursive: true });
+  await mkdir(join(workspace, ".podaerie"), { recursive: true });
   await atomicWrite(manifestPath(workspace), `${JSON.stringify(manifest, null, 2)}\n`, 0o600);
 }
 
@@ -110,7 +110,7 @@ export async function initializeWorkspaceFiles(
     profile?: string;
   },
 ): Promise<void> {
-  const dir = join(workspace, ".castloop");
+  const dir = join(workspace, ".podaerie");
   await mkdir(dir, { recursive: true });
 
   const configPath = join(dir, "config.toml");
@@ -194,7 +194,7 @@ export async function writeLocalCredentials(options: {
     if (!confirmed) {
       const target = options.profile ? `profile "${options.profile}" in ${path}` : path;
       throw new Error(
-        `Refusing to overwrite existing credentials for ${target}. Re-run with --force to replace them, or set CASTLOOP_ADMIN_TOKEN / CASTLOOP_CLI_R2_* environment variables manually.`,
+        `Refusing to overwrite existing credentials for ${target}. Re-run with --force to replace them, or set PODAERIE_ADMIN_TOKEN / PODAERIE_CLI_R2_* environment variables manually.`,
       );
     }
   }
@@ -248,8 +248,8 @@ export function formatSetupSummary(options: {
   const { manifest } = options;
   const heading =
     options.mode === "create"
-      ? "Castloop installation complete."
-      : "Castloop Worker update complete.";
+      ? "PodAerie installation complete."
+      : "PodAerie Worker update complete.";
   const lines = [
     heading,
     `  Account ID:      ${manifest.account_id}`,
@@ -275,13 +275,13 @@ export function formatSetupSummary(options: {
       "",
       "Next steps:",
       `  cd ${options.workspace}`,
-      "  castloop show list",
+      "  podaerie show list",
     );
     if (manifest.custom_delivery_base) {
       lines.push(
         "  # After creating a Show and publishing at least one Episode:",
-        `  castloop delivery migrate --to ${manifest.custom_delivery_base}`,
-        "  castloop check --delivery",
+        `  podaerie delivery migrate --to ${manifest.custom_delivery_base}`,
+        "  podaerie check --delivery",
       );
     }
   } else if (manifest.custom_delivery_base) {
@@ -289,8 +289,8 @@ export function formatSetupSummary(options: {
       "",
       "Next steps (once a Show has at least one published Episode):",
       `  cd ${options.workspace}`,
-      `  castloop delivery migrate --to ${manifest.custom_delivery_base}`,
-      "  castloop check --delivery",
+      `  podaerie delivery migrate --to ${manifest.custom_delivery_base}`,
+      "  podaerie check --delivery",
     );
   }
   return lines.join("\n");

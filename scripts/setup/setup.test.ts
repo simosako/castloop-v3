@@ -83,7 +83,7 @@ const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
 
 const tempDirs: string[] = [];
-async function makeTempDir(prefix = "castloop-setup-test-"): Promise<string> {
+async function makeTempDir(prefix = "podaerie-setup-test-"): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -150,7 +150,7 @@ describe("setup args & prefix validation", () => {
       errorLog: () => {},
     });
     expect(code).toBe(0);
-    expect(logs.join("\n")).toContain("Usage: castloop setup");
+    expect(logs.join("\n")).toContain("Usage: podaerie setup");
     expect(logs.join("\n")).toContain("--custom-domain");
     expect(logs.join("\n")).toContain("--zone-id");
   });
@@ -233,7 +233,7 @@ describe("setup args & prefix validation", () => {
         r2DomainAction: "attach",
         dnsCheck: "clear",
         cacheRuleAction: "create-entrypoint",
-        cacheRuleRef: "castloop_cache_pod",
+        cacheRuleRef: "podaerie_cache_pod",
         purgeTokenAction: "create",
       },
     });
@@ -241,9 +241,9 @@ describe("setup args & prefix validation", () => {
     expect(createOut).toContain("abcdef0123456789abcdef0123456789 (example.com)");
     expect(createOut).toContain("DNS preflight:     clear");
     expect(createOut).toContain("attach podcasts.example.com to pod-d (enabled, min TLS 1.2)");
-    expect(createOut).toContain("create zone http_request_cache_settings entrypoint with rule castloop_cache_pod");
+    expect(createOut).toContain("create zone http_request_cache_settings entrypoint with rule podaerie_cache_pod");
     expect(createOut).toContain("create zone-scoped Cache Purge token (pod-zone-purge)");
-    expect(createOut).toContain("castloop delivery migrate --to https://podcasts.example.com");
+    expect(createOut).toContain("podaerie delivery migrate --to https://podcasts.example.com");
 
     const updateOut = formatDryRunPlan({
       mode: "update",
@@ -259,12 +259,12 @@ describe("setup args & prefix validation", () => {
         r2DomainAction: "already-attached",
         dnsCheck: "skipped-attached",
         cacheRuleAction: "noop",
-        cacheRuleRef: "castloop_cache_pod",
+        cacheRuleRef: "podaerie_cache_pod",
         purgeTokenAction: "preserve",
       },
     });
     expect(updateOut).toContain("already attached to pod-d (idempotent)");
-    expect(updateOut).toContain("already up to date (castloop_cache_pod)");
+    expect(updateOut).toContain("already up to date (podaerie_cache_pod)");
     expect(updateOut).toContain("preserve existing management Worker secret");
   });
 
@@ -336,10 +336,10 @@ describe("R2 token policies, SHA-256 derivation, and manual fallback", () => {
         },
       },
       env: {
-        CASTLOOP_CLI_R2_ACCESS_KEY_ID: "manual-cli-id",
-        CASTLOOP_CLI_R2_SECRET_ACCESS_KEY: "manual-cli-secret",
-        CASTLOOP_WORKER_R2_ACCESS_KEY_ID: "manual-copier-id",
-        CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: "manual-copier-secret",
+        PODAERIE_CLI_R2_ACCESS_KEY_ID: "manual-cli-id",
+        PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "manual-cli-secret",
+        PODAERIE_WORKER_R2_ACCESS_KEY_ID: "manual-copier-id",
+        PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: "manual-copier-secret",
       },
       log: (msg) => logs.push(msg),
     });
@@ -445,7 +445,7 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
       if (!target.endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       const headers = init?.headers as Record<string, string> | undefined;
       if (headers?.Authorization !== "Bearer valid-tok") return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -579,10 +579,10 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
           return { code: 0, stdout: JSON.stringify({ id: "rs-new", phase: "http_request_cache_settings", rules: [] }), stderr: "" };
         }
         if (key.startsWith("rulesets rules create")) {
-          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "podaerie_cache_pod" }] }), stderr: "" };
         }
         if (key.startsWith("rulesets rules update")) {
-          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "castloop_cache_pod" }] }), stderr: "" };
+          return { code: 0, stdout: JSON.stringify({ id: "rs-1", rules: [{ id: "rule-1", ref: "podaerie_cache_pod" }] }), stderr: "" };
         }
         throw new Error(`Unexpected cf args: ${cfArgs.join(" ")}`);
       },
@@ -606,9 +606,9 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     });
     expect((await client.getZoneRulesetEntrypoint(zoneId, "http_request_cache_settings")).id).toBe("rs-1");
     expect((await client.listZoneRulesets(zoneId)).length).toBe(1);
-    expect((await client.createZoneRuleset(zoneId, { name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })).id).toBe("rs-new");
-    expect((await client.createZoneRulesetRule(zoneId, "rs-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
-    expect((await client.updateZoneRulesetRule(zoneId, "rs-1", "rule-1", { ref: "castloop_cache_pod" })).id).toBe("rs-1");
+    expect((await client.createZoneRuleset(zoneId, { name: "PodAerie", kind: "zone", phase: "http_request_cache_settings", rules: [] })).id).toBe("rs-new");
+    expect((await client.createZoneRulesetRule(zoneId, "rs-1", { ref: "podaerie_cache_pod" })).id).toBe("rs-1");
+    expect((await client.updateZoneRulesetRule(zoneId, "rs-1", "rule-1", { ref: "podaerie_cache_pod" })).id).toBe("rs-1");
 
     expect(seen).toEqual([
       ["zones", "list", "--account-id", ACCOUNT_A, "--status", "active", "--per-page", "50", "--page", "1"],
@@ -619,9 +619,9 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
       ["r2", "buckets", "domains", "custom", "get", "podcasts.example.com", "--bucket-name", "pod-d"],
       ["rulesets", "entrypoint", "get", "http_request_cache_settings", "--zone", zoneId],
       ["rulesets", "list", "--zone", zoneId],
-      ["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify({ name: "Castloop", kind: "zone", phase: "http_request_cache_settings", rules: [] })],
-      ["rulesets", "rules", "create", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
-      ["rulesets", "rules", "update", "rule-1", "--ruleset-id", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "castloop_cache_pod" })],
+      ["rulesets", "create", "--zone", zoneId, "--body", JSON.stringify({ name: "PodAerie", kind: "zone", phase: "http_request_cache_settings", rules: [] })],
+      ["rulesets", "rules", "create", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "podaerie_cache_pod" })],
+      ["rulesets", "rules", "update", "rule-1", "--ruleset-id", "rs-1", "--zone", zoneId, "--body", JSON.stringify({ ref: "podaerie_cache_pod" })],
     ]);
   });
 
@@ -881,7 +881,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -911,10 +911,10 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       profile: "my-pod",
     });
 
-    const stateJson = JSON.parse(await readFile(join(workspace, ".castloop", "state.json"), "utf8"));
+    const stateJson = JSON.parse(await readFile(join(workspace, ".podaerie", "state.json"), "utf8"));
     expect(stateJson).toEqual({ version: 1, shows: {} });
 
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     const cliSecrets = await readSecrets(credDir, {}, cliConfig.profile);
     expect(cliSecrets).toEqual({
       admin_token: generatedAdmin,
@@ -954,7 +954,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
   test("per-profile credentials avoid collisions across prefixes and guard same-profile overwrites", async () => {
     const tmp = await makeTempDir();
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-legacy-admin-token");
     await setSecret(credDir, "admin_token", "existing-prod-admin-token", "my-pod");
 
@@ -963,7 +963,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -1019,7 +1019,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     const tmp = await makeTempDir();
     const workspace = join(tmp, "ws");
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-admin-tok");
     await writeInstallationManifest(workspace, {
       version: 1,
@@ -1044,7 +1044,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== "Bearer existing-admin-tok") return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -1168,8 +1168,8 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
     expect(createSummary).toContain("Custom delivery: https://podcasts.example.com");
     expect(createSummary).toContain(`Custom zone ID:  ${zoneId}`);
-    expect(createSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(createSummary).toContain("castloop check --delivery");
+    expect(createSummary).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(createSummary).toContain("podaerie check --delivery");
 
     const updateSummary = formatSetupSummary({
       mode: "update",
@@ -1178,8 +1178,8 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       credentialsPath: "/tmp/creds.toml",
     });
     expect(updateSummary).toContain("Custom delivery: https://podcasts.example.com");
-    expect(updateSummary).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(updateSummary).toContain("castloop check --delivery");
+    expect(updateSummary).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(updateSummary).toContain("podaerie check --delivery");
   });
 });
 
@@ -1401,7 +1401,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
       const headers = init?.headers as Record<string, string> | undefined;
       if (!String(url).endsWith("/v1/shows")) return new Response("not found", { status: 404 });
       if (headers?.Authorization !== `Bearer ${generatedAdmin}`) return new Response("unauthorized", { status: 401 });
-      if (headers["Castloop-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
+      if (headers["PodAerie-Protocol"] !== "4") return new Response("unsupported", { status: 409 });
       return new Response('{"shows":[]}', { status: 200 });
     }) as typeof fetch;
 
@@ -1423,7 +1423,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code).toBe(0);
     expect(mock.attachedDomains).toEqual([{ domain: "podcasts.example.com", enabled: true, zoneId: ZONE_ID }]);
     expect(mock.cacheRules).toHaveLength(1);
-    expect(mock.cacheRules[0]?.ref).toBe("castloop_cache_pod");
+    expect(mock.cacheRules[0]?.ref).toBe("podaerie_cache_pod");
 
     const mgmt = mock.deployedRoles.find((r) => r.role === "management")!;
     const delivery = mock.deployedRoles.find((r) => r.role === "delivery")!;
@@ -1434,31 +1434,31 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(delivery.runJson.customDeliveryBase).toBe("https://podcasts.example.com");
     expect(delivery.secrets).toBeUndefined();
 
-    // .castloop/config.toml stays on workers.dev
+    // .podaerie/config.toml stays on workers.dev
     const cliConfig = await readConfig(workspace);
     expect(cliConfig.delivery_base).toBe("https://pod-d.acct.workers.dev");
 
-    // .castloop/installation.json records optional custom domain metadata without secrets
+    // .podaerie/installation.json records optional custom domain metadata without secrets
     const manifest = await readInstallationManifest(workspace);
     expect(manifest?.custom_delivery_base).toBe("https://podcasts.example.com");
     expect(manifest?.custom_zone_id).toBe(ZONE_ID);
 
     const manifestRaw = await readFile(manifestPath(workspace), "utf8");
-    const credsRaw = await readFile(join(xdg, "castloop", "credentials.toml"), "utf8");
-    const configRaw = await readFile(join(workspace, ".castloop", "config.toml"), "utf8");
+    const credsRaw = await readFile(join(xdg, "podaerie", "credentials.toml"), "utf8");
+    const configRaw = await readFile(join(workspace, ".podaerie", "config.toml"), "utf8");
     const publicOutput = [...logs, ...errors, manifestRaw, configRaw].join("\n");
     expect(publicOutput).not.toContain(mock.purgeTokenSecret);
     expect(publicOutput).not.toContain(generatedAdmin);
     expect(credsRaw).not.toContain(mock.purgeTokenSecret);
-    expect(logs.join("\n")).toContain("castloop delivery migrate --to https://podcasts.example.com");
-    expect(logs.join("\n")).toContain("castloop check --delivery");
+    expect(logs.join("\n")).toContain("podaerie delivery migrate --to https://podcasts.example.com");
+    expect(logs.join("\n")).toContain("podaerie check --delivery");
   });
 
   test("--update --custom-domain attaches initially and preserves ZONE_PURGE_TOKEN on idempotent re-run", async () => {
     const tmp = await makeTempDir();
     const workspace = join(tmp, "ws");
     const xdg = join(tmp, "xdg");
-    const credDir = join(xdg, "castloop");
+    const credDir = join(xdg, "podaerie");
     await setSecret(credDir, "admin_token", "existing-admin-tok", "pod");
     await writeInstallationManifest(workspace, {
       version: 1,
@@ -1505,7 +1505,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code1).toBe(0);
     expect(mock1.cacheRules).toHaveLength(2);
     expect(mock1.cacheRules[0]).toEqual(unrelatedRule);
-    expect(mock1.cacheRules[1]?.ref).toBe("castloop_cache_pod");
+    expect(mock1.cacheRules[1]?.ref).toBe("podaerie_cache_pod");
     expect(mock1.calls.some((c) => c.includes("rulesets") && c.includes("replace"))).toBe(false);
     expect(mock1.deployedRoles.find((r) => r.role === "management")?.secrets).toEqual({
       ZONE_PURGE_TOKEN: mock1.purgeTokenSecret,
@@ -1561,7 +1561,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(code).toBe(0);
     expect(logs.join("\n")).toContain("Custom domain:     https://podcasts.example.com");
     expect(logs.join("\n")).toContain("DNS preflight:     clear");
-    expect(logs.join("\n")).toContain("castloop_cache_pod");
+    expect(logs.join("\n")).toContain("podaerie_cache_pod");
     expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create") || c.includes("update"))).toBe(false);
     await expect(readInstallationManifest(workspace)).resolves.toBeNull();
   });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseSmokeArgs, probeRangeVariants, runSmoke, verifyDelivered } from "../../../scripts/deployed-smoke";
 
 test("deployed smoke requires explicit disposable acknowledgement and all parameters", () => {
-  const args = ["--workspace", ".", "--binary", "./dist/castloop", "--show", "s-01234567", "--episode", "e-01234567", "--audio", "./audio.mp3", "--origin", "https://delivery.example.test", "--guid", "urn:uuid:test", "--release-at", "2030-01-01T00:00:00Z"];
+  const args = ["--workspace", ".", "--binary", "./dist/podaerie", "--show", "s-01234567", "--episode", "e-01234567", "--audio", "./audio.mp3", "--origin", "https://delivery.example.test", "--guid", "urn:uuid:test", "--release-at", "2030-01-01T00:00:00Z"];
   expect(() => parseSmokeArgs(args)).toThrow("--disposable");
   expect(parseSmokeArgs(["--disposable", ...args])).toMatchObject({ show: "s-01234567", episode: "e-01234567" });
   expect(() => parseSmokeArgs(["--disposable", ...args, "--show", "s-01234567"])).toThrow("duplicate");
@@ -14,7 +14,7 @@ test("deployed smoke requires explicit disposable acknowledgement and all parame
 });
 
 test("smoke drives a scheduled upload and verifies the complete delivered body", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-smoke-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-smoke-"));
   const path = join(root, "audio.mp3"), size = 50 * 1024 * 1024;
   try {
     const file = await open(path, "w");
@@ -49,7 +49,7 @@ test("range probes check HTTP validators and report multi-range behavior", async
   const transport = async (_url: string, init: RequestInit = {}) => {
     if (init.method === "HEAD") return new Response(null, { headers: { etag: '"valid"' } });
     const headers = new Headers(init.headers), range = headers.get("range");
-    if (headers.get("if-range") === '"castloop-nonmatching-etag"') return new Response(null, { status: 200 });
+    if (headers.get("if-range") === '"podaerie-nonmatching-etag"') return new Response(null, { status: 200 });
     if (range === "bytes=100-") return new Response(null, { status: 416, headers: { "content-range": "bytes */100" } });
     if (range === "bytes=0-0,2-2") return new Response(null, { status: 200, headers: { "content-type": "audio/mpeg" } });
     const value = range === "bytes=1-" ? "bytes 1-99/100" : range === "bytes=-1" ? "bytes 99-99/100" : "bytes 0-0/100";

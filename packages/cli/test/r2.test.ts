@@ -44,7 +44,7 @@ test("cover upload uses create-only writes and reuses only identical existing co
 });
 
 test("audio upload streams a conditional checksum-bound object and rejects changed bodies or existing keys", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-audio-put-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-audio-put-"));
   const path = join(root, "audio.mp3");
   const bytes = Buffer.from("audio fixture");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -77,7 +77,7 @@ test("audio upload streams a conditional checksum-bound object and rejects chang
 });
 
 test("50 MiB audio uses multipart staging and conditional copy, rejects changed content and never overwrites", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-multipart-"));
+  const root = await mkdtemp(join(tmpdir(), "podaerie-multipart-"));
   const path = join(root, "audio.mp3"), bytes = Buffer.alloc(50 * 1024 * 1024 + 11, 42);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const key = "s-01234567/e-01234567/_versions/12345678-1234-4234-8234-123456789abc/audio.mp3";
@@ -161,7 +161,7 @@ test("50 MiB audio uses multipart staging and conditional copy, rejects changed 
 });
 
 test.skipIf(process.platform === "win32")("OS SIGINT and SIGTERM interrupt multipart uploads before promotion", async () => {
-  const root = await mkdtemp(join(tmpdir(), "castloop-os-signal-")), path = join(root, "audio.mp3");
+  const root = await mkdtemp(join(tmpdir(), "podaerie-os-signal-")), path = join(root, "audio.mp3");
   const bytes = Buffer.alloc(17 * 1024 * 1024, 3), sha256 = createHash("sha256").update(bytes).digest("hex");
   let signal: (() => void) | undefined, signalled = false, copies = 0;
   const server = await serveFetch(async (request) => {

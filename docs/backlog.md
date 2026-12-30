@@ -1,4 +1,4 @@
-# Castloop backlog
+# PodAerie backlog
 
 These items follow the [release criteria](../AGENTS.md#development-and-release-decisions).
 

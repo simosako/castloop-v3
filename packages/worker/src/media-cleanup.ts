@@ -1,4 +1,4 @@
-import { canonicalJson, type ObjectRef } from "@castloop/domain";
+import { canonicalJson, type ObjectRef } from "@podaerie/domain";
 import { assetRecord, assetRow } from "./assets";
 import { validRequest } from "./cleanup";
 import { IdentityConflict } from "./storage";

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { MANAGEMENT_PROTOCOL } from "@castloop/domain";
+import { MANAGEMENT_PROTOCOL } from "@podaerie/domain";
 import type { ResourceNames } from "./args";
 import {
   isNodeVersionSupported,
@@ -108,11 +108,11 @@ export interface CloudflareRuleset {
 }
 
 const STRIP_R2_ENV_KEYS = [
-  "CASTLOOP_CLI_R2_ACCESS_KEY_ID",
-  "CASTLOOP_CLI_R2_SECRET_ACCESS_KEY",
-  "CASTLOOP_WORKER_R2_ACCESS_KEY_ID",
-  "CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY",
-  "CASTLOOP_ADMIN_TOKEN",
+  "PODAERIE_CLI_R2_ACCESS_KEY_ID",
+  "PODAERIE_CLI_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_WORKER_R2_ACCESS_KEY_ID",
+  "PODAERIE_WORKER_R2_SECRET_ACCESS_KEY",
+  "PODAERIE_ADMIN_TOKEN",
   "ZONE_PURGE_TOKEN",
 ];
 
@@ -161,7 +161,7 @@ export async function checkCfPrerequisite(options: CfPrerequisiteOptions = {}): 
   const nodeVersion = options.nodeVersion ?? process.versions.node;
   if (!isNodeVersionSupported(nodeVersion)) {
     throw new Error(
-      `Node.js ${nodeVersion} is too old for Castloop setup and the Cloudflare cf CLI. Install Node.js >=22.23.0 (e.g. Node 22 LTS or Node 24 LTS) and retry.`,
+      `Node.js ${nodeVersion} is too old for PodAerie setup and the Cloudflare cf CLI. Install Node.js >=22.23.0 (e.g. Node 22 LTS or Node 24 LTS) and retry.`,
     );
   }
   const env = options.env ?? process.env;
@@ -383,7 +383,7 @@ export async function verifyManagementAuth(
           method: "GET",
           headers: {
             Authorization: `Bearer ${adminToken}`,
-            "Castloop-Protocol": String(MANAGEMENT_PROTOCOL),
+            "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL),
           },
         });
         if (auth.status !== 200) {
@@ -861,7 +861,7 @@ export class CloudflareClient implements TokenProvisioner {
   }
 
   private async withStagingDirectory<T>(fn: (stagingDir: string) => Promise<T>): Promise<T> {
-    const stagingDir = await mkdtemp(join(tmpdir(), "castloop-setup-"));
+    const stagingDir = await mkdtemp(join(tmpdir(), "podaerie-setup-"));
     try {
       return await fn(stagingDir);
     } finally {
@@ -954,8 +954,8 @@ export class CloudflareClient implements TokenProvisioner {
         names: options.names,
         runtime: { ...emptyRuntime, deliveryBase },
         secrets: {
-          CASTLOOP_WORKER_R2_ACCESS_KEY_ID: options.copierR2.accessKeyId,
-          CASTLOOP_WORKER_R2_SECRET_ACCESS_KEY: options.copierR2.secretAccessKey,
+          PODAERIE_WORKER_R2_ACCESS_KEY_ID: options.copierR2.accessKeyId,
+          PODAERIE_WORKER_R2_SECRET_ACCESS_KEY: options.copierR2.secretAccessKey,
         },
         log,
       });

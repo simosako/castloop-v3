@@ -55,8 +55,8 @@ async function readWranglerMeta(relPath) {
   };
 }
 
-const domainPkg = JSON.parse(await readFile(resolve(root, "packages/domain/package.json"), "utf8"));
-const version = typeof domainPkg.version === "string" ? domainPkg.version : "0.0.0";
+const rootPkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+const version = typeof rootPkg.version === "string" && rootPkg.version.trim() ? rootPkg.version.trim() : "0.0.0";
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
@@ -103,7 +103,7 @@ for (const spec of ROLE_SPECS) {
 }
 
 const manifest = {
-  producer: "castloop",
+  producer: "podaerie",
   version,
   roles,
 };

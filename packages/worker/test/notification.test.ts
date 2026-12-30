@@ -20,7 +20,7 @@ test("email uses only configured addresses and safe failure details", async () =
   expect(await sendFailureNotice(email, "", "admin@example.com", notice)).toBe("unconfigured");
   expect(await sendFailureNotice(email, "from@example.com", "admin@example.com", notice)).toBe("accepted");
   expect(sent).toHaveLength(1);
-  expect(sent[0]).toMatchObject({ from: "from@example.com", to: "admin@example.com", subject: `Castloop publication failed: ${showId}` });
+  expect(sent[0]).toMatchObject({ from: "from@example.com", to: "admin@example.com", subject: `PodAerie publication failed: ${showId}` });
   await expect(sendFailureNotice(email, "from@example.com", "admin@example.com", { ...notice, code: "secret:foo" })).rejects.toThrow();
 });
 
