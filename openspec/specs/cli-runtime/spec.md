@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD — Defines the Node.js runtime contract, self-contained Node ESM CLI artifact, and development-only `cf` dependency boundary. Update Purpose after archive.
+Defines the Node.js sole runtime contract, self-contained Node ESM CLI bundle, and development-only `cf` dependency boundary for PodAerie.
 
 ## Requirements
 
