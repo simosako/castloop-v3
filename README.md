@@ -17,7 +17,7 @@ Edit titles, descriptions and other details with the CLI (`podaerie`, or shortha
 - Private R2 source storage, separate from public delivery.
 - No PodAerie-hosted account or application server.
 
-PodAerie (formerly Castloop) is an early-stage project. It has been exercised in a Cloudflare Free-plan test account, including listening to a published feed in a podcast app. Some deployment, permissions, and recovery paths still need broader verification. See [verification notes](docs/verification.md) before relying on it for an existing show.
+PodAerie (renamed from Castloop / `castloop-v3` in v0.7.0) is an early-stage project. It has been exercised in a Cloudflare Free-plan test account, including listening to a published feed in a podcast app. Some deployment, permissions, and recovery paths still need broader verification. See [verification notes](docs/verification.md) before relying on it for an existing show.
 
 ## Quick install
 

@@ -5,3 +5,4 @@ context: |
   - Use the `cf` CLI for Cloudflare operations.
   - Keep the 3-Worker architecture (management, delivery, copier) unless explicitly redesigned; do not expose secrets in stdout, logs, git commits, or documentation.
   - Follow `docs/designs/episode-metadata.md` (protocol 4, storage schema 4) and `AGENTS.md` release criteria (P0/P1 block release; defer P2 to `docs/backlog.md`).
+  - Renamed from Castloop (`simosako/castloop-v3`) to PodAerie (`simosako/podaerie`) in v0.7.0. Older specs and archived changes still mention `castloop` / `.castloop/` historically; always use current PodAerie names and identifiers (`podaerie` / `podae`, `.podaerie/`, `PODAERIE_*`, `PodAerie-Protocol`) in new artifacts, specs, and implementations.
