@@ -60,8 +60,8 @@ const stagedPkg = {
   license: rootPkg.license ?? "MIT",
   type: "module",
   bin: {
-    podaerie: "./dist/podaerie.mjs",
-    podae: "./dist/podaerie.mjs",
+    podaerie: "dist/podaerie.mjs",
+    podae: "dist/podaerie.mjs",
   },
   files: [
     "dist/podaerie.mjs",

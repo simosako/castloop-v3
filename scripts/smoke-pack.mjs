@@ -30,7 +30,7 @@ const stagedPkg = JSON.parse(await readFile(join(stageDir, "package.json"), "utf
 
 if (stagedPkg.name !== "podaerie") fail(`expected package name "podaerie", got ${JSON.stringify(stagedPkg.name)}`);
 if (stagedPkg.version !== rootPkg.version) fail(`version mismatch: staged ${stagedPkg.version} vs root ${rootPkg.version}`);
-if (stagedPkg.bin?.podaerie !== "./dist/podaerie.mjs" || stagedPkg.bin?.podae !== "./dist/podaerie.mjs") {
+if (stagedPkg.bin?.podaerie !== "dist/podaerie.mjs" || stagedPkg.bin?.podae !== "dist/podaerie.mjs") {
   fail(`unexpected bin mapping: ${JSON.stringify(stagedPkg.bin)}`);
 }
 
