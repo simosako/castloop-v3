@@ -290,7 +290,7 @@ export function parseArgs(
 
 export function usageText(): string {
   return [
-    "Usage: npm run setup [options]",
+    "Usage: castloop setup [options]",
     "",
     "Provision or update a Castloop installation on Cloudflare (workers.dev or custom domain).",
     "",

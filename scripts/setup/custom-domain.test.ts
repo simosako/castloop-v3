@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { deriveResourceNames, normalizeCustomDomain } from "./args";
+import { deriveResourceNames, normalizeCustomDomain } from "../../packages/cli/src/setup/args";
 import type {
   CloudflareDnsRecord,
   CloudflareRuleset,
@@ -7,7 +7,7 @@ import type {
   CloudflareZone,
   R2CustomDomainRecord,
   WorkerRuntimeVars,
-} from "./cloudflare";
+} from "../../packages/cli/src/setup/cloudflare";
 import {
   applyCacheRule,
   assertNoCustomDomainChange,
@@ -23,8 +23,8 @@ import {
   resolveCachePurgePermissionGroupId,
   resolveZone,
   type CustomDomainClient,
-} from "./custom-domain";
-import type { AccountTokenPolicy, PermissionGroup } from "./r2-tokens";
+} from "../../packages/cli/src/setup/custom-domain";
+import type { AccountTokenPolicy, PermissionGroup } from "../../packages/cli/src/setup/r2-tokens";
 
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";

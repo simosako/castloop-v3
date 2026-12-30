@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { credentialsDirectory, readConfig, readCredentialsFile, setConfigValue, setSecret } from "../../packages/cli/src/config";
+import { credentialsDirectory, readConfig, readCredentialsFile, setConfigValue, setSecret } from "../config";
 import type { ResourceNames } from "./args";
 
 export interface InstallationManifest {

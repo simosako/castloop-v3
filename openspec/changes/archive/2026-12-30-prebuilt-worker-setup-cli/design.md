@@ -63,4 +63,9 @@ Inspection of `cf@1.1.0` (`node_modules/cf/dist/command-DMSUbsfC.mjs` and `cf de
 
 ## Open Questions
 
-- Exact Build Output Specification directory/JSON fields accepted by `cf@1.1.0 --prebuilt` for `ShowDO` SQLite migrations, `send_email` `destination_address`, and `cache: { enabled: true }` — resolved in Task 1.1 before refactoring `cloudflare.ts`.
+- Resolved in Task 1.1: Verified `cf@1.1.0 deploy --prebuilt --no-provision --dry-run` against `.cloudflare/output/v1/`:
+  - Root `config.json`: `{ producer: { name: "castloop", version }, settings: { accountId }, buildContext: { isPreview: false } }`
+  - Worker dir: `.cloudflare/output/v1/workers/default/{worker.config.json,bundle/<role>.mjs}`
+  - `manifest`: `{ type: "complete", mainModule: "<role>.mjs", modules: { "<role>.mjs": { type: "esm" } } }`
+  - Bindings verified: `text` (`{ type: "text", value }`), `secret` (`{ type: "secret" }`), `r2` (`{ type: "r2", name }`), `worker` (`{ type: "worker", worker, exportName? }`), `durable-object` (`{ type: "durable-object", worker, exportName }`), `send-email` (`{ type: "send-email", destinationAddress }`), `exports.ShowDO` (`{ type: "durable-object", storage: "sqlite" }`), `cache: { enabled: true }`, `observability: { enabled: true }`, `workersDev`, `previewUrls: false`.
+  - esbuild settings verified for self-contained Worker ESM bundles: `bundle: true, format: "esm", platform: "neutral", target: "es2022", mainFields: ["browser", "module", "main"], conditions: ["workerd", "worker", "browser"], external: ["cloudflare:workers", "node:*"]`.

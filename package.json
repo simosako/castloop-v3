@@ -15,10 +15,11 @@
     "types:worker": "wrangler types packages/worker/worker-configuration.d.ts -c packages/worker/wrangler.jsonc -c packages/delivery/wrangler.jsonc -c packages/worker/wrangler.copier.jsonc && wrangler types packages/delivery/worker-configuration.d.ts -c packages/delivery/wrangler.jsonc -c packages/worker/wrangler.jsonc --include-runtime false --env-interface DeliveryEnv",
     "typecheck": "npm run types:worker && tsc --noEmit && npm run types:packages",
     "types:packages": "tsc -p packages/domain/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/worker/tsconfig.json && tsc -p packages/delivery/tsconfig.json",
-    "build:cli": "node scripts/build-cli.mjs",
+    "build:workers": "node scripts/build-workers.mjs",
+    "build:cli": "npm run build:workers && node scripts/build-cli.mjs",
     "verify:bundles": "wrangler deploy --dry-run -c packages/worker/wrangler.copier.jsonc && wrangler deploy --dry-run -c packages/worker/wrangler.jsonc && wrangler deploy --dry-run -c packages/delivery/wrangler.jsonc",
     "verify:deployed": "tsx scripts/deployed-smoke.ts",
-    "setup": "tsx scripts/setup.ts",
+    "setup": "npm run build:cli && node dist/castloop.mjs setup",
     "test:setup": "vitest run --config vitest.config.ts scripts/setup"
   },
   "devDependencies": {

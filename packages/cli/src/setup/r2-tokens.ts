@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { promptSecret } from "../../packages/cli/src/config";
+import { promptSecret } from "../config";
 import type { ResourceNames } from "./args";
 
 export interface R2KeyPair {

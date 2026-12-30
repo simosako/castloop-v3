@@ -15,12 +15,13 @@ import { cleanupShows } from "./cleanup";
 import { importCommand } from "./import";
 import { UsageError } from "./errors";
 import { fileExists } from "./fs";
+import { runSetup } from "./setup";
 
 const program = new Command();
 program.exitOverride();
 program.name("castloop").description("Manage and publish podcasts on Cloudflare (under development)").version("0.6.0");
 program.hook("preAction", async (_command, action) => {
-  if (["push", "recover-local", "check", "list"].includes(action.name())) return;
+  if (["push", "recover-local", "check", "list", "setup"].includes(action.name())) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;
   const message = "An ID change was interrupted; run castloop operation recover-local before this command";
   const group = action.parent?.name();
@@ -44,6 +45,16 @@ program.command("import <rss-url> [target]").description("Prepare a local podcas
   .option("--sample <count>", "number of enclosures for HTTP 206 Range checks (default 3, 0 to skip, or 'all')")
   .option("--json", "output a machine-readable report")
   .action(importCommand);
+program.command("setup")
+  .description("Provision or update a Castloop installation on Cloudflare")
+  .helpOption(false)
+  .allowUnknownOption(true)
+  .allowExcessArguments(true)
+  .action(async () => {
+    const setupIndex = process.argv.indexOf("setup", 2);
+    const setupArgs = setupIndex >= 0 ? process.argv.slice(setupIndex + 1) : [];
+    process.exitCode = await runSetup(setupArgs);
+  });
 program.command("init").description("Initialize a local workspace").action(async () => {
   await initWorkspace(process.cwd());
   console.log("Initialized workspace.");

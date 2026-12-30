@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { credentialsDirectory, readSecrets } from "../packages/cli/src/config";
+import { credentialsDirectory, readSecrets } from "../config";
 import {
   deriveResourceNames,
   formatDryRunPlan,
@@ -12,15 +10,15 @@ import {
   usageText,
   validatePrefix,
   type ResourceNames,
-} from "./setup/args";
-import { CloudflareClient, verifyManagementAuth, type WorkerRuntimeVars } from "./setup/cloudflare";
+} from "./args";
+import { checkCfPrerequisite, CloudflareClient, verifyManagementAuth, type WorkerRuntimeVars } from "./cloudflare";
 import {
   preflightCustomDomain,
   provisionCustomDomain,
   toDryRunCustomDomainPlan,
   type CustomDomainPreflightPlan,
-} from "./setup/custom-domain";
-import { provisionR2Credentials, redactSecrets } from "./setup/r2-tokens";
+} from "./custom-domain";
+import { provisionR2Credentials, redactSecrets } from "./r2-tokens";
 import {
   buildManifest,
   credentialsFilePath,
@@ -30,10 +28,11 @@ import {
   readWorkspaceFallbackConfig,
   writeInstallationManifest,
   writeLocalCredentials,
-} from "./setup/workspace";
+} from "./workspace";
 
 export interface SetupDependencies {
   client?: CloudflareClient;
+  checkPrerequisite?: () => Promise<string>;
   env?: Readonly<Record<string, string | undefined>>;
   log?: (message: string) => void;
   errorLog?: (message: string) => void;
@@ -79,6 +78,11 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
     if (options.help) {
       log(usageText());
       return 0;
+    }
+
+    const prerequisite = deps.checkPrerequisite ?? (!deps.client ? () => checkCfPrerequisite({ env: env as NodeJS.ProcessEnv }) : undefined);
+    if (prerequisite) {
+      await prerequisite();
     }
 
     const client = deps.client ?? new CloudflareClient({ env: env as NodeJS.ProcessEnv });
@@ -399,7 +403,3 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const exitCode = await runSetup(process.argv.slice(2));
-  process.exit(exitCode);
-}

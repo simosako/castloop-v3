@@ -1,12 +1,18 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { accessSync, constants, existsSync } from "node:fs";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { MANAGEMENT_PROTOCOL } from "../../packages/domain/src/index";
+import { MANAGEMENT_PROTOCOL } from "@castloop/domain";
 import type { ResourceNames } from "./args";
+import {
+  isNodeVersionSupported,
+  resolveWorkersDir,
+  writePrebuiltBuildOutput,
+  type WorkerRole,
+} from "./build-output";
 import {
   redactSecrets,
   type AccountTokenPolicy,
@@ -17,7 +23,7 @@ import {
 } from "./r2-tokens";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-export const REPO_ROOT = resolve(SCRIPT_DIR, "../..");
+export const REPO_ROOT = resolve(SCRIPT_DIR, "../../../..");
 
 export interface CommandResult {
   code: number;
@@ -110,9 +116,80 @@ const STRIP_R2_ENV_KEYS = [
   "ZONE_PURGE_TOKEN",
 ];
 
-export function resolveCfExecutable(repoRoot: string = REPO_ROOT): string {
-  const local = join(repoRoot, "node_modules", ".bin", "cf");
-  return existsSync(local) ? local : "cf";
+function findExecutableOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const pathValue = env.PATH ?? env.Path ?? "";
+  if (!pathValue) return undefined;
+  const candidates = process.platform === "win32" ? [`${name}.cmd`, `${name}.exe`, name] : [name];
+  for (const dir of pathValue.split(delimiter)) {
+    if (!dir) continue;
+    for (const candidate of candidates) {
+      const full = join(dir, candidate);
+      try {
+        accessSync(full, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+        return full;
+      } catch {
+        // continue searching PATH
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveCfExecutable(
+  repoRoot: string = REPO_ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const onPath = findExecutableOnPath("cf", env);
+  if (onPath) return onPath;
+  const isDevCheckout = existsSync(join(repoRoot, "packages/worker/wrangler.jsonc"));
+  if (isDevCheckout) {
+    const local = join(repoRoot, "node_modules", ".bin", "cf");
+    if (existsSync(local)) return local;
+  }
+  return "cf";
+}
+
+export interface CfPrerequisiteOptions {
+  cfBin?: string;
+  env?: NodeJS.ProcessEnv;
+  runner?: CommandRunner;
+  nodeVersion?: string;
+  repoRoot?: string;
+}
+
+export async function checkCfPrerequisite(options: CfPrerequisiteOptions = {}): Promise<string> {
+  const nodeVersion = options.nodeVersion ?? process.versions.node;
+  if (!isNodeVersionSupported(nodeVersion)) {
+    throw new Error(
+      `Node.js ${nodeVersion} is too old for Castloop setup and the Cloudflare cf CLI. Install Node.js >=22.23.0 (e.g. Node 22 LTS or Node 24 LTS) and retry.`,
+    );
+  }
+  const env = options.env ?? process.env;
+  const cfBin = options.cfBin ?? resolveCfExecutable(options.repoRoot ?? REPO_ROOT, env);
+  const runner = options.runner ?? defaultCommandRunner;
+  let result: CommandResult;
+  try {
+    result = await runner([cfBin, "--version"], {
+      cwd: process.cwd(),
+      env: { ...env, CI: "true" },
+      timeoutMs: 15_000,
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const reason = code === "ENOENT"
+      ? "`cf` was not found on PATH."
+      : `Could not execute \`${cfBin}\`: ${error instanceof Error ? error.message : String(error)}`;
+    throw new Error(
+      `${reason} Install the Cloudflare CLI globally with:\n  npm install -g cf\nThen authenticate with \`cf auth login\` (or set CLOUDFLARE_API_TOKEN) and retry.`,
+    );
+  }
+  if (result.code !== 0) {
+    const detail = (result.stderr || result.stdout).trim().slice(-300);
+    throw new Error(
+      `Cloudflare CLI \`${cfBin} --version\` failed (exit ${result.code})${detail ? `: ${detail}` : ""}.\nEnsure Node.js >=22.23.0 is active and install/update \`cf\` globally with:\n  npm install -g cf`,
+    );
+  }
+  return result.stdout.trim() || result.stderr.trim();
 }
 
 export const defaultCommandRunner: CommandRunner = (args, options) =>
@@ -342,6 +419,7 @@ export async function verifyManagementAuth(
 export class CloudflareClient implements TokenProvisioner {
   private readonly runner: CommandRunner;
   private readonly repoRoot: string;
+  private readonly workersDir: string;
   private readonly cfBin: string;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly retryDelayMs: number;
@@ -350,6 +428,7 @@ export class CloudflareClient implements TokenProvisioner {
   constructor(options: {
     runner?: CommandRunner;
     repoRoot?: string;
+    workersDir?: string;
     cfBin?: string;
     accountId?: string;
     env?: NodeJS.ProcessEnv;
@@ -357,9 +436,10 @@ export class CloudflareClient implements TokenProvisioner {
   } = {}) {
     this.runner = options.runner ?? defaultCommandRunner;
     this.repoRoot = options.repoRoot ?? REPO_ROOT;
-    this.cfBin = options.cfBin ?? resolveCfExecutable(this.repoRoot);
-    this.accountId = options.accountId;
+    this.workersDir = resolveWorkersDir(options.workersDir);
     this.baseEnv = { ...(options.env ?? process.env) };
+    this.cfBin = options.cfBin ?? resolveCfExecutable(this.repoRoot, this.baseEnv);
+    this.accountId = options.accountId;
     this.retryDelayMs = options.retryDelayMs ?? 4_000;
   }
 
@@ -383,7 +463,7 @@ export class CloudflareClient implements TokenProvisioner {
     options: { cwd?: string; combineOutput?: boolean; secrets?: readonly (string | undefined)[] } = {},
   ): Promise<string> {
     const res = await this.runner([this.cfBin, ...args], {
-      cwd: options.cwd ?? this.repoRoot,
+      cwd: options.cwd ?? process.cwd(),
       env: this.buildEnv(),
     });
     if (res.code !== 0) {
@@ -780,75 +860,18 @@ export class CloudflareClient implements TokenProvisioner {
     return parseWorkerRuntimeBindings(parsed);
   }
 
-  private async readCompatibilityDate(role: "placeholder" | "copier" | "management" | "delivery"): Promise<string> {
-    const file =
-      role === "delivery"
-        ? "packages/delivery/wrangler.jsonc"
-        : role === "copier"
-          ? "packages/worker/wrangler.copier.jsonc"
-          : "packages/worker/wrangler.jsonc";
-    const parsed = JSON.parse(await readFile(join(this.repoRoot, file), "utf8")) as { compatibility_date?: string };
-    if (!parsed.compatibility_date) {
-      throw new Error(`Missing compatibility_date in ${file}`);
-    }
-    return parsed.compatibility_date;
-  }
-
   private async withStagingDirectory<T>(fn: (stagingDir: string) => Promise<T>): Promise<T> {
     const stagingDir = await mkdtemp(join(tmpdir(), "castloop-setup-"));
     try {
-      await mkdir(join(stagingDir, "node_modules"), { recursive: true });
-      const wranglerTarget = join(this.repoRoot, "node_modules", "wrangler");
-      if (existsSync(wranglerTarget)) {
-        await symlink(wranglerTarget, join(stagingDir, "node_modules", "wrangler"), "dir");
-      }
-      const cfTarget = join(this.repoRoot, "node_modules", "cf");
-      if (existsSync(cfTarget)) {
-        await symlink(cfTarget, join(stagingDir, "node_modules", "cf"), "dir");
-      }
-      const rootPkg = JSON.parse(await readFile(join(this.repoRoot, "package.json"), "utf8")) as {
-        devDependencies?: Record<string, string>;
-      };
-      await writeFile(
-        join(stagingDir, "package.json"),
-        JSON.stringify({
-          type: "module",
-          devDependencies: {
-            wrangler: rootPkg.devDependencies?.wrangler ?? "latest",
-          },
-        }),
-      );
-      await copyFile(
-        join(SCRIPT_DIR, "cloudflare.config.ts.template"),
-        join(stagingDir, "cloudflare.config.ts"),
-      );
       return await fn(stagingDir);
     } finally {
       await rm(stagingDir, { recursive: true, force: true });
     }
   }
 
-  private entrySource(stagingDir: string, role: "placeholder" | "copier" | "management" | "delivery"): string {
-    if (role === "placeholder") {
-      return "export default { fetch() { return new Response(null, { status: 404 }); } };\n";
-    }
-    const target =
-      role === "copier"
-        ? join(this.repoRoot, "packages/worker/src/copier")
-        : role === "management"
-          ? join(this.repoRoot, "packages/worker/src/index")
-          : join(this.repoRoot, "packages/delivery/src/index");
-    let rel = relative(stagingDir, target).replace(/\\/g, "/");
-    if (!rel.startsWith(".")) rel = `./${rel}`;
-    if (role === "management") {
-      return `export { default, ShowDO, Notifier, Routing } from ${JSON.stringify(rel)};\n`;
-    }
-    return `export { default } from ${JSON.stringify(rel)};\n`;
-  }
-
   private async deployRole(options: {
     stagingDir: string;
-    role: "placeholder" | "copier" | "management" | "delivery";
+    role: WorkerRole;
     accountId: string;
     names: ResourceNames;
     runtime: WorkerRuntimeVars;
@@ -856,30 +879,17 @@ export class CloudflareClient implements TokenProvisioner {
     log: (message: string) => void;
   }): Promise<string> {
     const { stagingDir, role, accountId, names, runtime, secrets, log } = options;
-    const compatibilityDate = await this.readCompatibilityDate(role);
-    await writeFile(
-      join(stagingDir, "run.json"),
-      JSON.stringify({
-        role,
-        accountId,
-        managementWorker: names.managementWorker,
-        deliveryWorker: names.deliveryWorker,
-        copierWorker: names.copierWorker,
-        managementBucket: names.managementBucket,
-        deliveryBucket: names.deliveryBucket,
-        deliveryBase: runtime.deliveryBase,
-        customDeliveryBase: runtime.customDeliveryBase,
-        customZoneId: runtime.customZoneId,
-        emailFrom: runtime.emailFrom,
-        emailTo: runtime.emailTo,
-        compatibilityDate,
-        includeZonePurgeToken: runtime.hasZonePurgeToken,
-        emailDestination: runtime.emailDestination,
-      }),
-    );
-    await writeFile(join(stagingDir, "entry.ts"), this.entrySource(stagingDir, role));
+    await rm(join(stagingDir, ".cloudflare"), { recursive: true, force: true });
+    await writePrebuiltBuildOutput({
+      stagingDir,
+      workersDir: this.workersDir,
+      role,
+      accountId,
+      names,
+      runtime,
+    });
 
-    const args = ["deploy", "--no-provision"];
+    const args = ["deploy", "--prebuilt", "--no-provision"];
     const secretValues = secrets ? Object.values(secrets) : [];
     const secretsPath = join(stagingDir, "secrets.json");
     if (secrets) {

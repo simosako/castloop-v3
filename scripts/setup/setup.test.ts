@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { readConfig, readSecrets, setSecret } from "../../packages/cli/src/config";
 import {
   deriveResourceNames,
@@ -13,17 +13,25 @@ import {
   SetupUsageError,
   validatePrefix,
   validateZoneId,
-} from "./args";
+} from "../../packages/cli/src/setup/args";
+import {
+  buildRoleOutputConfig,
+  isNodeVersionSupported,
+  loadPrebuiltManifest,
+  resolveWorkersDir,
+} from "../../packages/cli/src/setup/build-output";
 import {
   buildIncompleteMultipartLifecycleRules,
+  checkCfPrerequisite,
   CloudflareClient,
   defaultCommandRunner,
   extractWorkerOrigin,
   parseWorkerRuntimeBindings,
   REPO_ROOT,
+  resolveCfExecutable,
   verifyManagementAuth,
   type CommandRunner,
-} from "./cloudflare";
+} from "../../packages/cli/src/setup/cloudflare";
 import {
   buildCliTokenPolicies,
   buildCopierTokenPolicies,
@@ -31,8 +39,8 @@ import {
   provisionR2Credentials,
   redactSecrets,
   resolveR2PermissionGroupIds,
-} from "./r2-tokens";
-import { runSetup } from "../setup";
+} from "../../packages/cli/src/setup/r2-tokens";
+import { runSetup } from "../../packages/cli/src/setup/index";
 import {
   buildManifest,
   formatSetupSummary,
@@ -40,9 +48,37 @@ import {
   readInstallationManifest,
   writeInstallationManifest,
   type InstallationManifest,
-} from "./workspace";
+} from "../../packages/cli/src/setup/workspace";
 
-const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+async function readStagedBuildOutput(stagingDir: string): Promise<Record<string, unknown>> {
+  expect(existsSync(join(stagingDir, "node_modules"))).toBe(false);
+  expect(existsSync(join(stagingDir, "cloudflare.config.ts"))).toBe(false);
+  const workerConfig = JSON.parse(
+    await readFile(join(stagingDir, ".cloudflare/output/v1/workers/default/worker.config.json"), "utf8"),
+  ) as {
+    name: string;
+    manifest: { mainModule: string };
+    env: Record<string, { type: string; value?: string; name?: string; worker?: string; destinationAddress?: string }>;
+  };
+  const mainModule = workerConfig.manifest.mainModule;
+  expect(existsSync(join(stagingDir, ".cloudflare/output/v1/workers/default/bundle", mainModule))).toBe(true);
+  const role = mainModule.replace(/\.mjs$/, "");
+  const env = workerConfig.env ?? {};
+  return {
+    role,
+    managementWorker: role === "management" ? workerConfig.name : env.ROUTING?.worker,
+    deliveryWorker: role === "placeholder" || role === "delivery" ? workerConfig.name : env.DELIVERY_SERVICE?.worker,
+    copierWorker: role === "copier" ? workerConfig.name : env.COPIER?.worker,
+    deliveryBase: env.DELIVERY_BASE?.value ?? "",
+    customDeliveryBase: env.CUSTOM_DELIVERY_BASE?.value ?? "",
+    customZoneId: env.CUSTOM_ZONE_ID?.value ?? "",
+    emailFrom: env.EMAIL_FROM?.value ?? "",
+    emailTo: env.EMAIL_TO?.value ?? "",
+    includeZonePurgeToken: env.ZONE_PURGE_TOKEN?.type === "secret",
+    emailDestination: env.EMAIL?.destinationAddress,
+  };
+}
+
 const ACCOUNT_A = "0123456789abcdef0123456789abcdef";
 const ACCOUNT_B = "fedcba9876543210fedcba9876543210";
 
@@ -114,7 +150,7 @@ describe("setup args & prefix validation", () => {
       errorLog: () => {},
     });
     expect(code).toBe(0);
-    expect(logs.join("\n")).toContain("Usage: npm run setup");
+    expect(logs.join("\n")).toContain("Usage: castloop setup");
     expect(logs.join("\n")).toContain("--custom-domain");
     expect(logs.join("\n")).toContain("--zone-id");
   });
@@ -452,27 +488,57 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     expect(exposedCalls).toBe(1);
   });
 
-  test("cloudflare.config.ts.template stays in parity with all three wrangler*.jsonc files", async () => {
-    const template = await readFile(join(TEST_DIR, "cloudflare.config.ts.template"), "utf8");
+  test("prebuilt Worker manifest and Build Output generator stay in parity with all three wrangler*.jsonc files", async () => {
+    const manifest = await loadPrebuiltManifest(resolveWorkersDir());
     const mgmt = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.jsonc"), "utf8"));
     const copier = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.copier.jsonc"), "utf8"));
     const delivery = JSON.parse(await readFile(join(REPO_ROOT, "packages/delivery/wrangler.jsonc"), "utf8"));
 
-    for (const key of Object.keys(mgmt.vars)) expect(template).toContain(key);
-    for (const key of mgmt.secrets.required) expect(template).toContain(key);
-    for (const r2 of mgmt.r2_buckets) expect(template).toContain(r2.binding);
-    for (const svc of mgmt.services) expect(template).toContain(svc.binding);
-    for (const dob of mgmt.durable_objects.bindings) expect(template).toContain(dob.name);
-    expect(template).toContain('storage: "sqlite"');
+    expect(manifest.roles.management.compatibilityDate).toBe(mgmt.compatibility_date);
+    expect(manifest.roles.management.exports).toEqual(expect.arrayContaining(["default", "ShowDO", "Notifier", "Routing"]));
+    expect(manifest.roles.copier.compatibilityDate).toBe(copier.compatibility_date);
+    expect(manifest.roles.delivery.compatibilityDate).toBe(delivery.compatibility_date);
 
-    for (const key of Object.keys(copier.vars)) expect(template).toContain(key);
-    for (const key of copier.secrets.required) expect(template).toContain(key);
-    expect(template).toContain("workersDev: false");
+    const names = deriveResourceNames("parity");
+    const runtime = {
+      deliveryBase: "https://parity-d.acct.workers.dev",
+      customDeliveryBase: "https://podcasts.example.com",
+      customZoneId: "11111111111111111111111111111111",
+      emailFrom: "from@example.com",
+      emailTo: "to@example.com",
+      hasZonePurgeToken: true,
+      emailDestination: "to@example.com",
+    };
 
-    for (const key of Object.keys(delivery.vars)) expect(template).toContain(key);
-    for (const r2 of delivery.r2_buckets) expect(template).toContain(r2.binding);
-    for (const svc of delivery.services) expect(template).toContain(svc.binding);
-    expect(template).toContain("cache: { enabled: true }");
+    const mgmtOut = buildRoleOutputConfig({ role: "management", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      exports: Record<string, { type: string; storage: string }>;
+    };
+    for (const key of Object.keys(mgmt.vars)) expect(mgmtOut.env).toHaveProperty(key);
+    for (const key of mgmt.secrets.required) expect(mgmtOut.env[key]).toEqual({ type: "secret" });
+    for (const r2 of mgmt.r2_buckets) expect(mgmtOut.env[r2.binding]).toMatchObject({ type: "r2" });
+    for (const svc of mgmt.services) expect(mgmtOut.env[svc.binding]).toMatchObject({ type: "worker" });
+    for (const dob of mgmt.durable_objects.bindings) expect(mgmtOut.env[dob.name]).toMatchObject({ type: "durable-object" });
+    expect(mgmtOut.exports.ShowDO).toEqual({ type: "durable-object", storage: "sqlite" });
+    expect(mgmtOut.env.ZONE_PURGE_TOKEN).toEqual({ type: "secret" });
+    expect(mgmtOut.env.EMAIL).toEqual({ type: "send-email", destinationAddress: "to@example.com" });
+
+    const copierOut = buildRoleOutputConfig({ role: "copier", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      workersDev: boolean;
+    };
+    for (const key of Object.keys(copier.vars)) expect(copierOut.env).toHaveProperty(key);
+    for (const key of copier.secrets.required) expect(copierOut.env[key]).toEqual({ type: "secret" });
+    expect(copierOut.workersDev).toBe(false);
+
+    const deliveryOut = buildRoleOutputConfig({ role: "delivery", manifest, accountId: ACCOUNT_A, names, runtime }).workerConfig as {
+      env: Record<string, unknown>;
+      cache: { enabled: boolean };
+    };
+    for (const key of Object.keys(delivery.vars)) expect(deliveryOut.env).toHaveProperty(key);
+    for (const r2 of delivery.r2_buckets) expect(deliveryOut.env[r2.binding]).toMatchObject({ type: "r2" });
+    for (const svc of delivery.services) expect(deliveryOut.env[svc.binding]).toMatchObject({ type: "worker" });
+    expect(deliveryOut.cache).toEqual({ enabled: true });
   });
 
   test("invokes cf CLI with exact arguments for zones, DNS, R2 custom domains, and rulesets", async () => {
@@ -571,7 +637,7 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
         const cfArgs = args.slice(1);
         if (cfArgs[0] === "deploy" && !cfArgs.includes("--dry-run")) {
           stagingDirs.push(opts.cwd);
-          const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+          const runJson = await readStagedBuildOutput(opts.cwd);
           let secrets: Record<string, string> | undefined;
           if (cfArgs.includes("--secrets-file")) {
             const s = await stat(join(opts.cwd, "secrets.json"));
@@ -749,7 +815,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
         };
       }
       if (cfArgs[0] === "deploy") {
-        const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+        const runJson = await readStagedBuildOutput(opts.cwd);
         const isDryRun = cfArgs.includes("--dry-run");
         const hasSecretsFile = cfArgs.includes("--secrets-file");
         if (!isDryRun) {
@@ -1039,7 +1105,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
         const cfArgs = args.slice(1);
         if (cfArgs[0] === "deploy") {
           observedStagingDir = opts.cwd;
-          const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as { role: string };
+          const runJson = await readStagedBuildOutput(opts.cwd) as { role: string };
           if (runJson.role === "placeholder") {
             return { code: 0, stdout: "https://fail-d.acct.workers.dev", stderr: "" };
           }
@@ -1289,7 +1355,7 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
         };
       }
       if (cfArgs[0] === "deploy") {
-        const runJson = JSON.parse(await readFile(join(opts.cwd, "run.json"), "utf8")) as Record<string, unknown>;
+        const runJson = await readStagedBuildOutput(opts.cwd);
         const isDryRun = cfArgs.includes("--dry-run");
         if (!isDryRun) {
           let secrets: Record<string, string> | undefined;
@@ -1596,5 +1662,84 @@ describe("defaultCommandRunner subprocess and timeout handling", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("Command timed out after 250ms");
+  });
+});
+
+describe("cf prerequisite checks and PATH resolution", () => {
+  test("validates minimum Node.js version >=22.23.0", () => {
+    expect(isNodeVersionSupported("22.22.9")).toBe(false);
+    expect(isNodeVersionSupported("22.23.0")).toBe(true);
+    expect(isNodeVersionSupported("24.0.0")).toBe(true);
+    expect(isNodeVersionSupported("v26.12.0")).toBe(true);
+  });
+
+  test("checkCfPrerequisite rejects missing cf and old Node.js with actionable guidance", async () => {
+    await expect(
+      checkCfPrerequisite({
+        nodeVersion: "20.19.0",
+        cfBin: "cf",
+        runner: async () => ({ code: 0, stdout: "cf 1.1.0", stderr: "" }),
+      }),
+    ).rejects.toThrow(/>=22\.23\.0/);
+
+    await expect(
+      checkCfPrerequisite({
+        nodeVersion: "24.24.0",
+        cfBin: "cf",
+        runner: async () => {
+          const err = new Error("spawn cf ENOENT") as NodeJS.ErrnoException;
+          err.code = "ENOENT";
+          throw err;
+        },
+      }),
+    ).rejects.toThrow(/npm install -g cf/);
+
+    const version = await checkCfPrerequisite({
+      nodeVersion: "24.24.0",
+      cfBin: "cf",
+      runner: async () => ({ code: 0, stdout: "1.1.0\n", stderr: "" }),
+    });
+    expect(version).toBe("1.1.0");
+  });
+
+  test("resolveCfExecutable prefers PATH and only falls back to repo node_modules inside a dev checkout", async () => {
+    const tmp = await makeTempDir();
+    const fakeBinDir = join(tmp, "bin");
+    const { mkdir, chmod } = await import("node:fs/promises");
+    await mkdir(fakeBinDir, { recursive: true });
+    const fakeCf = join(fakeBinDir, "cf");
+    await writeFile(fakeCf, "#!/bin/sh\necho 1.1.0\n");
+    await chmod(fakeCf, 0o755);
+
+    expect(resolveCfExecutable(REPO_ROOT, { PATH: fakeBinDir })).toBe(fakeCf);
+    expect(resolveCfExecutable(tmp, { PATH: "" })).toBe("cf");
+    expect(resolveCfExecutable(REPO_ROOT, { PATH: "" })).toBe(join(REPO_ROOT, "node_modules", ".bin", "cf"));
+  });
+
+  test("runSetup runs checkPrerequisite before client creation and skips it on --help", async () => {
+    let checks = 0;
+    const helpCode = await runSetup(["--help"], {
+      checkPrerequisite: async () => {
+        checks++;
+        return "1.1.0";
+      },
+      log: () => {},
+      errorLog: () => {},
+    });
+    expect(helpCode).toBe(0);
+    expect(checks).toBe(0);
+
+    const errors: string[] = [];
+    const failCode = await runSetup(["--prefix", "my-pod", "--dry-run"], {
+      checkPrerequisite: async () => {
+        checks++;
+        throw new Error("`cf` was not found on PATH. Install with npm install -g cf");
+      },
+      log: () => {},
+      errorLog: (msg) => errors.push(msg),
+    });
+    expect(failCode).toBe(1);
+    expect(checks).toBe(1);
+    expect(errors.join("\n")).toContain("npm install -g cf");
   });
 });
