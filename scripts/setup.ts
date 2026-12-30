@@ -42,6 +42,8 @@ export interface SetupDependencies {
   generateAdminToken?: () => string;
   customDomainPollTimeoutMs?: number;
   customDomainPollIntervalMs?: number;
+  authVerifyMaxAttempts?: number;
+  authVerifyRetryDelayMs?: number;
 }
 
 function inferPrefixFromBuckets(managementBucket?: string, deliveryBucket?: string): string | undefined {
@@ -205,7 +207,10 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       );
       secretsToRedact.push(localSecrets.admin_token);
       log("Verifying management endpoint reachability...");
-      await verifyManagementAuth(managementUrl, localSecrets.admin_token, fetchFn);
+      await verifyManagementAuth(managementUrl, localSecrets.admin_token, fetchFn, {
+        maxAttempts: deps.authVerifyMaxAttempts,
+        retryDelayMs: deps.authVerifyRetryDelayMs,
+      });
 
       const finalCustomDeliveryBase =
         effectiveManagementRuntime.customDeliveryBase ||
@@ -338,7 +343,10 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
 
     // 5. Verify 401 unauthenticated / 200 authenticated
     log("Verifying management API authentication (401 unauthenticated, 200 authenticated)...");
-    await verifyManagementAuth(managementUrl, adminToken, fetchFn);
+    await verifyManagementAuth(managementUrl, adminToken, fetchFn, {
+      maxAttempts: deps.authVerifyMaxAttempts,
+      retryDelayMs: deps.authVerifyRetryDelayMs,
+    });
 
     // 6. Initialize workspace files (keeping delivery_base on workers.dev), non-secret manifest, and local credentials
     await initializeWorkspaceFiles(options.workspace, {

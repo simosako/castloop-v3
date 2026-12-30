@@ -57,7 +57,7 @@ bun run setup --prefix my-podcast --workspace ~/castloop-workspace
   bun run setup --update --workspace ~/castloop-workspace
   ```
 
-完了すると管理 URL・配信ベース URL・フィード URL 形式（`<delivery-base>/<show-id>/feed.xml`）が表示されます。そのまま[初回公開ガイド](getting-started_ja.md)または[オンボーディングスキル](../skills/castloop-onboarding/SKILL.md)・[移行スキル](../skills/castloop-migrate/SKILL.md)へ進んでください。
+完了すると管理 URL・配信ベース URL・フィード URL 形式（`<delivery-base>/<show-id>/feed.xml`）が表示されます。新規作成した `workers.dev` ルートは Cloudflare のエッジ伝播完了まで 30〜60 秒ほど一時的に HTTP `404` を返すことがあるため、直後の `castloop show list` や `castloop check --delivery` が `404` になった場合は少し待って再試行してください。そのまま[初回公開ガイド](getting-started_ja.md)または[オンボーディングスキル](../skills/castloop-onboarding/SKILL.md)・[移行スキル](../skills/castloop-migrate/SKILL.md)へ進んでください。
 
 Wrangler で 1 ステップずつ手動構築したい場合は、以下の手動手順と[デプロイと権限（英語）](deployment.md)を参照してください。
 

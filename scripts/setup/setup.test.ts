@@ -416,6 +416,39 @@ describe("Cloudflare preflight, lifecycle, and wrangler config parity", () => {
     );
   });
 
+  test("retries transient HTTP 404 route propagation responses during verifyManagementAuth", async () => {
+    let calls = 0;
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls++;
+      const headers = init?.headers as Record<string, string> | undefined;
+      // Simulate edge propagation: 1st unauth=404, 2nd unauth=401 & auth=404 (placeholder), 3rd both succeed
+      if (calls === 1) return new Response("placeholder", { status: 404 });
+      if (!headers?.Authorization) return new Response("unauthorized", { status: 401 });
+      if (calls === 3) return new Response("placeholder", { status: 404 });
+      return new Response('{"shows":[]}', { status: 200 });
+    }) as typeof fetch;
+
+    await verifyManagementAuth("https://pod-m.sub.workers.dev", "valid-tok", fakeFetch, {
+      maxAttempts: 5,
+      retryDelayMs: 0,
+    });
+    expect(calls).toBe(5);
+
+    // Non-transient security failure (HTTP 200 unauthenticated) must fail immediately without retrying
+    let exposedCalls = 0;
+    const exposedFetch = (async () => {
+      exposedCalls++;
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      verifyManagementAuth("https://pod-m.sub.workers.dev", "valid-tok", exposedFetch, {
+        maxAttempts: 5,
+        retryDelayMs: 0,
+      }),
+    ).rejects.toThrow(/expected 401/);
+    expect(exposedCalls).toBe(1);
+  });
+
   test("cloudflare.config.ts.template stays in parity with all three wrangler*.jsonc files", async () => {
     const template = await readFile(join(import.meta.dir, "cloudflare.config.ts.template"), "utf8");
     const mgmt = JSON.parse(await readFile(join(REPO_ROOT, "packages/worker/wrangler.jsonc"), "utf8"));

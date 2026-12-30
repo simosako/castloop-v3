@@ -53,6 +53,7 @@ Always pause for explicit user approval before:
    ```sh
    cd <dir> && castloop auth list --json && castloop show list --json
    ```
+   *(Note: brand-new `workers.dev` routes can briefly return HTTP `404` for up to ~30–60 seconds while Cloudflare replaces the initial placeholder route across edge PoPs. If an immediate `show list` or `check --delivery` returns `404`, wait briefly and retry.)*
 5. Report the non-secret summary: Management URL, `workers.dev` Delivery base URL, Custom delivery base URL (if configured), feed URL format, configured profile (`<prefix>`), and workspace path. Point to [castloop-onboarding](../castloop-onboarding/SKILL.md) (new podcast) or [castloop-migrate](../castloop-migrate/SKILL.md) (existing RSS import).
 
 ## Update an existing installation (or add `--custom-domain`)
@@ -81,7 +82,7 @@ Always pause for explicit user approval before:
 3. Ask for explicit user approval to switch the Show's feed URLs to `https://<host>`, then run:
    ```sh
    cd <dir>
-   castloop delivery migrate --to https://<host>        # pass <show-id> when multiple Shows exist
+   castloop delivery migrate --to https://<host>        # pass <show-id> when multiple Shows exist; add --yes --json for non-interactive/JSON mode after approval
    castloop check --delivery                             # pass --show <show-id> when multiple Shows exist
    ```
 4. Report the verified custom feed URL (`https://<host>/<show-id>/feed.xml`). See [delivery-domains](../../docs/delivery-domains.md) and [migration-and-restore](../../docs/migration-and-restore.md#custom-domain-migration) for rollback or multi-Show details.

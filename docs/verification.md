@@ -1,8 +1,23 @@
 # Verification
 
-For current behavior see the [v0.5.0 assessment](#v050-operational-verification-on-2026-12-27). Older runs below record the code, limits and tools at the time. In particular, earlier JSON export and restore tests do not describe [current recovery](migration-and-restore.md). Free-plan observations apply to the tested account and workload.
+For current behavior see the [2026-12-30 setup automation and custom-domain verification](#setup-automation-cli-ux-and-custom-domain-verification-on-2026-12-30) and the [v0.5.0 operational assessment](#v050-operational-verification-on-2026-12-27). Older runs below record the code, limits and tools at the time. In particular, earlier JSON export and restore tests do not describe [current recovery](migration-and-restore.md). Free-plan observations apply to the tested account and workload.
 
 Run [local integration](#local-integration) or the [disposable Cloudflare test](#automated-cloudflare-test) for a new checkout. The latter creates real resources and publishes temporary media.
+
+## Setup automation, CLI UX and custom-domain verification on 2026-12-30
+
+Following completion of Phases 1–3 (`setup-automation-and-skills`, `cli-ux-improvements`, and `custom-domain-automation`), we verified the repository locally and against a real Cloudflare Free-plan account (`cf` CLI 1.1.0, protocol 4, SQLite schema 4):
+
+- **Local automated suites**: `bun run typecheck`, `bun run test:setup`, `bun run test:domain`, `bun run test:cli`, `bun run test:workers`, and `bun run verify:bundles` all passed.
+- **Automated Cloudflare live test (`bun run test:live`)**: Disposable run `cl-live-3f6f076026bd469e` completed in 5m41s (exit 0). Scheduled release appeared 2,210 ms after the requested instant; withdrawal/republication, MP3/M4A/AAC bytes and Range checks, private import/retry/publication, and feed forwarding/cancellation/retirement all passed, and removal of all Workers, Durable Object namespaces and R2 buckets was verified.
+- **Phase 1–3 custom-domain E2E rehearsal (`cl-p3-be676f` on `otftalk.com`, 3m46s)**:
+  - **Negative permission preflight (`--dry-run` on a zone without `DNS:Read`)**: Exited non-zero before any mutation with the required Account and Zone permissions checklist.
+  - **Automated create (`bun run setup --prefix <prefix> --custom-domain <host>`)**: Completed in 115.5 s using an isolated `XDG_CONFIG_HOME` with no pre-set R2 env vars. Created `<prefix>-m` and `<prefix>-d` buckets with `r2.dev` disabled and the 7-day multipart abort lifecycle rule, automatically minted three Account Owned API Tokens (`<prefix>-cli-r2`, `<prefix>-copier-r2`, `<prefix>-zone-purge`), attached the R2 Custom Domain with `--min-tls 1.2`, appended the single Castloop Cache Rule (`castloop_cache_<prefix>`) without disturbing 2 pre-existing Cache Rules in the zone entrypoint, deployed all 3 Workers, verified `401`/`200`, and wrote `.castloop/config.toml` (keeping `workers.dev` `delivery_base` and `profile`), non-secret `.castloop/installation.json`, and `credentials.toml` (`0600`) with zero secret leakage.
+  - **Phase 2 CLI workflow**: Verified `castloop auth list --json`, guided `castloop show create` and `castloop episode create` (AAC fixture, omitting `<show>`), `show publish` / `episode publish` (`--dry-run` and apply), ready-to-subscribe `feed_url` output, and `castloop check --delivery --json`.
+  - **Custom-domain migration & cache behavior**: `castloop delivery migrate --to https://<host> --yes --json` and `castloop check --delivery --json` passed. Verified HTTP `301` redirect from the old `workers.dev` feed to the custom domain, AAC HTTP `206` Range `cf-cache-status: HIT`, HTTP `404` `BYPASS -> BYPASS`, and `ZONE_PURGE_TOKEN` invalidation on audio replacement (AAC → M4A; primed `MISS -> HIT`, updated M4A feed served in 81 ms with `cf-cache-status: MISS`).
+  - **Idempotent `--update --custom-domain` and domain-change guard**: Re-running `bun run setup --update --custom-domain <host>` exited 0 while preserving existing tokens (still 3) and Cache Rules (still 3, 2 baseline rules untouched). Attempting `--update --custom-domain other-<host>` exited 1 before mutating Cloudflare.
+  - **Finding fixed during live rehearsal**: Immediately after initial deployment, Cloudflare's edge PoPs can briefly serve HTTP `404` from the replaced placeholder Worker on new `workers.dev` routes. `verifyManagementAuth` in `scripts/setup/cloudflare.ts` was updated to retry transient HTTP `404`/`5xx` responses (while still failing immediately on non-transient `200`/`401`/`403`) and covered with a unit regression test in `scripts/setup/setup.test.ts`.
+  - **Cleanup verified**: Removed the disposable Cache Rule (confirming the 2 pre-existing rules remained intact), R2 Custom Domain, 3 Workers, Durable Object namespace, 2 R2 buckets, and all 3 minted Account Owned API Tokens.
 
 ## v0.5.0 operational verification on 2026-12-27
 

@@ -222,30 +222,74 @@ export function parseWorkerRuntimeBindings(versionPayload: unknown): WorkerRunti
   return state;
 }
 
+export interface VerifyManagementAuthOptions {
+  maxAttempts?: number;
+  retryDelayMs?: number;
+}
+
+function isTransientRoutePropagationStatus(status: number): boolean {
+  return status === 404 || status >= 500;
+}
+
 export async function verifyManagementAuth(
   managementUrl: string,
   adminToken?: string,
   fetchFn: typeof fetch = fetch,
+  options: VerifyManagementAuthOptions = {},
 ): Promise<void> {
   const endpoint = `${managementUrl.replace(/\/+$/, "")}/v1/shows`;
-  const unauth = await fetchFn(endpoint, { method: "GET" });
-  if (unauth.status !== 401) {
-    throw new Error(
-      `Security check failed: unauthenticated GET ${endpoint} returned HTTP ${unauth.status} (expected 401)`,
-    );
-  }
-  if (adminToken) {
-    const auth = await fetchFn(endpoint, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${adminToken}`,
-        "Castloop-Protocol": String(MANAGEMENT_PROTOCOL),
-      },
-    });
-    if (auth.status !== 200) {
-      throw new Error(
-        `Authentication check failed: authenticated GET ${endpoint} returned HTTP ${auth.status} (expected 200)`,
-      );
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 12);
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 3_000);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let retryable = false;
+    try {
+      const unauth = await fetchFn(endpoint, { method: "GET" });
+      if (unauth.status !== 401) {
+        const err = new Error(
+          `Security check failed: unauthenticated GET ${endpoint} returned HTTP ${unauth.status} (expected 401)`,
+        );
+        if (isTransientRoutePropagationStatus(unauth.status) && attempt < maxAttempts) {
+          retryable = true;
+        } else {
+          throw err;
+        }
+      }
+
+      if (!retryable && adminToken) {
+        const auth = await fetchFn(endpoint, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            "Castloop-Protocol": String(MANAGEMENT_PROTOCOL),
+          },
+        });
+        if (auth.status !== 200) {
+          const err = new Error(
+            `Authentication check failed: authenticated GET ${endpoint} returned HTTP ${auth.status} (expected 200)`,
+          );
+          if (isTransientRoutePropagationStatus(auth.status) && attempt < maxAttempts) {
+            retryable = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!retryable) return;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message.startsWith("Security check failed:") ||
+          error.message.startsWith("Authentication check failed:"))
+      ) {
+        throw error;
+      }
+      if (attempt >= maxAttempts) throw error;
+    }
+
+    if (retryDelayMs > 0) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, retryDelayMs));
     }
   }
 }

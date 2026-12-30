@@ -57,7 +57,7 @@ bun run setup --prefix my-podcast --workspace ~/castloop-workspace
   bun run setup --update --workspace ~/castloop-workspace
   ```
 
-When setup finishes, it prints your management URL, delivery base URL, and listener feed URL pattern (`<delivery-base>/<show-id>/feed.xml`). Continue with the [getting-started guide](getting-started.md) or use the [onboarding skill](../skills/castloop-onboarding/SKILL.md) / [migration skill](../skills/castloop-migrate/SKILL.md).
+When setup finishes, it prints your management URL, delivery base URL, and listener feed URL pattern (`<delivery-base>/<show-id>/feed.xml`). Brand-new `workers.dev` routes can briefly return HTTP `404` for up to ~30–60 seconds while Cloudflare propagates the initial Worker deployment; if an immediate `castloop show list` or `castloop check --delivery` returns `404`, wait briefly and retry. Continue with the [getting-started guide](getting-started.md) or use the [onboarding skill](../skills/castloop-onboarding/SKILL.md) / [migration skill](../skills/castloop-migrate/SKILL.md).
 
 If you prefer provisioning every resource by hand with Wrangler, follow the manual steps below and see [deployment and permissions](deployment.md).
 
