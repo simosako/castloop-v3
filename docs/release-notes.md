@@ -1,3 +1,12 @@
+# PodAerie v0.7.2
+
+Patch release for PodAerie `v0.7.x`. Protocol 4, SQLite schema 4, and editable TOML `schema_version = 1` are unchanged; update the CLI with `npm install -g podaerie@latest`.
+
+## What's new
+
+- **Broader runtime dependency compatibility.** Relaxes runtime dependency semver lower bounds (`@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `commander`, `music-metadata`, `image-size`, `fast-xml-parser`, `parse5`, `smol-toml`, `zod`) to mature compatible releases so `npm install -g podaerie` succeeds in environments using release-age cooldowns (`min-release-age`) or lagging registry mirrors.
+- **Self-contained agent skills and `npx skills` distribution.** Removes repository-relative links from `skills/podaerie*`, bundles `references/apple-categories.json` inside `podaerie-onboarding` and `podaerie-migrate`, adds automated skill-packaging tests, and documents one-command cross-agent installation via `npx skills add simosako/podaerie`.
+
 # PodAerie v0.7.0
 
 Follow the [installation guide](installation.md) (`npm install -g cf podaerie`, `cf auth login`, `podaerie setup`) to set up hosting in your Cloudflare account. PodAerie v0.7.0 keeps protocol 4, SQLite schema 4, and editable TOML `schema_version = 1`.
