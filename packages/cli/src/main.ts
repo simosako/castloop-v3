@@ -14,6 +14,7 @@ import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization,
 import { deliveryCheck, pendingAdvice, CancelledOperation, changeDelivery, checkShows, confirmAction, deleteEntity, inventoryShows, recoverShow, uploadAudio, uploadCover } from "./operations";
 import { cleanupShows } from "./cleanup";
 import { importCommand } from "./import";
+import { runStatusCommand } from "./status";
 import { UsageError } from "./errors";
 import { fileExists } from "./fs";
 import { runSetup } from "./setup";
@@ -23,7 +24,7 @@ const program = new Command();
 program.exitOverride();
 program.name("podaerie").description("Manage and publish podcasts on Cloudflare").version(PODAERIE_VERSION);
 program.hook("preAction", async (_command, action) => {
-  if (["push", "recover-local", "check", "list", "setup"].includes(action.name())) return;
+  if (["push", "recover-local", "check", "list", "setup"].includes(action.name()) || (action.parent === program && action.name() === "status")) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;
   const message = "An ID change was interrupted; run podaerie operation recover-local before this command";
   const group = action.parent?.name();
@@ -62,6 +63,14 @@ program.command("init").description("Initialize a local workspace").action(async
   await writeWorkspaceGuide(process.cwd());
   console.log("Initialized workspace.");
 });
+program.command("status")
+  .description("Summarize workspace Shows, upcoming releases, local changes and pending operations")
+  .option("--show <show>", "show ID; omit to inspect all Shows")
+  .option("--local", "inspect local workspace state only without reading credentials or contacting Cloudflare")
+  .option("--json", "output a machine-readable report")
+  .action(async (options: { show?: string; local?: boolean; json?: boolean }) => {
+    await runStatusCommand(process.cwd(), options);
+  });
 const shows = program.command("show").description("Manage shows");
 registerRedirects(shows);
 shows.command("list").description("List shows discovered in the management bucket").option("--include-deleted", "include deleted shows").option("--json", "output a machine-readable result").action(async (options: { includeDeleted?: boolean; json?: boolean }) => {

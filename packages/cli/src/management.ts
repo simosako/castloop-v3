@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { MANAGEMENT_PROTOCOL, episodeIdPattern, showIdPattern, episodePageSchema, episodeQuerySchema,
   MAX_REQUEST_BYTES, oversizedToml, previewV4Schema, previewResponseSchema, metadataV4Schema, parseToml, stringifyToml, episodeSchema,
-  showSchema, resolvePublicationTime, Temporal, type EpisodeSummary } from "@podaerie/domain";
+  showSchema, resolvePublicationTime, Temporal, type EpisodeQuery, type EpisodeSummary } from "@podaerie/domain";
 import { detail, managementRequest, requireGuards, submitOperation, type SubmissionResult, RejectedOperationError, UncertainOperationError } from "./api";
 import { credentialsDirectory, feedUrlFor, readConfig, readSecrets, resolveDeliveryBase } from "./config";
 import { localObservation, recordAcceptedOperation, refreshTarget } from "./metadata";
@@ -104,23 +104,69 @@ function numberOption(value?: string) {
   return Number(value);
 }
 
-async function list(origin: string, token: string, show: string, opts: Options) {
-  const query = episodeQuerySchema.parse({ episode_id: opts.episodeId, episode_number: numberOption(opts.episodeNumber),
-    status: opts.status, search: opts.search, sort: opts.sort, before: opts.before, after: opts.after, limit: numberOption(opts.limit) });
+export class MixedRevisionError extends Error {
+  constructor(message = "Show revision changed during Episode pagination") {
+    super(message);
+    this.name = "MixedRevisionError";
+  }
+}
+
+export type EpisodePage = ReturnType<typeof episodePageSchema.parse>;
+
+/** Stream validated Episode pages for a Show, preserving the first observation and rejecting mixed revisions. */
+export async function paginateEpisodes(
+  origin: string,
+  token: string,
+  show: string,
+  rawQuery: Record<string, unknown>,
+  onPage: (firstPage: EpisodePage, rows: EpisodeSummary[]) => void | Promise<void>,
+  request: typeof managementRequest = managementRequest,
+): Promise<EpisodePage> {
+  const query: EpisodeQuery = episodeQuerySchema.parse(rawQuery);
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
-  const rows: EpisodeSummary[] = [];
   const cursors = new Set<string>();
   const limit = query.limit ?? Infinity;
+  let remaining = limit;
+  let first: EpisodePage | undefined;
   for (;;) {
-    params.set("limit", String(Math.min(100, limit - rows.length)));
-    const page = episodePageSchema.parse(await managementRequest(origin, token, show, "episodes?" + params));
-    if (page.show_id !== show || (page.next_cursor && (!page.episodes.length || cursors.has(page.next_cursor)))) throw new Error("Invalid Episode page");
-    rows.push(...page.episodes);
-    if (!page.next_cursor || rows.length >= limit) return { ...page, episodes: rows.slice(0, limit), next_cursor: null };
+    params.set("limit", String(Math.min(100, remaining)));
+    const page = episodePageSchema.parse(await request(origin, token, show, "episodes?" + params));
+    if (page.show_id !== show || (page.next_cursor && (!page.episodes.length || cursors.has(page.next_cursor)))) {
+      throw new Error("Invalid Episode page");
+    }
+    if (!first) first = page;
+    else if (page.revision !== first.revision) throw new MixedRevisionError();
+    const slice = remaining === Infinity ? page.episodes : page.episodes.slice(0, remaining);
+    await onPage(first, slice);
+    if (remaining !== Infinity) remaining -= slice.length;
+    if (!page.next_cursor || remaining <= 0) return { ...first, episodes: [], next_cursor: null };
     params.set("cursor", page.next_cursor);
     cursors.add(page.next_cursor);
   }
+}
+
+async function list(origin: string, token: string, show: string, opts: Options) {
+  const rows: EpisodeSummary[] = [];
+  const first = await paginateEpisodes(
+    origin,
+    token,
+    show,
+    {
+      episode_id: opts.episodeId,
+      episode_number: numberOption(opts.episodeNumber),
+      status: opts.status,
+      search: opts.search,
+      sort: opts.sort,
+      before: opts.before,
+      after: opts.after,
+      limit: numberOption(opts.limit),
+    },
+    (_firstPage, slice) => {
+      rows.push(...slice);
+    },
+  );
+  return { ...first, episodes: rows, next_cursor: null };
 }
 
 async function description(opts: Options) {

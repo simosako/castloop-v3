@@ -53,10 +53,14 @@ podaerie setup --update --workspace ~/podaerie-workspace
 From your workspace, [upload audio](docs/getting-started.md) for a draft. Replace each placeholder with your ID and remove the angle brackets. Choose a future time in the Episode’s time zone.
 
 ```sh
+podaerie status
+podaerie status --local
 podaerie show list
 podaerie episode list <show-id> --status scheduled --sort oldest
 podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
+
+`podaerie status` summarizes recorded Episode counts, Show restrictions, local TOML changes, pending operation IDs and the earliest upcoming release in ISO 8601 UTC (for example `2030-01-03T10:00:00.000Z (UTC)`). Add `--show <show-id>` to inspect one Show, `--local` to inspect local files and pending receipts without credentials or network access, or `--json` for machine-readable output. Recorded publication status does not verify live delivery; run `podaerie check --show <show-id> --delivery` to probe the public feed and audio.
 
 Check the UTC time in the preview. Remove `--dry-run` to save.
 
