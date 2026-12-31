@@ -1,8 +1,15 @@
 # Verification
 
-For current behavior see the [2026-12-30 setup automation and custom-domain verification](#setup-automation-cli-ux-and-custom-domain-verification-on-2026-12-30) and the [v0.5.0 operational assessment](#v050-operational-verification-on-2026-12-27). Older runs below record the code, limits and tools at the time. In particular, earlier JSON export and restore tests do not describe [current recovery](migration-and-restore.md). Free-plan observations apply to the tested account and workload.
+For current behavior see the [2027-01-01 targeted Episode delivery diagnostics verification](#targeted-episode-delivery-diagnostics-verification-on-2027-01-01), the [2026-12-30 setup automation and custom-domain verification](#setup-automation-cli-ux-and-custom-domain-verification-on-2026-12-30), and the [v0.5.0 operational assessment](#v050-operational-verification-on-2026-12-27). Older runs below record the code, limits and tools at the time. In particular, earlier JSON export and restore tests do not describe [current recovery](migration-and-restore.md). Free-plan observations apply to the tested account and workload.
 
 Run [local integration](#local-integration) or the [disposable Cloudflare test](#automated-cloudflare-test) for a new checkout. The latter creates real resources and publishes temporary media.
+
+## Targeted Episode delivery diagnostics verification on 2027-01-01
+
+Following implementation of `episode-delivery-diagnostics` (`podaerie check --delivery --episode <id> [--show <id>] [--json]`), we verified the repository locally and against a real Cloudflare account (protocol 4, SQLite schema 4):
+
+- **Local automated suites**: `npm run test:domain` (12 files, 45 tests), `npm run test:cli` (20 files, including targeted selector validation, bounded RSS inspection, audio HEAD/range probes, failure preservation, exit codes, and credential isolation), `npm run typecheck`, and the isolated `npm pack` smoke test (`npm run stage:npm && node scripts/smoke-pack.mjs`) all passed.
+- **Automated Cloudflare live test (`npm run test:live`)**: Disposable run `cl-live-e68b1c12f0672ed8` completed in 6m15s (exit 0). Scheduled release appeared 2,657 ms after the requested instant. Verified targeted `check --delivery --episode` for MP3 (both explicit `--show` and single-Show omission in JSON and text without leaking secrets), unadvertised path failure after withdrawal (`exit 1`), native M4A and AAC audio replacements, multi-Show selector rejection without `--show` (`exit 2`, `invalid_selector`), and imported Episode verification with preserved GUID. Verified removal of all disposable Workers, Durable Object namespaces, and R2 buckets.
 
 ## Setup automation, CLI UX and custom-domain verification on 2026-12-30
 

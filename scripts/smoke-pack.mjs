@@ -160,6 +160,28 @@ try {
     fail("installed podaerie init produced an incomplete workspace guide");
   }
 
+  const checkHelp = run(join(prefixBin, "podaerie"), ["check", "--help"], { cwd: isolatedCwd, env: isolatedEnv });
+  if (checkHelp.status !== 0 || !checkHelp.stdout.includes("--episode")) {
+    fail(`installed podaerie check --help missing --episode: exit=${checkHelp.status} stdout=${checkHelp.stdout}`);
+  }
+  const checkInvalidEpisode = run(
+    join(prefixBin, "podaerie"),
+    ["check", "--episode", "e-01234567", "--json"],
+    { cwd: isolatedCwd, env: isolatedEnv },
+  );
+  if (checkInvalidEpisode.status !== 2 || checkInvalidEpisode.stderr.trim() !== "") {
+    fail(`installed podaerie check --episode without --delivery expected exit 2, got ${checkInvalidEpisode.status}`);
+  }
+  let checkInvalidReport;
+  try {
+    checkInvalidReport = JSON.parse(checkInvalidEpisode.stdout);
+  } catch {
+    fail(`installed podaerie check --episode --json produced invalid JSON: ${checkInvalidEpisode.stdout}`);
+  }
+  if (checkInvalidReport.version !== 1 || checkInvalidReport.exit_code !== 2 || checkInvalidReport.code !== "invalid_selector") {
+    fail(`unexpected installed podaerie check --episode --json report: ${checkInvalidEpisode.stdout}`);
+  }
+
   const dryRunNoCf = run(
     join(prefixBin, "podaerie"),
     ["setup", "--prefix", "test-show", "--dry-run"],

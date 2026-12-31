@@ -65,7 +65,8 @@ Choose the inspection command that matches your question:
 
 - `podaerie doctor [--json]` — Verify local configuration, active profile credentials, management API compatibility, and read-only management bucket listing (`ListObjectsV2`) without requiring any Show or `cf`.
 - `podaerie status [--show <show-id>] [--local] [--json]` — Summarize recorded Episode counts, Show restrictions, local TOML changes, pending operation IDs, and the earliest upcoming release in ISO 8601 UTC (for example `2030-01-03T10:00:00.000Z (UTC)`).
-- `podaerie check --show <show-id> --delivery [--json]` — Validate metadata and probe the live public feed and audio (recorded publication status does not verify live delivery).
+- `podaerie check --show <show-id> --delivery [--json]` — Validate metadata and probe the live public feed and one sampled audio range (recorded publication status does not verify live delivery).
+- `podaerie check --delivery --episode <episode-id> [--show <show-id>] [--json]` — Verify one specific Episode’s live RSS item (by authoritative GUID and advertised enclosure URL), audio `HEAD`, and `bytes=0-0` range response (`--show` may be omitted in a single-Show workspace; the range probe does not establish full audio playback).
 
 Check the UTC time in the preview. Remove `--dry-run` to save.
 

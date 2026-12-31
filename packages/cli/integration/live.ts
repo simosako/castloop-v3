@@ -248,8 +248,38 @@ published_at = ${future}
     const mp3 = await get(audioUrl);
     requireResult(mp3.ok && Buffer.from(await mp3.arrayBuffer()).equals(await readFile(audio)), "MP3 bytes differ");
     await json(["check", "--show", show, "--delivery"]);
+    const targeted = await json(["check", "--show", show, "--delivery", "--episode", episode]);
+    const targetedDelivery = targeted.checks[0]?.episode_delivery;
+    requireResult(
+      targetedDelivery?.ok === true &&
+        targetedDelivery.show_id === show &&
+        targetedDelivery.episode_id === episode &&
+        targetedDelivery.guid === guid &&
+        targetedDelivery.expected_audio_url === audioUrl &&
+        targetedDelivery.stages?.feed?.status === "pass" &&
+        targetedDelivery.stages?.enclosure?.status === "pass" &&
+        targetedDelivery.stages?.audio_head?.status === "pass" &&
+        targetedDelivery.stages?.audio_range?.status === "pass" &&
+        targetedDelivery.stages?.audio_range?.http_status === 206 &&
+        targetedDelivery.stages?.audio_range?.total_bytes > 0,
+      "Expected targeted episode delivery check to pass for MP3",
+    );
   };
   await delivered();
+  const singleShowTargeted = await json(["check", "--delivery", "--episode", episode]);
+  requireResult(
+    singleShowTargeted.checks[0]?.show_id === show && singleShowTargeted.checks[0]?.episode_delivery?.ok === true,
+    "Expected targeted check to resolve single Show automatically",
+  );
+  const targetedText = await cli(["check", "--delivery", "--episode", episode]);
+  requireResult(
+    targetedText.includes("[PASS] feed:") &&
+      targetedText.includes("[PASS] enclosure:") &&
+      targetedText.includes("[PASS] audio_head:") &&
+      targetedText.includes("[PASS] audio_range:") &&
+      !targetedText.includes(run.admin),
+    "Expected secret-free targeted delivery text output",
+  );
   console.log("RSS, audio and Range passed. Feed observed", delay, "ms after release time");
   const publishedStatus = await json(["status", "--show", show]);
   requireResult(
@@ -264,8 +294,17 @@ published_at = ${future}
     const args = [...op(verb), "--if-hash", (await info()).sha256];
     await json([...args, "--dry-run"]);
     await json(args);
-    if (verb === "unpublish") await waitFor(hidden, "Withdrawal did not converge");
-    else {
+    if (verb === "unpublish") {
+      await waitFor(hidden, "Withdrawal did not converge");
+      const withdrawnTargeted = await json(["check", "--show", show, "--delivery", "--episode", episode], 1);
+      requireResult(
+        withdrawnTargeted.checks[0]?.episode_delivery?.ok === false &&
+          ["audio_path_not_advertised", "feed_not_advertised"].includes(
+            withdrawnTargeted.checks[0]?.episode_delivery?.issues?.[0]?.code,
+          ),
+        "Expected targeted delivery check to report unadvertised path after withdrawal",
+      );
+    } else {
       await waitFor(async () => (await feed()).includes(guid), "Republished GUID missing");
       await delivered();
     }
@@ -283,6 +322,13 @@ published_at = ${future}
       requireResult(media.headers.get("content-type")===mime && Buffer.from(await media.arrayBuffer()).equals(await readFile(fixture)),"Incorrect "+ext+" delivery");
       await verifyDelivered(run.deliveryUrl,show,episode,guid,undefined,ext);
       await json(["check","--show",show,"--delivery"]);
+      const targetedExt = await json(["check", "--show", show, "--delivery", "--episode", episode]);
+      requireResult(
+        targetedExt.checks[0]?.episode_delivery?.ok === true &&
+          targetedExt.checks[0]?.episode_delivery?.expected_audio_url === url &&
+          targetedExt.checks[0]?.episode_delivery?.stages?.audio_range?.http_status === 206,
+        "Expected targeted episode delivery check to pass for " + ext,
+      );
       console.log("Verified bytes, MIME, RSS and ranges for",ext);
     }
     const prepared = await json(["import",feedUrl,"--timezone","UTC"]);
@@ -298,6 +344,18 @@ published_at = ${future}
     await sleep(26000);
     await deliver(second, ["show","publish",second]);
     requireResult((await (await get(target)).text()).includes(guid),"Imported GUID missing");
+    const importedEpisodes = await json(["episode", "list", second, "--limit", "1"]);
+    const importedEp = importedEpisodes.data.episodes[0]?.episode_id;
+    requireResult(importedEp, "Missing imported Episode ID");
+    const ambiguousTarget = await json(["check", "--delivery", "--episode", importedEp], 2);
+    requireResult(ambiguousTarget.code === "invalid_selector", "Expected exit 2 when multiple Shows exist without --show");
+    const importedTargeted = await json(["check", "--show", second, "--delivery", "--episode", importedEp]);
+    requireResult(
+      importedTargeted.checks[0]?.episode_delivery?.ok === true &&
+        importedTargeted.checks[0]?.episode_delivery?.guid === guid &&
+        importedTargeted.checks[0]?.episode_delivery?.stages?.audio_range?.status === "pass",
+      "Expected targeted delivery check to verify imported Episode",
+    );
     console.log("Verified private import, retry and manual publication");
     const multiStatus = await json(["status"]);
     const multiIds = multiStatus.data.shows.map((entry: { show_id: string }) => entry.show_id);

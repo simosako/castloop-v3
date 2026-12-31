@@ -221,13 +221,14 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
     console.log(JSON.stringify({ version: 1, shows: reports, error: { code: error instanceof RejectedOperationError ? error.code : undefined, message: error instanceof Error ? error.message : String(error) }, exit_code: process.exitCode }));
   }
 });
-program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--local", "validate the saved import offline").option("--verbose", "print individual import findings").option("--delivery", "probe the last advertised feed and one audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; local?: boolean; delivery?: boolean; json?: boolean }) => {
-  if (options.local) return importCommand(undefined, options);
-  try { await checkShows(process.cwd(), options.show, options.delivery, options.json); }
+program.command("check").description("Inspect validation and delivery status without changing state").option("--show <show>", "show ID; omit to discover shows").option("--episode <episode>", "episode ID to verify in live delivery (requires --delivery)").option("--local", "validate the saved import offline").option("--verbose", "print individual import findings").option("--delivery", "probe the last advertised feed and audio range").option("--json", "output a machine-readable report").action(async (options: { show?: string; episode?: string; local?: boolean; verbose?: boolean; delivery?: boolean; json?: boolean }) => {
+  if (options.local && options.episode === undefined) return importCommand(undefined, options);
+  try { await checkShows(process.cwd(), options.show, options.delivery, options.json, options.episode, options.local); }
   catch (error) {
     if (!options.json) throw error;
     const code = error instanceof UsageError ? 2 : 1;
-    console.log(JSON.stringify({ version: 1, checks: [], code:error instanceof RejectedOperationError ? error.code : undefined, error: error instanceof Error ? error.message : String(error), exit_code: code }));
+    const errorCode = error instanceof RejectedOperationError ? error.code : options.episode !== undefined && error instanceof UsageError ? "invalid_selector" : undefined;
+    console.log(JSON.stringify({ version: 1, checks: [], ...(errorCode !== undefined ? { code: errorCode } : {}), error: error instanceof Error ? error.message : String(error), exit_code: code }));
     process.exitCode = code;
   }
 });
