@@ -72,10 +72,28 @@ async function exercise(run: Installation, mode: string) {
     return json(["show", "list"]);
   });
   requireResult(!list.incomplete && list.shows.length === 0, "Expected empty installation");
+  const emptyStatus = await json(["status"]);
+  requireResult(
+    emptyStatus.data.empty === true && emptyStatus.data.shows.length === 0 && emptyStatus.data.remote.state === "complete",
+    "Expected empty workspace status",
+  );
+  const emptyLocalStatus = await json(["status", "--local"]);
+  requireResult(
+    emptyLocalStatus.data.empty === true && emptyLocalStatus.data.remote.state === "skipped",
+    "Expected empty local workspace status",
+  );
   const show = (await cli(["show", "new"])).match(/s-[0-9a-z]{8}/)?.[0];
   requireResult(show, "Missing new Show ID");
   run.show = show;
   await run.persist();
+  const localDraftStatus = await json(["status"]);
+  requireResult(
+    localDraftStatus.data.shows.length === 1 &&
+      localDraftStatus.data.shows[0].show_id === show &&
+      localDraftStatus.data.shows[0].remote.state === "local_only" &&
+      localDraftStatus.data.shows[0].local.changes?.new.includes(`${show}/show.toml`),
+    "Expected local-only draft Show in status",
+  );
   console.log("Creating synthetic Show", show);
   const pushDraft = async (path: string) => {
     const { shows } = await json(["push", "--show", show], 2).catch(async (error) => {
@@ -156,6 +174,16 @@ published_at = ${future}
     createHash("sha256").update(artwork).digest("hex") + ".png";
   const scheduled = await json(["episode", "list", show, "--status", "scheduled", "--search", "SCHEDULED", "--limit", "1"]);
   requireResult(scheduled.data.episodes[0]?.episode_id === episode, "Reservation missing from list");
+  const scheduledStatus = await json(["status", "--show", show]);
+  requireResult(
+    scheduledStatus.data.shows.length === 1 &&
+      scheduledStatus.data.shows[0].remote.state === "available" &&
+      scheduledStatus.data.shows[0].remote.publish === true &&
+      scheduledStatus.data.shows[0].remote.counts.scheduled === 1 &&
+      scheduledStatus.data.shows[0].remote.next_release?.episode_id === episode &&
+      scheduledStatus.data.shows[0].remote.next_release?.timezone === "UTC",
+    "Expected scheduled Episode and UTC next_release in status",
+  );
   const before = await info();
   const { guid, sha256 } = before;
   requireResult(before.status === "scheduled" && guid && sha256, "Missing reservation details");
@@ -204,6 +232,14 @@ published_at = ${future}
   };
   await delivered();
   console.log("RSS, audio and Range passed. Feed observed", delay, "ms after release time");
+  const publishedStatus = await json(["status", "--show", show]);
+  requireResult(
+    publishedStatus.data.shows[0].remote.counts.published === 1 &&
+      publishedStatus.data.shows[0].remote.counts.scheduled === 0 &&
+      publishedStatus.data.shows[0].remote.next_release === null &&
+      publishedStatus.data.shows[0].remote.overdue_episode_ids.length === 0,
+    "Expected published Episode with no upcoming release in status",
+  );
   await json([...op("schedule"), "--at", future], 4);
   for (const verb of ["unpublish", "publish"]) {
     const args = [...op(verb), "--if-hash", (await info()).sha256];
@@ -244,6 +280,9 @@ published_at = ${future}
     await deliver(second, ["show","publish",second]);
     requireResult((await (await get(target)).text()).includes(guid),"Imported GUID missing");
     console.log("Verified private import, retry and manual publication");
+    const multiStatus = await json(["status"]);
+    const multiIds = multiStatus.data.shows.map((entry: { show_id: string }) => entry.show_id);
+    requireResult(multiIds.includes(show) && multiIds.includes(second), "Expected both Shows in workspace status");
     const start = ["show","redirect",show,target,"--yes"];
     const startRedirect = async () => {
       try {
@@ -278,6 +317,8 @@ published_at = ${future}
       await json(finish);
     }
     requireResult((await get(feedUrl)).status===404 && !(await json(["show","info",show])).data.publish,"Retirement not confirmed");
+    const stoppedStatus = await json(["status", "--show", show]);
+    requireResult(stoppedStatus.data.shows[0].remote.publish === false, "Expected stopped Show in status after retirement");
     console.log("Verified feed-only redirect, read-only mode, cancellation and retirement");
   }
   if (mode === "scale") {

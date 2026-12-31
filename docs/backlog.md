@@ -14,12 +14,45 @@ The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-mana
 | P2 | M1 | Resuming a restored Show can label a ready disabled Episode as draft. Check its metadata and audio before editing. | Updating restore readiness checks. |
 | P3 | L2 | Some withdrawal and executor failure logs lack scheduling or operation context. Correlate by Show and event time. | Improving diagnostics or investigating a failure with missing context. |
 
-## Upcoming candidates
+## v0.8.0 — Everyday operations and troubleshooting
 
-Priorities to evaluate next for PodAerie after [v0.7.0](release-notes.md#podaerie-v070):
+Make the CLI useful to administrators with or without an AI agent. All five features below are release goals. Prioritize the two read-only commands. Plan, implement, verify and archive three OpenSpec changes in order, then release them together.
 
-- **Cross-platform and multi-machine dogfooding**: validate fresh `npm install -g cf podaerie` + `podaerie setup` (both `workers.dev` and `--custom-domain`), second-machine day-2 operation (`npm install -g podaerie` without `cf`), and macOS/Windows CLI execution.
-- **Future podcast features (unscheduled)**: consider Podcasting 2.0 extensions (chapters, transcripts, funding, person tags) or additional operational UX improvements based on real-world usage.
+1. `workspace-status` — workspace summary and pending operation list.
+2. `environment-diagnostics` — environment checks and consistent troubleshooting guidance.
+3. `episode-delivery-diagnostics` — targeted feed and audio verification.
+
+### Core commands
+
+| Priority | Command | Question it should answer |
+| --- | --- | --- |
+| Release goal | `podaerie status` | What needs attention across my Shows? Summarize Show publication, restore holds and incomplete withdrawals alongside Episode counts, the next scheduled release with time zone, overdue releases and failures. Allow a single Show view. Surface pending local operations and unsent metadata edits separately from accepted remote state. |
+| Release goal | `podaerie doctor` | Can I operate from this machine? Check workspace configuration, selected profile and credential presence, management API connectivity and authentication, CLI/Worker compatibility and read-only R2 access. Distinguish local configuration, network and permission failures. Explain which checks require setup tools. A day-to-day machine can work without `cf`. |
+
+Keep [`check` and delivery probes](operations.md#diagnostics) for content validation and live delivery evidence. A recorded publication does not establish current reachability. Show unknown or skipped results explicitly, preserve partial results when one Show or service fails, and avoid downloading all media. A read probe cannot establish write permission.
+
+### Additional release goals
+
+1. **Find interrupted requests.** Let administrators recover a lost operation ID after closing the terminal. Start with a pending section in `status` that works offline. Consider `operation list` if detail warrants it. Show safe identifiers and distinguish an uncertain remote outcome from interrupted local recovery. Link to [recovery instructions](operations.md#when-a-request-is-interrupted). Never replay, abandon or repair automatically.
+2. **Explain failures consistently.** Give each finding a stable code, affected target, likely cause and safe next check in text and versioned `--json` output. Document exit codes and examples in both languages. Never print secrets, request bodies or raw credential files. Test with an expired credential, wrong profile, incompatible Worker, unreachable API and overdue Episode.
+3. **Verify a specific Episode.** Support `podaerie check --delivery --episode <episode-id>`. Confirm that the expected feed entry exists and its own enclosure answers a Range request. Report feed and audio failures separately. The current single sample can miss the Episode under investigation.
+
+### Release validation
+
+- Exercise a fresh workspace, a healthy installation, a stopped Show with published Episodes, a partially failing multi-Show workspace and a second machine without `cf`. Confirm diagnostics cause no changes or retries. Include clean npm installation and macOS/Windows checks where available.
+- Prefer existing CLI and Worker interfaces. Review any proposed protocol change separately. Keep automatic repairs, continuous monitoring and new hosted services outside this release.
+
+## After v0.8.0 — Podcast operations with the administrator's own AI agent
+
+Support the administrator's existing environment, such as Claude Code or Codex. Keep core operations available through the CLI. Provide reusable instructions, skills and tools without requiring a particular AI provider. Evaluate MCP only where it improves on CLI and JSON workflows.
+
+- **Show-specific guidance** — editorial conventions, time zones, release cadence, approval rules, reusable Episode and show notes templates, and an easy way to add AGENTS.md to existing workspaces without overwriting edits.
+- **Production assistance** — transcription, show notes, chapter suggestions, promotional copy and post-release verification. Keep publication under administrator control and obtain approval before sending private media to any external service.
+
+## Other unscheduled candidates
+
+- Workspace portability and Git ignore guidance for local state and media.
+- Podcasting 2.0 feed support for chapters, transcripts, funding and person tags. Treat publishing these assets separately from producing drafts.
 
 ## Completed: Standalone AI agent skills
 

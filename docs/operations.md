@@ -3,6 +3,8 @@
 Run commands in the folder containing `.podaerie`. You can use either `podaerie` or its shorthand alias `podae`. Replace `<show>` and `<episode>` (including the brackets) with the IDs from the first two commands. If you are new to PodAerie, start with [your first Episode](getting-started.md).
 
 ```sh
+podaerie status
+podaerie status --local
 podaerie show list
 podaerie episode list <show> --sort newest --limit 10
 podaerie show info <show>
@@ -11,6 +13,7 @@ podaerie episode info <show> <episode>
 
 | I want to… | What to do |
 | --- | --- |
+| See what needs attention across Shows | [Inspect workspace status](#inspect-workspace-status) |
 | Edit a title or schedule a release | [Preview and apply an edit](#inspect-and-change-a-release) |
 | Credit a guest or change an image | [Set Episode overrides](#episode-credits-and-images) |
 | Replace a recording | [Upload new audio](#replace-audio-or-transfer-hosting) |
@@ -100,6 +103,22 @@ Run `podaerie check --show <show>` and correct any reported problems. Metadata e
 - To keep the Episode private, run `podaerie episode unpublish <show> <episode>` first. If withdrawal fails, confirm that the saved TOML has `publish = false` before running recovery. Wait for successful withdrawal before scheduling a new date. A ready Episode returns to `unpublished` and an incomplete one returns to `draft`.
 - If the entire Show is stopped and withdrawal failed, run `podaerie recover <show>`. Confirm that `podaerie show info <show> --json` reports `withdrawal` as `applied`. This clears delivery failures for the Show and its Episodes. Enabled, ready Episodes that failed remain scheduled with their original dates and can be rescheduled while the Show is stopped. Resuming the Show can immediately publish overdue Episodes.
 
+## Inspect workspace status
+
+Use `podaerie status` for a read-only overview of all locally known and remotely discovered Shows without modifying workspace files or triggering mutations.
+
+```sh
+podaerie status
+podaerie status --show <show>
+podaerie status --local
+podaerie status --json
+```
+
+- **Show restrictions and Episode counts** — Each remote Show reports whether publication is enabled or stopped, any active restore hold or incomplete withdrawal, counts by recorded Episode status (`published`, `scheduled`, `publishing`, `unpublished`, `draft`, `error`), overdue scheduled Episode IDs, failed (`error`) Episode IDs, and the earliest upcoming release in ISO 8601 UTC (for example `Next release: e-01234567 at 2030-01-03T10:00:00.000Z (UTC)`), or `none`.
+- **Recorded publication vs. live delivery** — `status` reads recorded state from the management API; it does not probe the delivery Worker or R2 custom domain. Run `podaerie check --show <show> --delivery` to verify live feed and audio reachability.
+- **Offline and local findings** — `podaerie status --local` skips credentials and network requests, marks remote inspection as skipped, compares local TOML files against `.podaerie/state.json` (new, edited and missing tracked paths), lists active pending operation IDs from `.podaerie/pending/` and reports any interrupted local ID recovery (`.podaerie/reidentify.json`) separately.
+- **Exit codes** — `status` exits `0` when every requested source was inspected successfully (even when findings such as overdue releases, error Episodes, stopped Shows, pending receipts or interrupted ID recovery exist), `1` when inspection is incomplete (missing credentials, remote error, mixed revision, unreadable receipt or unavailable baseline) while preserving available partial results, and `2` for usage errors such as a malformed `--show` ID.
+
 ## Inspect and change a release
 
 Replace placeholders with IDs from the first two commands. Use a future date.
@@ -174,11 +193,20 @@ Check the public feed and previously shared audio URLs after withdrawal. Cached 
 
 ### When a request is interrupted
 
-If an operation's response is uncertain, retain the operation ID shown by the CLI and run `podaerie operation retry <operation-id>`. This replays the saved request; do not invent a new operation for an uncertain outcome. If the server accepted an operation but the CLI could not update local state or remove the receipt, the CLI reports the accepted revision and delivery outcome. Fix the local error, then retry the retained operation; use `pull` if instructed to refresh the baseline. `check` reports stored publication and notification outcomes. Cloudflare Workers Logs contain diagnostic events. `recover` starts the applicable publication work again from current accepted intent; there is no automatic publication retry.
+If you closed your terminal after an interrupted command or are investigating during an outage, run `podaerie status --local` (or `podaerie status` when online) to inspect the workspace without modifying files. `--local` skips credentials and network requests, compares local TOML files against `.podaerie/state.json` (reporting new, edited and missing tracked paths), lists active pending operation IDs from `.podaerie/pending/` and reports any interrupted local ID-change recovery (`.podaerie/reidentify.json`) in a separate section.
+
+Understand what local findings do and do not prove:
+
+- **Pending receipts are not proof of acceptance or rejection.** A file in `.podaerie/pending/` only shows that the CLI did not finish reconciling or removing the receipt. The management Worker may already have accepted the request (for example, if the connection dropped after acceptance or a local refresh/cleanup failed), or it may never have received or accepted it.
+- **Abandoned receipts are archived.** Moving a receipt to `.podaerie/abandoned/` with `podaerie operation abandon <operation-id>` removes it from active pending status, but does not undo a remotely accepted change.
+- **Missing local files do not imply remote deletion.** A tracked TOML path missing on disk only means it differs from the saved local baseline; run `podaerie pull --show <show>` if you want to restore the accepted remote copy.
+- **Unreadable receipts or unavailable baselines mark the inspection incomplete (exit 1).** `status` omits raw receipt and metadata contents while preserving any other readable entries.
+
+If an operation's response is uncertain, retain the operation ID shown by the CLI (or recover it with `podaerie status --local`) and run `podaerie operation retry <operation-id>`. This replays the saved request; do not invent a new operation for an uncertain outcome. If the server accepted an operation but the CLI could not update local state or remove the receipt, the CLI reports the accepted revision and delivery outcome. Fix the local error, then retry the retained operation; use `pull` if instructed to refresh the baseline. `check` reports stored publication and notification outcomes. Cloudflare Workers Logs contain diagnostic events. `recover` starts the applicable publication work again from current accepted intent; there is no automatic publication retry.
 
 Cloudflare limits cache-purge requests, including those made by Workers Caching. In a rapid bulk-upload test, the source audio was accepted but delivery failed when the purge rate limit was reached. Inspect Workers Logs for the cause, allow the limit to replenish, and run `recover` for the affected Episode or Show. Repeated bulk operations can exhaust the limit again; space out subsequent updates. See [verification](verification.md) for the observed behavior and the applicable Cloudflare documentation.
 
-If the CLI stops during local ID collision recovery, run `podaerie operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
+If the CLI stops during local ID collision recovery, run `podaerie operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `status`, `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
 
 If the administrator chooses to stop retrying an unresolved operation, `podaerie operation abandon <operation-id>` requires confirmation and moves its record to `.podaerie/abandoned/`. This only changes the local record: the operation may already have been accepted, so pull the Show before preparing another update. Add `--yes --json` for noninteractive use. If the server explicitly rejected an operation but the CLI could not remove its receipt, fix the filesystem error and retry the saved operation or abandon its record. A revision conflict requires pulling the latest metadata before preparing a new update.
 
