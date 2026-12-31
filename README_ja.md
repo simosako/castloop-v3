@@ -58,7 +58,24 @@ podaerie episode list <show-id> --status scheduled --sort oldest
 podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。AI エージェントでの自動化にはライフサイクル別のスキル（英語）を参照してください：[セットアップ](skills/podaerie-setup/SKILL.md)・[初回公開](skills/podaerie-onboarding/SKILL.md)・[移行](skills/podaerie-migrate/SKILL.md)・[日常運用](skills/podaerie/SKILL.md)。
+プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。
+
+## AI エージェント用スキル
+
+Claude Code、Codex、Gemini CLI、Cursor などで使うスキルは、リポジトリをクローンせずにプロジェクトに追加できます。
+
+```sh
+npx skills add simosako/podaerie
+```
+
+全プロジェクトで使うには `-g` を付けます。セットアップだけなら `--skill podaerie-setup` を付けます。
+
+- [`podaerie-setup`](skills/podaerie-setup/SKILL.md) — Worker のデプロイと更新
+- [`podaerie-onboarding`](skills/podaerie-onboarding/SKILL.md) — 番組の作成と初回公開
+- [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
+- [`podaerie`](skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
+
+スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
 
 ## ドキュメント
 

@@ -14,9 +14,28 @@ The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-mana
 | P2 | M1 | Resuming a restored Show can label a ready disabled Episode as draft. Check its metadata and audio before editing. | Updating restore readiness checks. |
 | P3 | L2 | Some withdrawal and executor failure logs lack scheduling or operation context. Correlate by Show and event time. | Improving diagnostics or investigating a failure with missing context. |
 
-## Onboarding, setup and migration roadmap
+## Upcoming candidates
 
-Phased plan to reduce manual user effort for initial deployment, starting a new podcast and migrating an existing feed to Castloop while keeping the single-administrator, Cloudflare free-tier architecture.
+Priorities to evaluate next for PodAerie after [v0.7.0](release-notes.md#podaerie-v070):
+
+- **Cross-platform and multi-machine dogfooding**: validate fresh `npm install -g cf podaerie` + `podaerie setup` (both `workers.dev` and `--custom-domain`), second-machine day-2 operation (`npm install -g podaerie` without `cf`), and macOS/Windows CLI execution.
+- **Future podcast features (unscheduled)**: consider Podcasting 2.0 extensions (chapters, transcripts, funding, person tags) or additional operational UX improvements based on real-world usage.
+
+## Completed: Standalone AI agent skills
+
+All four lifecycle skills can be installed with `npx skills add simosako/podaerie` and updated with `npx skills update`. Onboarding and migration include the Apple Podcasts category list. See the [installation guide](installation.md#ai-agent-skills).
+
+## Completed: Node.js migration, npm distribution and PodAerie rebrand (v0.7.0–v0.7.1)
+
+Implemented and archived across three staged OpenSpec changes (`openspec/changes/archive/2026-12-30-node-runtime-migration/`, `openspec/changes/archive/2026-12-30-prebuilt-worker-setup-cli/`, and `openspec/changes/archive/2026-12-30-npm-distribution-and-docs/`; main specs in `openspec/specs/cli-runtime/spec.md`, `openspec/specs/installation-setup/spec.md`, `openspec/specs/cli-distribution/spec.md`, and `openspec/specs/agent-skills/spec.md`):
+
+- **Node.js sole runtime (`>=22.23.0`)**: retired Bun and OS-specific standalone binaries (`SHA256SUMS`); unified CLI, domain, setup, and Worker tests under Node.js.
+- **Integrated `podaerie setup` with pre-bundled Workers**: shipped pre-bundled ESM Worker artifacts (`placeholder`, `copier`, `management`, `delivery`) inside the npm package and deployed via `cf deploy --prebuilt --no-provision` from any working directory without `git clone`, `bun`, `wrangler`, `python3`, or `curl`.
+- **Rebrand to PodAerie and npm distribution**: renamed the repository (`simosako/castloop-v3` -> `simosako/podaerie`), internal identifiers, and lifecycle skills (`skills/podaerie*`); published unscoped `podaerie` (`podaerie` / `podae` commands, keeping `cf` and `wrangler` outside package dependencies) to npm with provenance via GitHub Actions OIDC Trusted Publishing (validated in `v0.7.1`).
+
+## Onboarding, setup and migration roadmap (Castloop v0.6.0)
+
+Historical phased plan carried out under the former name Castloop to reduce manual user effort for initial deployment, starting a new podcast and migrating an existing feed while keeping the single-administrator, Cloudflare free-tier architecture. (Commands, paths and skill names below reflect the v0.6.0 archives; current PodAerie identifiers apply from v0.7.0 onward.)
 
 ### Phase 1: Setup automation and lifecycle agent skills (Completed)
 

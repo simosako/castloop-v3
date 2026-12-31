@@ -37,6 +37,23 @@ cf auth login
 
 代わりに環境変数 `CLOUDFLARE_API_TOKEN` を使うこともできます（必要な権限は[デプロイと権限（英語）](deployment.md#cloudflare-api-tokens)を参照してください）。
 
+## AI エージェント用スキル
+
+Claude Code、Codex、Gemini CLI、Cursor などで使うスキルは、リポジトリをクローンせずにプロジェクトに追加できます。
+
+```sh
+npx skills add simosako/podaerie
+```
+
+全プロジェクトで使うには `-g` を付けます。セットアップだけなら `--skill podaerie-setup` を付けます。
+
+- [`podaerie-setup`](../skills/podaerie-setup/SKILL.md) — Worker のデプロイと更新
+- [`podaerie-onboarding`](../skills/podaerie-onboarding/SKILL.md) — 番組の作成と初回公開
+- [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
+- [`podaerie`](../skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
+
+スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
+
 ## 2. `podaerie setup` をプレビューして実行する
 
 `podaerie setup` は、R2 バケット作成（`r2.dev` 無効検証＋7 日間の未完了マルチパート中止ルール設定）、最小権限の R2 S3 認証情報の自動発行、3 つの Worker の依存順序デプロイ（`placeholder -> copier -> management -> delivery`）、401/200 疎通検証、ローカル CLI ワークスペースと認証情報プロファイルの初期化までを 1 コマンドで完了します。

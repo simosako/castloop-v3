@@ -5,7 +5,7 @@ description: Provision, configure, or update a PodAerie Cloudflare installation 
 
 # Set up or update PodAerie on Cloudflare
 
-Use this skill to deploy a new PodAerie installation (`workers.dev` or `--custom-domain <host>`) or update Workers and custom-domain infrastructure for an existing installation with `podaerie setup` (or shorthand alias `podae setup`). For day-2 Show/Episode management, use [podaerie](../podaerie/SKILL.md). For first-podcast creation, use [podaerie-onboarding](../podaerie-onboarding/SKILL.md). For importing an existing RSS feed, use [podaerie-migrate](../podaerie-migrate/SKILL.md).
+Use this skill to deploy a new PodAerie installation (`workers.dev` or `--custom-domain <host>`) or update Workers and custom-domain infrastructure for an existing installation with `podaerie setup` (or shorthand alias `podae setup`). For day-2 Show/Episode management, use `podaerie`. For first-podcast creation, use `podaerie-onboarding`. For importing an existing RSS feed, use `podaerie-migrate`.
 
 ## Prerequisites
 
@@ -56,7 +56,7 @@ Always pause for explicit user approval before:
    cd <dir> && podaerie auth list --json && podaerie show list --json
    ```
    *(Note: brand-new `workers.dev` routes can briefly return HTTP `404` for up to ~30–60 seconds while Cloudflare replaces the initial placeholder route across edge PoPs. If an immediate `show list` or `check --delivery` returns `404`, wait briefly and retry.)*
-5. Report the non-secret summary: Management URL, `workers.dev` Delivery base URL, Custom delivery base URL (if configured), feed URL format, configured profile (`<prefix>`), and workspace path. Point to [podaerie-onboarding](../podaerie-onboarding/SKILL.md) (new podcast) or [podaerie-migrate](../podaerie-migrate/SKILL.md) (existing RSS import).
+5. Report the non-secret summary: Management URL, `workers.dev` Delivery base URL, Custom delivery base URL (if configured), feed URL format, configured profile (`<prefix>`), and workspace path. Point to `podaerie-onboarding` (new podcast) or `podaerie-migrate` (existing RSS import).
 
 ## Update an existing installation (or add `--custom-domain`)
 
@@ -80,7 +80,7 @@ Always pause for explicit user approval before:
 
 `podaerie setup [--update] --custom-domain <host>` prepares Cloudflare infrastructure without moving any Show off `workers.dev`. To switch a Show's advertised feed and enclosure URLs to `https://<host>`:
 
-1. Confirm the target Show already has at least one published Episode (`podaerie show list --json` / `podaerie episode list --json`). If not, guide the user through [podaerie-onboarding](../podaerie-onboarding/SKILL.md) or [podaerie-migrate](../podaerie-migrate/SKILL.md) first, because `delivery migrate` probes live published audio (HTTP `206` Range + cache status).
+1. Confirm the target Show already has at least one published Episode (`podaerie show list --json` / `podaerie episode list --json`). If not, guide the user through `podaerie-onboarding` or `podaerie-migrate` first, because `delivery migrate` probes live published audio (HTTP `206` Range + cache status).
 2. If R2 Custom Domain TLS activation warned that propagation was still pending, wait briefly until `https://<host>` serves TLS cleanly.
 3. Ask for explicit user approval to switch the Show's feed URLs to `https://<host>`, then run:
    ```sh
@@ -88,11 +88,11 @@ Always pause for explicit user approval before:
    podaerie delivery migrate --to https://<host>        # pass <show-id> when multiple Shows exist; add --yes --json for non-interactive/JSON mode after approval
    podaerie check --delivery                             # pass --show <show-id> when multiple Shows exist
    ```
-4. Report the verified custom feed URL (`https://<host>/<show-id>/feed.xml`). See [delivery-domains](../../docs/delivery-domains.md) and [migration-and-restore](../../docs/migration-and-restore.md#custom-domain-migration) for rollback or multi-Show details.
+4. Report the verified custom feed URL (`https://<host>/<show-id>/feed.xml`). See [delivery-domains](https://github.com/simosako/podaerie/blob/main/docs/delivery-domains.md) and [migration-and-restore](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md#custom-domain-migration) for rollback or multi-Show details.
 
 ## Secret hygiene
 
 - Never print, quote, log, or commit `ADMIN_TOKEN`, `PODAERIE_CLI_R2_*`, `PODAERIE_WORKER_R2_*`, `CLOUDFLARE_API_TOKEN`, or `ZONE_PURGE_TOKEN`.
 - Never write secrets (including `ZONE_PURGE_TOKEN`) into `.podaerie/installation.json`, `.podaerie/config.toml`, `~/.config/podaerie/credentials.toml`, chat messages, or repository files.
 - Use `podaerie auth list` (non-secret) to verify which profiles and credential keys exist.
-- If setup fails partway through, report the exact failure (redacting any secrets) and created resource names instead of deleting buckets automatically; re-running `podaerie setup --update --workspace <dir> --custom-domain <host>` is idempotent for the same hostname. See [deployment](../../docs/deployment.md) for permission and manual fallback details.
+- If setup fails partway through, report the exact failure (redacting any secrets) and created resource names instead of deleting buckets automatically; re-running `podaerie setup --update --workspace <dir> --custom-domain <host>` is idempotent for the same hostname. See [deployment](https://github.com/simosako/podaerie/blob/main/docs/deployment.md) for permission and manual fallback details.

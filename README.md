@@ -58,7 +58,24 @@ podaerie episode list <show-id> --status scheduled --sort oldest
 podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-Check the UTC time in the preview. Remove `--dry-run` to save. For AI agent workflows see the lifecycle skills: [setup](skills/podaerie-setup/SKILL.md), [onboarding](skills/podaerie-onboarding/SKILL.md), [migration](skills/podaerie-migrate/SKILL.md), and [day-2 operations](skills/podaerie/SKILL.md).
+Check the UTC time in the preview. Remove `--dry-run` to save.
+
+## AI agent skills
+
+From your project directory, install skills for Claude Code, Codex, Gemini CLI, Cursor, or another compatible agent without cloning PodAerie.
+
+```sh
+npx skills add simosako/podaerie
+```
+
+Append `-g` to install across projects or `--skill podaerie-setup` to install only the setup skill.
+
+- [`podaerie-setup`](skills/podaerie-setup/SKILL.md) — Deploy or update Workers
+- [`podaerie-onboarding`](skills/podaerie-onboarding/SKILL.md) — Create a Show and publish its first Episode
+- [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
+- [`podaerie`](skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
+
+Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
 
 ## Documentation
 

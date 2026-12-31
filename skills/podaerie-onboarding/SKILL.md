@@ -5,7 +5,7 @@ description: Guide a user from a configured PodAerie workspace through creating 
 
 # Launch a new podcast with PodAerie
 
-Use this skill in an already-configured PodAerie workspace to create a new Show and publish its first Episode (you can invoke `podaerie` or its shorthand alias `podae`). If Cloudflare hosting or the CLI workspace is not set up yet, start with [podaerie-setup](../podaerie-setup/SKILL.md). For ongoing edits, schedules, and recovery after launch, use [podaerie](../podaerie/SKILL.md).
+Use this skill in an already-configured PodAerie workspace to create a new Show and publish its first Episode (you can invoke `podaerie` or its shorthand alias `podae`). If Cloudflare hosting or the CLI workspace is not set up yet, start with `podaerie-setup`. For ongoing edits, schedules, and recovery after launch, use `podaerie`.
 
 ## Prerequisites
 
@@ -25,7 +25,7 @@ Always obtain explicit user approval before:
 
 Collect from the user:
 - Show title, description, website link (HTTPS), language (BCP 47, e.g. `ja` or `en`), `explicit` (`true`/`false`), author, optional owner name/email, IANA timezone (e.g. `Asia/Tokyo`).
-- Primary category (and optional subcategory): validate exact spelling against [apple-categories.json](../../packages/domain/src/apple-categories.json) (`Name` or `Name:Subcategory`).
+- Primary category (and optional subcategory): validate exact spelling against [apple-categories.json](references/apple-categories.json) (`Name` or `Name:Subcategory`).
 - Cover artwork file (square 1400–3000 px RGB JPEG/PNG without transparency) and first Episode audio file (MP3, M4A AAC, or ADTS AAC).
 
 ### 2. Create the Show and upload cover in one unpublished step
@@ -81,7 +81,7 @@ podaerie show create \
    podaerie check --delivery --json
    ```
    Confirm the RSS feed, `feed_url`, and HTTP `206` audio range check pass.
-2. Share the ready-to-subscribe `feed_url` (`<delivery_base>/<show-id>/feed.xml`) reported by `podaerie check` / `podaerie show info` so the user can test it in a podcast app. See [getting-started](../../docs/getting-started.md) for reference.
+2. Share the ready-to-subscribe `feed_url` (`<delivery_base>/<show-id>/feed.xml`) reported by `podaerie check` / `podaerie show info` so the user can test it in a podcast app. See [getting-started](https://github.com/simosako/podaerie/blob/main/docs/getting-started.md) for reference.
 
 ## Secret hygiene
 
