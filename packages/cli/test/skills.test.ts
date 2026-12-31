@@ -22,7 +22,7 @@ test.each(names)("%s is self-contained", name => {
   expect(header?.[1]).toBe(name);
   expect(header?.[2]).not.toMatch(/:\s|:$|\s#|^(?:true|false|null)\s*$/i);
 
-  for (const file of readdirSync(dir, { recursive: true })) {
+  for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
     const path = join(dir, file);
     if (!statSync(path).isFile()) continue;
     const text = readFileSync(path, "utf8");
