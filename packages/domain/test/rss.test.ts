@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { XMLParser } from "fast-xml-parser";
-import { inspectFeedEpisode, renderDescription, renderFeed, type FeedInput } from "../src";
+import { inspectFeedEpisode, inspectTargetFeedEpisode, renderDescription, renderFeed, type FeedInput } from "../src";
 
 const input: FeedInput = {
   show: { schema_version: 1, id: "s-01234567", title: "A & B", description: "Hello <strong>world</strong>", website: "https://example.com", language: "ja", explicit: false, categories: [{ name: "Technology" }] },
@@ -76,4 +76,49 @@ test("native enclosures preserve imported GUID text and permalink attributes", (
     expect(inspectFeedEpisode(output, "00042")).toBe(true);
   }
   expect(renderFeed(input)).toContain('<guid isPermaLink="false">urn:uuid:stable</guid>');
+});
+
+test("inspectTargetFeedEpisode distinguishes match, missing GUID, enclosure mismatch and invalid RSS", () => {
+  const first = input.episodes[0]!;
+  const second = { ...first, metadata: { ...first.metadata, id: "e-12345678" }, guid: "  imported&guid  ", audioMime: "audio/mp4" as const, publishedAt: 2000 };
+  const feed = renderFeed({ ...input, episodes: [first, second] });
+  const expectedSecond = "https://pod.example.com/s-01234567/e-12345678/audio.m4a";
+  const expectedFirst = "https://pod.example.com/s-01234567/e-01234567/audio.mp3";
+
+  expect(inspectTargetFeedEpisode(feed, "  imported&guid  ", expectedSecond)).toEqual({ status: "matched", item_count: 2 });
+  expect(inspectTargetFeedEpisode(feed, "urn:uuid:stable", expectedFirst)).toEqual({ status: "matched", item_count: 2 });
+  expect(inspectTargetFeedEpisode(feed, "urn:uuid:missing", expectedFirst)).toEqual({ status: "episode_not_in_feed", item_count: 2 });
+  expect(inspectTargetFeedEpisode(feed, "  imported&guid  ", expectedFirst)).toEqual({
+    status: "enclosure_mismatch",
+    item_count: 2,
+    has_enclosure: true,
+    duplicate_guid: false,
+  });
+  expect(
+    inspectTargetFeedEpisode(`<rss><channel><item><guid>g1</guid></item></channel></rss>`, "g1", expectedFirst),
+  ).toEqual({
+    status: "enclosure_mismatch",
+    item_count: 1,
+    has_enclosure: false,
+    duplicate_guid: false,
+  });
+  expect(
+    inspectTargetFeedEpisode(
+      `<rss><channel><item><guid>g1</guid><enclosure url="${expectedFirst}"/></item><item><guid>g1</guid><enclosure url="${expectedSecond}"/></item></channel></rss>`,
+      "g1",
+      expectedFirst,
+    ),
+  ).toEqual({
+    status: "enclosure_mismatch",
+    item_count: 2,
+    has_enclosure: true,
+    duplicate_guid: true,
+  });
+  expect(inspectTargetFeedEpisode("<rss><channel/></rss>", "g1", expectedFirst)).toEqual({
+    status: "episode_not_in_feed",
+    item_count: 0,
+  });
+  for (const invalid of ["<!DOCTYPE rss><rss><channel/></rss>", "<rss>", "<html><body>nope</body></html>", "<rss/>"]) {
+    expect(() => inspectTargetFeedEpisode(invalid, "g1", expectedFirst)).toThrow("Invalid RSS");
+  }
 });

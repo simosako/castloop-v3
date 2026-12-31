@@ -41,7 +41,7 @@ For a new Show, follow [the publishing walkthrough](getting-started.md). For a p
 1. Save any local edits separately, then run `podaerie pull --show <show>`. The server stores accepted values in SQLite. Pull regenerates TOML and may change comments and key order. If both copies changed, compare the local `.bak` with the downloaded file and reapply the edits you want.
 2. Edit `<show>/show.toml` or `<show>/<episode>/episode.toml`. Keep the generated IDs and `schema_version = 1`. The Show description limit is 4,000 UTF-8 bytes. The Episode limit is 10,000 characters.
 3. Review **all changed files for this Show**. Run `podaerie push --show <show>` to submit them together. Removing a local file does not delete the remote item. A conflict requires a fresh pull and comparison.
-4. Run `podaerie check --show <show> --delivery`. Check the specific Episode in the feed if needed. For an uncertain response, keep the operation ID and follow [recovery](#withdrawal-and-recovery).
+4. Run `podaerie check --show <show> --delivery` (or `podaerie check --delivery --episode <episode> [--show <show>]` to verify a specific Episode’s live RSS item and audio). For an uncertain response, keep the operation ID and follow [recovery](#withdrawal-and-recovery).
 
 With `publish = true` on both Show and Episode, a ready Episode can go live as soon as its time arrives. Use an unquoted TOML datetime such as `published_at = 2030-01-03T10:00:00`. Local times use the Episode timezone, initially taken from the Show. An explicit offset distinguishes repeated local times when clocks change. To set the time from the CLI, [use schedule](#inspect-and-change-a-release).
 
@@ -118,7 +118,7 @@ podaerie doctor --json
 | --- | --- | --- |
 | `podaerie doctor [--json]` | Can I operate from this computer? Checks Node/CLI versions, `.podaerie/config.toml`, active profile and credential presence, management API auth/protocol compatibility, and read-only management bucket listing (`ListObjectsV2`). | No Show and no `cf` required. Does not verify R2 upload (`PutObject`) permission. |
 | `podaerie status [--show <show>] [--local] [--json]` | What needs attention across my Shows? Summarizes recorded Episode counts, Show restrictions, upcoming/overdue releases, local TOML edits, pending receipts, and interrupted ID recovery. | `--local` needs no credentials or network. Recorded state does not verify live delivery. |
-| `podaerie check [--show <show>] [--delivery] [--local] [--json]` | Are metadata validation, recorded delivery outcomes, and live public feed/audio healthy? | `--delivery` probes the live public feed and one audio range. |
+| `podaerie check [--show <show>] [--delivery] [--episode <episode>] [--local] [--json]` | Are metadata validation, recorded delivery outcomes, and live public feed/audio healthy? | `--delivery` samples the live public feed and one audio range; adding `--episode <episode>` verifies that specific Episode’s RSS GUID, enclosure URL, audio `HEAD`, and `bytes=0-0` range response (`--show` may be omitted in a single-Show workspace). |
 
 `doctor` exits `0` when all required checks pass, `1` when any check fails or is skipped due to missing prerequisites, and `2` for invalid CLI options before any remote check. See [verify the connection](installation.md#3-verify-the-connection) for full text and JSON examples, permission limits, and common finding remedies.
 
@@ -194,7 +194,19 @@ In Workers Logs, `publication_preparation_failed` and `publication_failed` inclu
 
 Direct edits and dry runs check Worker support before fetching the target. For `unsupported_worker`, check the management URL and match the CLI and Workers to the installation. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `podaerie operation recover-local` first.
 
-For a late reservation, check the Show first, then use `podaerie check --show <show> --delivery` and inspect the target feed entry. That probe checks only one audio range.
+For a late reservation or missing Episode, check the Show first, then run targeted delivery diagnostics for that Episode:
+
+```sh
+podaerie check --delivery --episode <episode>
+podaerie check --delivery --show <show> --episode <episode> --json
+```
+
+Omit `--show` when the workspace contains exactly one local Show; specify `--show <show>` when zero or multiple local Shows exist. Targeted delivery checks separate five read-only stages (`episode`, `feed`, `enclosure`, `audio_head`, and `audio_range`) without sending management credentials to public URLs or following redirects:
+
+- **`feed` / `enclosure` failures** (unavailable or invalid RSS, missing GUID, mismatched enclosure URL, or no advertised audio path) stop before requesting unverified audio and exit nonzero.
+- **`audio_head` / `audio_range` failures** preserve earlier `feed` and `enclosure` pass results so you can see whether the feed updated while audio delivery failed.
+- **Temporary propagation delays** — Right after publication or an audio format replacement, cached feeds or in-flight updates can cause temporary mismatches; wait briefly and rerun the command before triggering recovery.
+- **Scope of range probes** — Verifying HTTP `206` with `Range: bytes=0-0` and a positive total `Content-Range` confirms range headers and reachability only; it cannot establish full audio playback.
 
 ## Withdrawal and recovery
 

@@ -28,6 +28,52 @@ export function inspectFeedEpisode(xml: string, guid: string, audioUrl?: string)
     (audioUrl === undefined || element(item.enclosure)["@_url"] === audioUrl));
 }
 
+export type TargetFeedInspection =
+  | { status: "matched"; item_count: number }
+  | { status: "episode_not_in_feed"; item_count: number }
+  | { status: "enclosure_mismatch"; item_count: number; has_enclosure: boolean; duplicate_guid: boolean };
+
+export function inspectTargetFeedEpisode(xml: string, guid: string, expectedAudioUrl: string): TargetFeedInspection {
+  if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) throw Error("Invalid RSS XML");
+  const document = new XMLParser({
+    ignoreAttributes: false,
+    parseTagValue: false,
+    trimValues: false,
+    processEntities: true,
+    htmlEntities: true,
+  }).parse(xml);
+  if (
+    !document ||
+    typeof document !== "object" ||
+    !document.rss ||
+    typeof document.rss !== "object" ||
+    Array.isArray(document.rss) ||
+    document.rss.channel === undefined ||
+    Array.isArray(document.rss.channel)
+  ) {
+    throw Error("Invalid RSS XML");
+  }
+  const channel = element(document.rss.channel);
+  const items = many(channel.item);
+  const matchingGuid = items.filter(item => raw(item.guid) === guid);
+  if (matchingGuid.length === 0) {
+    return { status: "episode_not_in_feed", item_count: items.length };
+  }
+  if (matchingGuid.length === 1 && element(matchingGuid[0]!.enclosure)["@_url"] === expectedAudioUrl) {
+    return { status: "matched", item_count: items.length };
+  }
+  const has_enclosure = matchingGuid.some(item => {
+    const url = element(item.enclosure)["@_url"];
+    return typeof url === "string" && url.length > 0;
+  });
+  return {
+    status: "enclosure_mismatch",
+    item_count: items.length,
+    has_enclosure,
+    duplicate_guid: matchingGuid.length > 1,
+  };
+}
+
 function flag(value: unknown, field: string, warnings: string[]) {
   if (value === undefined) return;
   switch (text(value)?.toLowerCase()) {

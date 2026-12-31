@@ -65,7 +65,8 @@ podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-
 
 - `podaerie doctor [--json]` — 番組がまだない環境や `cf` 未導入の端末でも、ローカル設定・プロファイル認証情報・管理 API 互換性・R2 管理バケットの一覧取得（`ListObjectsV2`）を読み取り専用で診断します。
 - `podaerie status [--show <show-id>] [--local] [--json]` — 記録済みのエピソード件数、番組の公開停止・リストア保留・取り下げ状況、ローカル TOML の変更、保留中の操作 ID、直近の次回公開予定時刻（ISO 8601 UTC、例: `2030-01-03T10:00:00.000Z (UTC)`）をまとめて確認します。
-- `podaerie check --show <show-id> --delivery [--json]` — メタデータ検証と公開フィード・音源の実際の到達確認を行います（記録済みの公開状態は現在の配信到達性を保証しません）。
+- `podaerie check --show <show-id> --delivery [--json]` — メタデータ検証と公開フィード・サンプル音源 1 件の実際の到達確認を行います（記録済みの公開状態は現在の配信到達性を保証しません）。
+- `podaerie check --delivery --episode <episode-id> [--show <show-id>] [--json]` — 特定のエピソードについて、公開 RSS 内の GUID・enclosure URL の一致、音源の `HEAD`、および `bytes=0-0` の Range 応答を段階別に確認します（番組が 1 件だけのワークスペースでは `--show` を省略できます。なお、Range 確認だけでは全編の再生可否は保証されません）。
 
 プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。
 
