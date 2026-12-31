@@ -1,3 +1,4 @@
+import { workspaceGuide } from "../src/agents";
 import { largeArchive } from "./live-recovery";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -57,6 +58,7 @@ async function exercise(run: Installation, mode: string) {
     "Expected management HTTP 401",
   );
   await cli(["init"]);
+  requireResult((await readFile(join(cwd, "AGENTS.md"), "utf8")) === workspaceGuide, "Unexpected workspace guide");
   for (const [key, value] of Object.entries({
     management_url: run.managementUrl,
     account_id: process.env.CLOUDFLARE_ACCOUNT_ID!,

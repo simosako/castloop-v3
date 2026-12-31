@@ -139,6 +139,30 @@ podaerie episode upload-cover s-abcdefgh e-abcdefgh guest.png
 
 番組の設定に戻すには、`episode update` に `--clear-author` または `--clear-artwork` を指定します。競合したら手元の編集を別に保存し、`pull` で取得した内容と比較してから再試行してください。[運用ガイド（英語）](operations.md#episode-credits-and-images)では更新前に競合を検知する方法を説明しています。
 
+## AGENTS.md のカスタマイズ
+
+`podaerie init` または `podaerie setup` での新規構築時に、`.podaerie/` と同じ階層に `AGENTS.md` がなければ作成されます。既存の作業フォルダーでは、再初期化せずに以下の例をコピーするか、必要な部分を既存の指示に追記してください。番組ごとの編集ルールや承認手順も追加できます。エージェントがファイルを読み込まない場合は、依頼時にスキル名を指定してください。スキルのインストールは任意です。
+
+```markdown
+# PodAerie administrator workspace
+
+Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
+Use the CLI for changes. Do not edit `.podaerie/` internals.
+
+- Preview changes with `--dry-run` where supported.
+- Obtain explicit administrator approval before publishing, scheduling or deleting content.
+- Keep credentials out of chat, logs and version control.
+
+## Optional skills
+
+The administrator can install skills separately with `npx skills add simosako/podaerie`.
+
+- `podaerie-setup` for Cloudflare deployment and Worker updates
+- `podaerie-onboarding` for the first Show and Episode
+- `podaerie-migrate` for RSS import and host transfer
+- `podaerie` for routine operations, schedules and recovery
+```
+
 ## 次に読むもの
 
 - 次の回を追加するには `podaerie episode create`（または `podaerie episode new <show-id>`）を実行します。
