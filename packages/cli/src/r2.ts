@@ -7,7 +7,7 @@ import { audioFilename, type AudioMime, reservedShowKey, showIdPattern, type Obj
 
 export interface R2Connection { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string; endpoint?: string }
 
-export function createR2Client(config: R2Connection): S3Client {
+export function createR2Client(config: R2Connection, options: { maxAttempts?: number } = {}): S3Client {
   if (!/^[a-f0-9]{32}$/.test(config.accountId)) throw new Error("Invalid Cloudflare account ID");
   if (!config.bucket || !config.accessKeyId || !config.secretAccessKey) throw new Error("R2 bucket and credentials are required");
   const endpoint = new URL(config.endpoint ?? `https://${config.accountId}.r2.cloudflarestorage.com`);
@@ -15,7 +15,7 @@ export function createR2Client(config: R2Connection): S3Client {
     (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)))) {
     throw new Error("R2 endpoint must be an HTTPS origin or local HTTP origin");
   }
-  return new S3Client({ endpoint: endpoint.origin, region: "auto", forcePathStyle: true, maxAttempts: 3,
+  return new S3Client({ endpoint: endpoint.origin, region: "auto", forcePathStyle: true, maxAttempts: options.maxAttempts ?? 3,
     credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
     requestChecksumCalculation: "WHEN_REQUIRED", responseChecksumValidation: "WHEN_REQUIRED" });
 }
@@ -183,4 +183,117 @@ export async function deleteClaimedR2Object(client: S3Client, bucket: string, re
     throw error;
   }
   await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: ref.key }));
+}
+
+export type R2BucketProbeResult =
+  | { status: "ok" }
+  | { status: "bucket_not_found" }
+  | { status: "auth_failed" }
+  | { status: "access_denied" }
+  | { status: "timeout" }
+  | { status: "unreachable" }
+  | { status: "service_error"; http_status: number }
+  | { status: "probe_failed" };
+
+export interface R2ProbeOptions {
+  timeoutMs?: number;
+  maxAttempts?: number;
+  client?: Pick<S3Client, "send" | "destroy">;
+}
+
+const DEFAULT_R2_PROBE_TIMEOUT_MS = 10_000;
+const R2_AUTH_ERROR_CODES = new Set([
+  "InvalidAccessKeyId",
+  "SignatureDoesNotMatch",
+  "ExpiredToken",
+  "InvalidToken",
+  "AuthorizationHeaderMalformed",
+]);
+const R2_NETWORK_ERRNO_CODES = new Set([
+  "ENOTFOUND",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "CERT_HAS_EXPIRED",
+]);
+
+function classifyR2ProbeError(error: unknown, aborted: boolean): R2BucketProbeResult {
+  if (aborted) return { status: "timeout" };
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+    return { status: "timeout" };
+  }
+  const obj = (error && typeof error === "object" ? error : {}) as {
+    name?: unknown;
+    Code?: unknown;
+    code?: unknown;
+    cause?: { code?: unknown; name?: unknown };
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  const httpStatus =
+    typeof obj.$metadata?.httpStatusCode === "number" &&
+    Number.isInteger(obj.$metadata.httpStatusCode) &&
+    obj.$metadata.httpStatusCode >= 100 &&
+    obj.$metadata.httpStatusCode <= 599
+      ? obj.$metadata.httpStatusCode
+      : null;
+  const s3Code = typeof obj.Code === "string" ? obj.Code : typeof obj.name === "string" ? obj.name : "";
+  const errno =
+    typeof obj.code === "string"
+      ? obj.code
+      : typeof obj.cause?.code === "string"
+        ? obj.cause.code
+        : "";
+
+  if (s3Code === "NoSuchBucket" || httpStatus === 404) {
+    return { status: "bucket_not_found" };
+  }
+  if (R2_AUTH_ERROR_CODES.has(s3Code) || httpStatus === 401) {
+    return { status: "auth_failed" };
+  }
+  if (s3Code === "AccessDenied" || httpStatus === 403) {
+    return { status: "access_denied" };
+  }
+  if (httpStatus !== null && httpStatus >= 500 && httpStatus <= 599) {
+    return { status: "service_error", http_status: httpStatus };
+  }
+  if (errno === "ETIMEDOUT") {
+    return { status: "timeout" };
+  }
+  if (
+    R2_NETWORK_ERRNO_CODES.has(errno) ||
+    (error instanceof TypeError && /fetch failed/i.test(error.message))
+  ) {
+    return { status: "unreachable" };
+  }
+  return { status: "probe_failed" };
+}
+
+/** Read-only bounded listing probe (ListObjectsV2, MaxKeys=1) ignoring all returned keys. */
+export async function probeR2ManagementBucket(
+  config: R2Connection,
+  options: R2ProbeOptions = {},
+): Promise<R2BucketProbeResult> {
+  const ownedClient = !options.client;
+  const client = options.client ?? createR2Client(config, { maxAttempts: options.maxAttempts ?? 2 });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_R2_PROBE_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    await client.send(
+      new ListObjectsV2Command({ Bucket: config.bucket, MaxKeys: 1 }),
+      { abortSignal: controller.signal },
+    );
+    return { status: "ok" };
+  } catch (error) {
+    return classifyR2ProbeError(error, controller.signal.aborted);
+  } finally {
+    clearTimeout(timer);
+    if (ownedClient) client.destroy();
+  }
 }

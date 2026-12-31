@@ -336,6 +336,140 @@ export async function requireGuards(origin: string, token: string, show = "s-000
   if (!capabilitiesV4Schema.safeParse(result).success) throw unsupportedWorker();
 }
 
+export type ManagementCapabilitiesProbeResult =
+  | { status: "ok"; protocol_version: typeof MANAGEMENT_PROTOCOL }
+  | { status: "auth_failed"; http_status: 401 }
+  | { status: "forbidden"; http_status: 403 }
+  | { status: "redirect"; http_status: number | null }
+  | { status: "capabilities_missing"; http_status: 404 }
+  | { status: "protocol_mismatch"; observed_protocol: number; expected_protocol: typeof MANAGEMENT_PROTOCOL }
+  | { status: "malformed_response"; http_status: 200 }
+  | { status: "server_error"; http_status: number }
+  | { status: "request_failed"; http_status: number }
+  | { status: "timeout" }
+  | { status: "unreachable" };
+
+export interface ManagementProbeOptions {
+  timeoutMs?: number;
+  transport?: (url: URL, options: RequestInit) => Promise<Response>;
+}
+
+const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 10_000;
+const MAX_CAPABILITIES_BYTES = 64 * 1024;
+
+function isRedirectError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const cause = (error as { cause?: unknown }).cause;
+  const text = `${error.message} ${cause instanceof Error ? cause.message : ""}`;
+  return /redirect/i.test(text);
+}
+
+/** Bounded read-only management capabilities probe that preserves HTTP status before parsing. */
+export async function probeManagementCapabilities(
+  origin: string,
+  token: string,
+  options: ManagementProbeOptions = {},
+): Promise<ManagementCapabilitiesProbeResult> {
+  const base = new URL(origin);
+  if (
+    base.username ||
+    base.password ||
+    base.pathname !== "/" ||
+    base.search ||
+    base.hash ||
+    (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)))
+  ) {
+    throw new Error("Management URL must be an HTTPS origin or local HTTP origin");
+  }
+  if (!token || /[\r\n\0]/.test(token)) {
+    throw new Error("Invalid management token");
+  }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_DIAGNOSTIC_TIMEOUT_MS;
+  const transport = options.transport ?? ((url: URL, init: RequestInit) => fetch(url, init));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    let response: Response;
+    try {
+      response = await transport(new URL("/v1/capabilities", base), {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "PodAerie-Protocol": String(MANAGEMENT_PROTOCOL),
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) {
+        return { status: "timeout" };
+      }
+      if (isRedirectError(error)) {
+        return { status: "redirect", http_status: null };
+      }
+      return { status: "unreachable" };
+    }
+
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status <= 399)) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "redirect", http_status: response.status >= 300 && response.status <= 399 ? response.status : null };
+    }
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "auth_failed", http_status: 401 };
+    }
+    if (response.status === 403) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "forbidden", http_status: 403 };
+    }
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "capabilities_missing", http_status: 404 };
+    }
+    if (response.status >= 500 && response.status <= 599) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "server_error", http_status: response.status };
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      return { status: "request_failed", http_status: response.status };
+    }
+
+    let raw: unknown;
+    try {
+      raw = await boundedJson(response, MAX_CAPABILITIES_BYTES);
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) {
+        return { status: "timeout" };
+      }
+      return { status: "malformed_response", http_status: 200 };
+    }
+
+    if (capabilitiesV4Schema.safeParse(raw).success) {
+      return { status: "ok", protocol_version: MANAGEMENT_PROTOCOL };
+    }
+    if (
+      raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      typeof (raw as Record<string, unknown>).protocol_version === "number" &&
+      Number.isSafeInteger((raw as Record<string, unknown>).protocol_version) &&
+      (raw as Record<string, unknown>).protocol_version !== MANAGEMENT_PROTOCOL
+    ) {
+      return {
+        status: "protocol_mismatch",
+        observed_protocol: (raw as Record<string, unknown>).protocol_version as number,
+        expected_protocol: MANAGEMENT_PROTOCOL,
+      };
+    }
+    return { status: "malformed_response", http_status: 200 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function detail(origin: string, token: string, show: string, episode?: string) {
   const result = episode ? episodeInfoSchema.parse(await managementRequest(origin, token, show, "episodes/" + episode))
     : showInfoSchema.parse(await managementRequest(origin, token, show, "info"));

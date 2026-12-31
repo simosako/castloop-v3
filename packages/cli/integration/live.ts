@@ -72,6 +72,25 @@ async function exercise(run: Installation, mode: string) {
     return json(["show", "list"]);
   });
   requireResult(!list.incomplete && list.shows.length === 0, "Expected empty installation");
+  const doctorBeforeShow = await json(["doctor"]);
+  requireResult(
+    doctorBeforeShow.version === 1 &&
+      doctorBeforeShow.command === "doctor" &&
+      doctorBeforeShow.exit_code === 0 &&
+      doctorBeforeShow.issues.length === 0 &&
+      doctorBeforeShow.data.checks.find((c: { id: string }) => c.id === "management_api")?.status === "pass" &&
+      doctorBeforeShow.data.checks.find((c: { id: string }) => c.id === "management_api")?.details?.protocol_version === 4 &&
+      doctorBeforeShow.data.checks.find((c: { id: string }) => c.id === "r2_management_bucket")?.status === "pass" &&
+      doctorBeforeShow.data.checks.find((c: { id: string }) => c.id === "r2_management_bucket")?.details?.upload_verified === false,
+    "Expected healthy doctor report before Show creation",
+  );
+  const doctorText = await cli(["doctor"]);
+  requireResult(
+    doctorText.includes("[PASS] management_api") &&
+      doctorText.includes("[PASS] r2_management_bucket") &&
+      !doctorText.includes(run.admin),
+    "Expected healthy secret-free doctor text output before Show creation",
+  );
   const emptyStatus = await json(["status"]);
   requireResult(
     emptyStatus.data.empty === true && emptyStatus.data.shows.length === 0 && emptyStatus.data.remote.state === "complete",

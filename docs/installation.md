@@ -13,10 +13,19 @@ PodAerie (formerly Castloop) is under active development. The deployment and pub
 You need:
 
 - A Cloudflare account with Workers, a registered `workers.dev` subdomain, R2 enabled, and permission to create Workers and R2 buckets. The account owner must enable any required billing or service terms. Usage beyond applicable free allowances may incur charges.
-- [Node.js](https://nodejs.org/) `>=22.23.0` (Node 22 LTS or Node 24 LTS) with `npm`. No Git checkout, Bun, Wrangler, Python, or curl is required.
+- [Node.js](https://nodejs.org/) `>=22.23.0` (Node 22 LTS or Node 24 LTS) with `npm`. No Git checkout, Bun, Wrangler, Python, or curl is required. Verify your active runtime before installing:
+  ```sh
+  node -v
+  npm -v
+  ```
 - When you are ready to publish a Show: an MP3, M4A (AAC) or ADTS AAC file and a square RGB JPEG or PNG cover, 1400–3000 pixels per side, without transparency. Use material you are allowed to publish.
 
 Keep credentials out of Git, command arguments, and shared terminals. Back up the administrator token and R2 credentials securely.
+
+### Startup troubleshooting and when `cf` is needed
+
+- **CLI fails to start or prints a syntax/module error**: `podaerie doctor` can only run after Node.js starts the CLI. Check `node -v` first and ensure a supported version (`>=22.23.0`) is first on `PATH`, then confirm `podaerie --version` runs cleanly. If `podaerie` is not found after `npm install -g podaerie`, check `npm prefix -g` and ensure its `bin` directory is on `PATH`.
+- **When `cf` is needed**: `cf` (`npm install -g cf`) is required **only** for provisioning and redeploying Workers with `podaerie setup` (including `podaerie setup --update`). Day-to-day commands (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, `recover`, `restore`, `cleanup`) never invoke `cf` and work on a second machine without `cf` installed.
 
 ## 1. Install `cf` and `podaerie`
 
@@ -81,15 +90,101 @@ podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
 
 ## 3. Verify the connection
 
-Move into your workspace and check connectivity:
+Move into your workspace and run the read-only environment check before creating a Show:
 
 ```sh
 cd ~/podaerie-workspace
+podaerie doctor
+podaerie doctor --json
+```
+
+Example text output on a healthy workspace:
+
+```text
+PodAerie doctor — OK (5 passed)
+Runtime: PodAerie CLI 0.7.2, Node.js v24.24.0 (requires >=22.23.0)
+Profile: my-podcast (source: config)
+
+[PASS] runtime: PodAerie CLI 0.7.2 on Node.js v24.24.0 (requires >=22.23.0).
+[PASS] workspace_config: Workspace configuration is valid (profile: my-podcast).
+[PASS] credentials: Required credentials are present for profile "my-podcast".
+[PASS] management_api: Management API authenticated and compatible (protocol 4).
+[PASS] r2_management_bucket: Management bucket listing (ListObjectsV2) succeeded (does not verify upload or write permission).
+
+Note: cf is only required for deployment and Worker updates (podaerie setup), not day-to-day CLI operations.
+Note: R2 bucket listing (ListObjectsV2) confirms read-only listing access only; it does not verify upload (PutObject), delete, or delivery-bucket permissions.
+```
+
+Example JSON output (`podaerie doctor --json`):
+
+```json
+{
+  "version": 1,
+  "command": "doctor",
+  "data": {
+    "runtime": {
+      "cli_version": "0.7.2",
+      "node_version": "v24.24.0",
+      "required_node": ">=22.23.0",
+      "supported": true
+    },
+    "workspace": {
+      "initialized": true,
+      "config_valid": true,
+      "profile": "my-podcast",
+      "profile_source": "config",
+      "management_url_configured": true,
+      "r2_configured": true
+    },
+    "credentials": {
+      "file_status": "ok",
+      "admin_token": { "present": true, "source": "profile" },
+      "r2_access_key_id": { "present": true, "source": "profile" },
+      "r2_secret_access_key": { "present": true, "source": "profile" }
+    },
+    "checks": [
+      { "id": "runtime", "target": "runtime", "status": "pass", "summary": "PodAerie CLI 0.7.2 on Node.js v24.24.0 (requires >=22.23.0)." },
+      { "id": "workspace_config", "target": ".podaerie/config.toml", "status": "pass", "summary": "Workspace configuration is valid (profile: my-podcast)." },
+      { "id": "credentials", "target": "credentials", "status": "pass", "summary": "Required credentials are present for profile \"my-podcast\"." },
+      { "id": "management_api", "target": "management_api", "status": "pass", "summary": "Management API authenticated and compatible (protocol 4)." },
+      { "id": "r2_management_bucket", "target": "r2_management_bucket", "status": "pass", "summary": "Management bucket listing (ListObjectsV2) succeeded (does not verify upload or write permission)." }
+    ],
+    "notes": [
+      "cf is only required for deployment and Worker updates (podaerie setup), not day-to-day CLI operations.",
+      "R2 bucket listing (ListObjectsV2) confirms read-only listing access only; it does not verify upload (PutObject), delete, or delivery-bucket permissions."
+    ]
+  },
+  "issues": [],
+  "next_action": null,
+  "exit_code": 0
+}
+```
+
+### Exit codes, diagnostic limits, and safe remedies
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | All required local, management API, and R2 listing checks passed. |
+| `1` | One or more checks failed or were skipped due to missing prerequisites. Successful independent checks remain visible. |
+| `2` | Invalid command invocation (for example an unknown option); exits before attempting remote checks. |
+
+- **Diagnostic limits**: `podaerie doctor` is strictly read-only. It never creates or edits workspace files, never runs `cf`, never prints secrets or object keys, and probes R2 using a single `ListObjectsV2` (`MaxKeys=1`) request only—passing does **not** verify upload (`PutObject`), delete, or delivery-bucket permissions.
+- **Common findings and safe next checks**:
+  - `workspace_not_initialized`: change into the directory containing `.podaerie/config.toml`, or run `podaerie init` / `podaerie setup`.
+  - `r2_credentials_missing` / `admin_token_missing`: run `podaerie auth list` to confirm the active profile (named profiles do not borrow keys from legacy or other profiles), check for empty `PODAERIE_*` env vars, and set missing values with `podaerie auth set <name>`.
+  - `management_auth_failed` (HTTP 401): verify the active profile and update `admin_token` with `podaerie auth set admin_token`.
+  - `management_capabilities_missing` (HTTP 404): verify `management_url`; brand-new `workers.dev` routes can briefly return `404` for 30–60 seconds while propagating.
+  - `management_protocol_mismatch`: align CLI and Worker versions (`npm install -g podaerie@latest` and `podaerie setup --update`).
+  - `r2_access_denied`: verify the R2 API token's bucket scope and read/list permission for `management_bucket`.
+
+You can also confirm remote Show listing:
+
+```sh
 podaerie auth list --json
 podaerie show list --json
 ```
 
-On a new installation expect `"shows":[]`, `"issues":[]`, and `"exit_code":0`. Brand-new `workers.dev` routes can briefly return HTTP `404` for up to ~30–60 seconds while Cloudflare propagates the initial Worker deployment; if an immediate `podaerie show list` or `podaerie check --delivery` returns `404`, wait briefly and retry.
+On a new installation expect `"shows":[]`, `"issues":[]`, and `"exit_code":0`.
 
 ## Updating PodAerie and Workers
 
@@ -109,11 +204,12 @@ podaerie setup --update --workspace ~/podaerie-workspace
 
 ## Managing from another computer
 
-Day-to-day CLI operations (`show`, `episode`, `pull`, `push`, `check`, `import`, etc.) do **not** require `cf`. On a second computer:
+Day-to-day CLI operations (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, etc.) do **not** require `cf`. On a second computer:
 
-1. Install Node.js `>=22.23.0` and run `npm install -g podaerie`.
+1. Install Node.js `>=22.23.0` (`node -v`) and run `npm install -g podaerie`.
 2. Copy your non-secret workspace config (`.podaerie/config.toml`) into a workspace directory and configure the matching credentials in `~/.config/podaerie/credentials.toml` (or via `podaerie auth set` / `PODAERIE_*` environment variables; see [workspace and credentials](operations.md#workspace-and-credentials)).
-3. Run `podaerie pull` inside that workspace to download editable TOML metadata.
+3. Run `podaerie doctor` inside that workspace to verify configuration, credentials, management compatibility, and R2 listing access before creating or pulling any Show.
+4. Run `podaerie pull` to download editable TOML metadata.
 
 ## Next steps
 
