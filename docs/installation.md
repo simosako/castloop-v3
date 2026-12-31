@@ -37,6 +37,23 @@ cf auth login
 
 Alternatively, export `CLOUDFLARE_API_TOKEN` (see [required Cloudflare permissions](deployment.md#cloudflare-api-tokens)).
 
+## AI agent skills
+
+From your project directory, install skills for Claude Code, Codex, Gemini CLI, Cursor, or another compatible agent without cloning PodAerie.
+
+```sh
+npx skills add simosako/podaerie
+```
+
+Append `-g` to install across projects or `--skill podaerie-setup` to install only the setup skill.
+
+- [`podaerie-setup`](../skills/podaerie-setup/SKILL.md) — Deploy or update Workers
+- [`podaerie-onboarding`](../skills/podaerie-onboarding/SKILL.md) — Create a Show and publish its first Episode
+- [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
+- [`podaerie`](../skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
+
+Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
+
 ## 2. Preview and run `podaerie setup`
 
 `podaerie setup` provisions private R2 buckets (`r2.dev` verified disabled + 7-day incomplete-multipart lifecycle rule), creates least-privilege R2 S3 credentials, deploys the three Workers in dependency order (`placeholder -> copier -> management -> delivery`), verifies `401`/`200` authentication, and initializes your local CLI workspace and credential profile in one command.

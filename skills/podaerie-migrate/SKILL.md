@@ -5,7 +5,7 @@ description: Guide offline RSS import, warning triage, resumable media upload, f
 
 # Import and migrate a podcast with PodAerie
 
-Use this skill to import an existing podcast RSS feed into PodAerie, verify feed/media parity, and coordinate host transfer (you can invoke `podaerie` or its shorthand alias `podae`). Keep the old podcast host active until the new PodAerie feed is verified in a podcast app. See [migration-and-restore](../../docs/migration-and-restore.md) and [podaerie](../podaerie/SKILL.md) for detailed command semantics.
+Use this skill to import an existing podcast RSS feed into PodAerie, verify feed/media parity, and coordinate host transfer (you can invoke `podaerie` or its shorthand alias `podae`). Keep the old podcast host active until the new PodAerie feed is verified in a podcast app. See [migration-and-restore](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md) and `podaerie` for detailed command semantics.
 
 ## Prerequisites
 
@@ -44,7 +44,7 @@ podaerie check --local --json
 ```
 
 1. Read both `summary` counts and individual `issues`.
-2. Separate **informational warnings** (normalized tags, stripped unsupported elements, `author_email_removed`) from **blocking errors** (missing required Show/Episode fields, invalid Apple category against [apple-categories.json](../../packages/domain/src/apple-categories.json), unsupported audio formats, invalid cover images).
+2. Separate **informational warnings** (normalized tags, stripped unsupported elements, `author_email_removed`) from **blocking errors** (missing required Show/Episode fields, invalid Apple category against [apple-categories.json](references/apple-categories.json), unsupported audio formats, invalid cover images).
 3. Media validation failures include tailored `ffmpeg`/`magick` hints referencing the saved `cover.original` / `audio.original` path.
 4. When explaining `author_email_removed`, summarize the count and meaning **without quoting or printing any private email addresses**.
 5. **Confirmation gate**: present a concise summary of warnings, blocking errors, and proposed TOML fixes (or media conversion commands) and obtain explicit user approval before modifying files.
@@ -90,7 +90,7 @@ podaerie check --local --json
    - Enclosure MIME type and byte lengths (`enclosures`)
    - HTTP `206` Range probe results (`range_probes`)
 2. Also confirm live delivery with `podaerie check --show <show-id> --delivery --json` and share `feed_url`.
-3. Only after the user confirms playback in a podcast app, guide them to configure the redirect on the old host (or, if moving to a custom domain on PodAerie first, follow [delivery-domains](../../docs/delivery-domains.md) and [custom-domain migration](../../docs/migration-and-restore.md#custom-domain-migration)).
+3. Only after the user confirms playback in a podcast app, guide them to configure the redirect on the old host (or, if moving to a custom domain on PodAerie first, follow [delivery-domains](https://github.com/simosako/podaerie/blob/main/docs/delivery-domains.md) and [custom-domain migration](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md#custom-domain-migration)).
 
 ### 6. Outgoing host transfer (moving away from PodAerie)
 
@@ -100,7 +100,7 @@ podaerie check --local --json
    ```
 2. Review drafts and resolve scheduled Episodes before starting a redirect.
 3. **Confirmation gate**: obtain explicit approval for each transition (`start`, `cancel`, `finish`), confirming exact destination URLs and retired URLs.
-4. Keep the Show read-only and preserve media during forwarding; only retry a pending transition; pull the stopped Show after `finish` before any edits. See [podaerie](../podaerie/SKILL.md) and [host transfer](../../docs/migration-and-restore.md#move-to-another-podcast-host).
+4. Keep the Show read-only and preserve media during forwarding; only retry a pending transition; pull the stopped Show after `finish` before any edits. See `podaerie` and [host transfer](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md#move-to-another-podcast-host).
 
 ## Secret hygiene
 

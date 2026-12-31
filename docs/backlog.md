@@ -18,9 +18,12 @@ The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-mana
 
 Priorities to evaluate next for PodAerie after [v0.7.0](release-notes.md#podaerie-v070):
 
-- **Simplified AI agent skills distribution**: make `skills/podaerie*` self-contained without repository-relative links (such as `../../docs/...` and `../../packages/domain/src/apple-categories.json`), and support frictionless installation across AI coding tools (for example via `npx skills add simosako/podaerie` and/or complementary distribution options).
 - **Cross-platform and multi-machine dogfooding**: validate fresh `npm install -g cf podaerie` + `podaerie setup` (both `workers.dev` and `--custom-domain`), second-machine day-2 operation (`npm install -g podaerie` without `cf`), and macOS/Windows CLI execution.
 - **Future podcast features (unscheduled)**: consider Podcasting 2.0 extensions (chapters, transcripts, funding, person tags) or additional operational UX improvements based on real-world usage.
+
+## Completed: Standalone AI agent skills
+
+All four lifecycle skills can be installed with `npx skills add simosako/podaerie` and updated with `npx skills update`. Onboarding and migration include the Apple Podcasts category list. See the [installation guide](installation.md#ai-agent-skills).
 
 ## Completed: Node.js migration, npm distribution and PodAerie rebrand (v0.7.0–v0.7.1)
 
