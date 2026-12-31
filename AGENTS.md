@@ -8,7 +8,21 @@ Historical records—including older design docs (such as `docs/designs/castloop
 
 Design for one administrator running a lightweight podcast service on Cloudflare's free tier. Favor practical, maintainable solutions. Allow temporary inconsistencies when retrying from the beginning can restore the intended state. Avoid complex safeguards for unlikely combinations of failures.
 
-- Normally run one design review and one post-implementation EGM drift report per feature. After fixes, test the affected behavior. Repeat a full review only for a material change in scope or risk, or at the user's request.
+### Choosing a workflow
+
+- For documentation, development guidance, internal refactors and fixes that restore specified behavior, use a focused diff and relevant checks. An OpenSpec change is optional.
+- Use OpenSpec for new features and changes to observable behavior. Agree on the proposal and acceptance scenarios before implementation, track work in tasks, verify the scenarios and archive the change after verification.
+- Choose review depth by the consequences of failure. For routine changes, review the diff and test the affected behavior. Use an EGM design review when trade-offs or cross-component interactions warrant it.
+- For changes that could lose data, expose credentials, publish unintentionally or make recovery difficult, run one EGM design review before implementation and one EGM drift report afterward, even for a small fix. Review the same OpenSpec artifacts or applicable approved design. Use EGM brainstorming when major architectural alternatives remain open.
+- After fixes, retest affected behavior. Repeat a full review only for a material change in scope or risk, or at the user's request.
+
+### Specification ownership
+
+- Use current requirements in `openspec/specs/` for behavior they cover. For uncovered behavior and architectural constraints, follow the approved designs listed below in their documented order of precedence. A proposal describes pending changes until archived.
+- When changing an existing design decision, identify the superseded rule in the change and update the affected design or link to the replacement requirement. Resolve unexplained conflicts with the maintainer before implementing disputed behavior. Keep historical reviews and archives intact.
+
+### Release decisions
+
 - Triage findings by likelihood, user impact, recoverability and cost of repair. EGM severity alone does not set release priority.
 - P0 covers data loss, credential exposure and unintended publication. P1 covers broken core workflows in ordinary use or failures that are difficult to recover from. Resolve both before release.
 - Defer recoverable edge cases (P2) to the [backlog](docs/backlog.md). Accept minor inconveniences or wording differences (P3), or clarify the documentation. Revisit deferred work when usage or evidence changes its priority.
