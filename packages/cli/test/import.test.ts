@@ -61,6 +61,7 @@ test("offline retry reuses the snapshot, verified media and generated identities
     const retry = await prepareImport(root, source, zone, request);
     expect(retry.issues.filter(i => i.severity === "error")).toEqual([]);
     expect(retry.exit_code).toBe(0);
+    expect(await readdir(root)).not.toContain("AGENTS.md");
     expect(calls).toEqual(["https://example.org/audio2"]);
     expect(retry.plan.items[0]).toEqual(one);
     expect(retry.plan.items[1].audio!.path).toMatch(/\/audio\.m4a$/);

@@ -62,6 +62,8 @@ podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-
 
 ## AI エージェント用スキル
 
+`podaerie init` または `podaerie setup` での新規構築時に、作業フォルダー直下に `AGENTS.md` を作成します。既存の指示は上書きしません。[カスタマイズ方法](docs/getting-started_ja.md#agentsmd-のカスタマイズ)も参照してください。スキルは任意で、別途インストールします。
+
 Claude Code、Codex、Gemini CLI、Cursor などで使うスキルは、リポジトリをクローンせずにプロジェクトに追加できます。
 
 ```sh

@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import * as agents from "../../packages/cli/src/agents";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig, readSecrets, setSecret } from "../../packages/cli/src/config";
@@ -861,13 +862,14 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
 
     expect(code).toBe(0);
+    expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
     expect(logs.join("\n")).toContain("dry-run");
     expect(logs.join("\n")).toContain("my-pod-m (management)");
     expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create") || c.includes("replace"))).toBe(false);
     await expect(readInstallationManifest(workspace)).resolves.toBeNull();
   });
 
-  test("create mode provisions resources, writes CLI-compatible config/credentials, and leaks zero secrets", async () => {
+  test.for(["fresh", "existing", "failure"])("create mode provisions resources without leaking secrets (%s guide)", async (scenario, { onTestFinished }) => {
     const tmp = await makeTempDir();
     const workspace = join(tmp, "ws");
     const xdg = join(tmp, "xdg");
@@ -875,6 +877,16 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     const logs: string[] = [];
     const errors: string[] = [];
     const generatedAdmin = "a".repeat(64);
+    const guidePath = join(workspace, "AGENTS.md");
+    const originalWrite = agents.writeWorkspaceGuide;
+    const writer = vi.spyOn(agents, "writeWorkspaceGuide");
+    onTestFinished(() => { writer.mockRestore(); });
+    if (scenario === "existing") {
+      await mkdir(workspace);
+      await writeFile(guidePath, "custom");
+    } else if (scenario === "failure") {
+      writer.mockImplementationOnce((root, warn) => originalWrite(join(root, "secret-path"), warn));
+    }
     const expectedCliSecret = deriveR2SecretAccessKey("cli-raw-token-value-xyz");
 
     const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -894,7 +906,16 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       generateAdminToken: () => generatedAdmin,
     });
 
-    expect(errors).toEqual([]);
+    expect(writer).toHaveBeenCalledExactlyOnceWith(workspace, expect.any(Function));
+    const guide = scenario === "failure" ? "" : await readFile(guidePath, "utf8");
+    if (scenario === "failure") {
+      expect(errors).toEqual([expect.stringContaining("AGENTS.md")]);
+      expect(errors[0]).not.toContain("secret-path");
+      expect(logs.join("\n")).not.toContain("AGENTS.md");
+    } else {
+      expect(errors).toEqual([]);
+      expect(guide).toBe(scenario === "existing" ? "custom" : agents.workspaceGuide);
+    }
     expect(code).toBe(0);
     expect(mock.deployedRoles.map((d) => d.role)).toEqual(["placeholder", "copier", "management", "delivery"]);
     expect(mock.deployedRoles[1]!.hasSecretsFile).toBe(true);
@@ -926,7 +947,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
 
     // Verify non-secret manifest and zero secret leakage
     const manifestRaw = await readFile(manifestPath(workspace), "utf8");
-    const allOutput = [...logs, ...errors, manifestRaw].join("\n");
+    const allOutput = [...logs, ...errors, manifestRaw, guide].join("\n");
     for (const secret of [generatedAdmin, expectedCliSecret, "cli-raw-token-value-xyz", "copier-raw-token-value-xyz"]) {
       expect(allOutput).not.toContain(secret);
     }
@@ -1056,6 +1077,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       fetchFn: fakeFetch,
     });
 
+    expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
     expect(errors).toEqual([]);
     expect(code).toBe(0);
     expect(mock.deployedRoles.map((d) => d.role)).toEqual(["copier", "management", "delivery"]);

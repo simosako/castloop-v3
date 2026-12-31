@@ -161,6 +161,30 @@ podaerie episode upload-cover s-abcdefgh e-abcdefgh guest.png
 
 Use `episode update` with `--clear-author` or `--clear-artwork` to inherit the corresponding Show value again. If an edit conflicts, save your local work, pull and compare changes before retrying. See [operations](operations.md#episode-credits-and-images) for guarded updates.
 
+## Customize AGENTS.md
+
+`podaerie init` and new deployments with `podaerie setup` create `AGENTS.md` beside `.podaerie/` if absent. For an existing workspace, copy the example below into that file or merge it with your instructions. You can add your editorial checklist and approval process without reinitializing. If your agent ignores this file, name the relevant skill in your request. Installing skills is optional.
+
+```markdown
+# PodAerie administrator workspace
+
+Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
+Use the CLI for changes. Do not edit `.podaerie/` internals.
+
+- Preview changes with `--dry-run` where supported.
+- Obtain explicit administrator approval before publishing, scheduling or deleting content.
+- Keep credentials out of chat, logs and version control.
+
+## Optional skills
+
+The administrator can install skills separately with `npx skills add simosako/podaerie`.
+
+- `podaerie-setup` for Cloudflare deployment and Worker updates
+- `podaerie-onboarding` for the first Show and Episode
+- `podaerie-migrate` for RSS import and host transfer
+- `podaerie` for routine operations, schedules and recovery
+```
+
 ## Next steps
 
 - Add another Episode with `podaerie episode create` (or `podaerie episode new <show-id>`).

@@ -6,6 +6,7 @@ import { Command, CommanderError } from "commander";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@podaerie/domain";
+import { writeWorkspaceGuide } from "./agents";
 import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
 import { credentialsDirectory, feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, resolveDeliveryBase, resolveProfile, setConfigValue, setSecret } from "./config";
 import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
@@ -58,6 +59,7 @@ program.command("setup")
   });
 program.command("init").description("Initialize a local workspace").action(async () => {
   await initWorkspace(process.cwd());
+  await writeWorkspaceGuide(process.cwd());
   console.log("Initialized workspace.");
 });
 const shows = program.command("show").description("Manage shows");

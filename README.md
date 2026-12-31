@@ -62,6 +62,8 @@ Check the UTC time in the preview. Remove `--dry-run` to save.
 
 ## AI agent skills
 
+`podaerie init` and new deployments with `podaerie setup` create `AGENTS.md` in the workspace root and preserve existing instructions. See [how to customize the guide](docs/getting-started.md#customize-agentsmd). Skills are optional and installed separately.
+
 From your project directory, install skills for Claude Code, Codex, Gemini CLI, Cursor, or another compatible agent without cloning PodAerie.
 
 ```sh
