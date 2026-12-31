@@ -16,7 +16,7 @@ The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-mana
 
 ## v0.8.0 — Everyday operations and troubleshooting
 
-Make the CLI useful to administrators with or without an AI agent. All five features below are release goals. Prioritize the two read-only commands. Plan, implement, verify and archive three OpenSpec changes in order, then release them together.
+Completed in [v0.8.0](release-notes.md#podaerie-v080). The following three archived OpenSpec changes cover the five original release goals below.
 
 1. `workspace-status` — workspace summary and pending operation list.
 2. `environment-diagnostics` — environment checks and consistent troubleshooting guidance.

@@ -1,3 +1,16 @@
+# PodAerie v0.8.0
+
+Update with `npm install -g podaerie@latest` and verify that `podaerie --version` prints `0.8.0`. Existing v0.7.2 deployments need no Worker update or data migration.
+
+## What's new
+
+- **Workspace status.** Run `podaerie status` to see Episode counts, upcoming and overdue releases, Show restrictions and unsent local edits. Use `--show <show-id>` to focus on one Show.
+- **Interrupted operations.** Run `podaerie status --local` offline to find pending operation IDs. [Recover an interrupted request](operations.md#when-a-request-is-interrupted) without guessing whether it succeeded.
+- **Environment diagnostics.** Run `podaerie doctor` to check the active profile, management API access, Worker compatibility and R2 listing access without a Show or `cf`. The read-only check cannot confirm write access.
+- **Troubleshooting guidance.** [Diagnostics](operations.md#diagnostics) include finding codes, affected targets and suggested next steps in text and `--json` output.
+- **Episode delivery checks.** Run `podaerie check --delivery --episode <episode-id> --show <show-id>` to match the public RSS item and enclosure, then check audio headers and a one-byte range request. This checks reachability, not full playback.
+- **Workspace instructions.** `podaerie init` and new deployments with `podaerie setup` create a [customizable AGENTS.md](getting-started.md#customize-agentsmd) and preserve existing instructions.
+
 # PodAerie v0.7.2
 
 Patch release for PodAerie `v0.7.x`. Protocol 4, SQLite schema 4, and editable TOML `schema_version = 1` are unchanged; update the CLI with `npm install -g podaerie@latest`.
