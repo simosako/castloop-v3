@@ -53,6 +53,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 作業フォルダーで[下書きに音源を登録](docs/getting-started_ja.md)してから、以下の例を試してください。`<show-id>` と `<episode-id>` は山括弧ごと実際の ID に置き換え、エピソードのタイムゾーンで未来の日時を指定します。
 
 ```sh
+podaerie doctor
 podaerie status
 podaerie status --local
 podaerie show list
@@ -60,7 +61,11 @@ podaerie episode list <show-id> --status scheduled --sort oldest
 podaerie episode schedule <show-id> <episode-id> --at 2030-01-03T10:00:00 --dry-run
 ```
 
-`podaerie status` は記録済みのエピソード件数、番組の公開停止・リストア保留・取り下げ状況、ローカル TOML の変更、保留中の操作 ID、および直近の次回公開予定時刻を ISO 8601 UTC（例: `2030-01-03T10:00:00.000Z (UTC)`）でまとめて表示します。特定の番組だけを確認するには `--show <show-id>`、認証情報やネットワークを使わずに手元の状態と保留レシートを確認するには `--local`、機械可読な出力には `--json` を付けてください。記録済みの公開状態は現在の配信到達性を保証しません。公開フィードと音源の到達確認には `podaerie check --show <show-id> --delivery` を実行してください。
+目的に合わせて確認コマンドを使い分けてください。
+
+- `podaerie doctor [--json]` — 番組がまだない環境や `cf` 未導入の端末でも、ローカル設定・プロファイル認証情報・管理 API 互換性・R2 管理バケットの一覧取得（`ListObjectsV2`）を読み取り専用で診断します。
+- `podaerie status [--show <show-id>] [--local] [--json]` — 記録済みのエピソード件数、番組の公開停止・リストア保留・取り下げ状況、ローカル TOML の変更、保留中の操作 ID、直近の次回公開予定時刻（ISO 8601 UTC、例: `2030-01-03T10:00:00.000Z (UTC)`）をまとめて確認します。
+- `podaerie check --show <show-id> --delivery [--json]` — メタデータ検証と公開フィード・音源の実際の到達確認を行います（記録済みの公開状態は現在の配信到達性を保証しません）。
 
 プレビューに表示される協定世界時（UTC）を確認し、予約を保存するときは `--dry-run` を外します。
 

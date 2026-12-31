@@ -1,6 +1,7 @@
 import { episodeStatusSchema, showIdPattern, type EpisodeStatus } from "@podaerie/domain";
 import { fetchShows, managementRequest, RejectedOperationError, requireGuards } from "./api";
 import { credentialsDirectory, readConfig, readSecrets } from "./config";
+import { buildDiagnosticIssue, classifyManagementErrorForGuidance } from "./diagnostics";
 import { MixedRevisionError, paginateEpisodes } from "./management";
 import { deliveryCheck } from "./operations";
 import {
@@ -130,21 +131,23 @@ function sanitizeRemoteError(error: unknown, path: string, showId?: string): Sta
   }
   if (error instanceof RejectedOperationError) {
     if (error.code === "unsupported_worker") {
+      const guidance = buildDiagnosticIssue("management_protocol_mismatch");
       return {
         code: "unsupported_worker",
         severity: "error",
         path,
         message: "Management Worker version does not match this CLI (protocol 4 required).",
-        next_action: "Verify management_url and update the CLI and Workers to matching versions.",
+        next_action: `${guidance.next_action} Run podaerie doctor to verify environment compatibility.`,
       };
     }
     if (error.status === 401 || error.status === 403) {
+      const guidance = buildDiagnosticIssue(error.status === 401 ? "management_auth_failed" : "management_forbidden");
       return {
         code: "authentication_failed",
         severity: "error",
         path,
-        message: "Management API rejected the configured admin token.",
-        next_action: "Check admin_token and active profile with podaerie auth list.",
+        message: guidance.message,
+        next_action: `${guidance.next_action} Run podaerie doctor to verify credentials and connectivity.`,
       };
     }
     if (error.status === 404) {
@@ -165,6 +168,16 @@ function sanitizeRemoteError(error: unknown, path: string, showId?: string): Sta
         next_action: showId ? `podaerie status --show ${showId}` : "podaerie status",
       };
     }
+    if (error.status >= 500 && error.status <= 599) {
+      const guidance = buildDiagnosticIssue("management_server_error", { httpStatus: error.status });
+      return {
+        code: "remote_request_failed",
+        severity: "error",
+        path,
+        message: guidance.message,
+        next_action: showId ? `podaerie check --show ${showId}` : `${guidance.next_action} Or run podaerie status --local.`,
+      };
+    }
     return {
       code: "remote_request_failed",
       severity: "error",
@@ -174,20 +187,23 @@ function sanitizeRemoteError(error: unknown, path: string, showId?: string): Sta
     };
   }
   if (error instanceof Error && (error.name === "ZodError" || error.message.includes("Invalid") || error.message.includes("Duplicate"))) {
+    const guidance = buildDiagnosticIssue("management_malformed_response");
     return {
       code: "invalid_remote_response",
       severity: "error",
       path,
       message: "Management API returned an unexpected response; counts are unavailable.",
-      next_action: "Verify management_url and Worker deployment.",
+      next_action: `${guidance.next_action} Run podaerie doctor to verify the endpoint.`,
     };
   }
+  const shared = classifyManagementErrorForGuidance(error);
+  const guidance = shared ?? buildDiagnosticIssue("management_unreachable");
   return {
     code: "remote_unavailable",
     severity: "error",
     path,
-    message: "Could not reach the management API.",
-    next_action: "Check network connectivity and management_url, or run podaerie status --local.",
+    message: guidance.message,
+    next_action: `${guidance.next_action} Run podaerie doctor or podaerie status --local.`,
   };
 }
 
@@ -297,13 +313,14 @@ async function aggregateRemoteShow(
   }
 
   if (overdueIds.length > 0) {
+    nextChecks.push(`podaerie show info ${showId}`);
     nextChecks.push(deliveryCheck(showId));
     warnings.push({
       code: "overdue_releases",
       severity: "warning",
       path: showId,
-      message: `Show ${showId} has ${overdueIds.length} overdue scheduled Episode(s) (${overdueIds.join(", ")}).`,
-      next_action: deliveryCheck(showId),
+      message: `Show ${showId} has ${overdueIds.length} overdue scheduled Episode(s) (${overdueIds.join(", ")}); inspect the Show and delivery before taking action.`,
+      next_action: `Inspect the Show (podaerie show info ${showId}) and delivery (${deliveryCheck(showId)}) before taking action.`,
     });
   }
 
@@ -433,13 +450,15 @@ export async function collectWorkspaceStatus(
   let config;
   try {
     config = await readConfigFn(root);
-  } catch {
+  } catch (error) {
+    const isMissing = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+    const guidance = buildDiagnosticIssue(isMissing ? "workspace_not_initialized" : "config_malformed");
     issues.push({
       code: "config_unavailable",
       severity: "error",
       path: ".podaerie/config.toml",
-      message: "Workspace configuration could not be read; remote status is unavailable.",
-      next_action: "Run podaerie init and configure management_url, or use podaerie status --local.",
+      message: `${guidance.message} Remote status is unavailable.`,
+      next_action: `${guidance.next_action} Or run podaerie doctor / podaerie status --local.`,
     });
     const shows = unavailableShows();
     return {
@@ -468,13 +487,15 @@ export async function collectWorkspaceStatus(
   let secrets;
   try {
     secrets = await readSecretsFn(credsDirFn(env), env, config.profile);
-  } catch {
+  } catch (error) {
+    const isInvalidProfile = error instanceof Error && error.message.includes("profile must be");
+    const guidance = buildDiagnosticIssue(isInvalidProfile ? "profile_invalid" : "credentials_malformed");
     issues.push({
       code: "credentials_unavailable",
       severity: "error",
       path: "credentials.toml",
-      message: "Credentials could not be read; remote status is unavailable.",
-      next_action: "Inspect credentials.toml and active profile with podaerie auth list, or use podaerie status --local.",
+      message: `${guidance.message} Remote status is unavailable.`,
+      next_action: `${guidance.next_action} Or run podaerie doctor / podaerie status --local.`,
     });
     const shows = unavailableShows();
     return {
@@ -504,21 +525,26 @@ export async function collectWorkspaceStatus(
   const token = secrets.admin_token;
   if (!origin || !token) {
     if (!origin) {
+      const guidance = buildDiagnosticIssue("management_url_missing");
       issues.push({
         code: "management_url_missing",
         severity: "error",
         path: ".podaerie/config.toml",
-        message: "Management URL is not configured; remote status is unavailable.",
-        next_action: "Run podaerie config set management_url <origin> or use podaerie status --local.",
+        message: `${guidance.message} Remote status is unavailable.`,
+        next_action: `${guidance.next_action} Or run podaerie doctor / podaerie status --local.`,
       });
     }
     if (!token) {
+      const guidance = buildDiagnosticIssue("admin_token_missing", {
+        profile: env.PODAERIE_PROFILE || config.profile || null,
+        maskedEnvVars: env.PODAERIE_ADMIN_TOKEN === "" ? ["PODAERIE_ADMIN_TOKEN"] : [],
+      });
       issues.push({
         code: "credentials_missing",
         severity: "error",
         path: "credentials",
-        message: "Admin token is not configured; remote status is unavailable.",
-        next_action: "Run podaerie auth set admin_token, set PODAERIE_ADMIN_TOKEN, or use podaerie status --local.",
+        message: `${guidance.message} Remote status is unavailable.`,
+        next_action: `${guidance.next_action} Or run podaerie doctor / podaerie status --local.`,
       });
     }
     const shows = unavailableShows();

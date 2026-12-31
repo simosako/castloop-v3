@@ -3,6 +3,7 @@
 Run commands in the folder containing `.podaerie`. You can use either `podaerie` or its shorthand alias `podae`. Replace `<show>` and `<episode>` (including the brackets) with the IDs from the first two commands. If you are new to PodAerie, start with [your first Episode](getting-started.md).
 
 ```sh
+podaerie doctor
 podaerie status
 podaerie status --local
 podaerie show list
@@ -13,6 +14,7 @@ podaerie episode info <show> <episode>
 
 | I want to… | What to do |
 | --- | --- |
+| Verify this computer, credentials and Cloudflare access | [Diagnose your environment](#diagnose-your-environment) |
 | See what needs attention across Shows | [Inspect workspace status](#inspect-workspace-status) |
 | Edit a title or schedule a release | [Preview and apply an edit](#inspect-and-change-a-release) |
 | Credit a guest or change an image | [Set Episode overrides](#episode-credits-and-images) |
@@ -102,6 +104,23 @@ Run `podaerie check --show <show>` and correct any reported problems. Metadata e
 - To publish a due Episode, run `podaerie recover <show> --episode <episode>`. Recovery uses the latest accepted TOML and audio.
 - To keep the Episode private, run `podaerie episode unpublish <show> <episode>` first. If withdrawal fails, confirm that the saved TOML has `publish = false` before running recovery. Wait for successful withdrawal before scheduling a new date. A ready Episode returns to `unpublished` and an incomplete one returns to `draft`.
 - If the entire Show is stopped and withdrawal failed, run `podaerie recover <show>`. Confirm that `podaerie show info <show> --json` reports `withdrawal` as `applied`. This clears delivery failures for the Show and its Episodes. Enabled, ready Episodes that failed remain scheduled with their original dates and can be rescheduled while the Show is stopped. Resuming the Show can immediately publish overdue Episodes.
+
+## Diagnose your environment
+
+Use `podaerie doctor` to verify that this machine and workspace can communicate with PodAerie before creating a Show or when another command fails with an authentication, configuration, or connectivity error.
+
+```sh
+podaerie doctor
+podaerie doctor --json
+```
+
+| Command | Question it answers | Requirements |
+| --- | --- | --- |
+| `podaerie doctor [--json]` | Can I operate from this computer? Checks Node/CLI versions, `.podaerie/config.toml`, active profile and credential presence, management API auth/protocol compatibility, and read-only management bucket listing (`ListObjectsV2`). | No Show and no `cf` required. Does not verify R2 upload (`PutObject`) permission. |
+| `podaerie status [--show <show>] [--local] [--json]` | What needs attention across my Shows? Summarizes recorded Episode counts, Show restrictions, upcoming/overdue releases, local TOML edits, pending receipts, and interrupted ID recovery. | `--local` needs no credentials or network. Recorded state does not verify live delivery. |
+| `podaerie check [--show <show>] [--delivery] [--local] [--json]` | Are metadata validation, recorded delivery outcomes, and live public feed/audio healthy? | `--delivery` probes the live public feed and one audio range. |
+
+`doctor` exits `0` when all required checks pass, `1` when any check fails or is skipped due to missing prerequisites, and `2` for invalid CLI options before any remote check. See [verify the connection](installation.md#3-verify-the-connection) for full text and JSON examples, permission limits, and common finding remedies.
 
 ## Inspect workspace status
 
@@ -206,7 +225,7 @@ If an operation's response is uncertain, retain the operation ID shown by the CL
 
 Cloudflare limits cache-purge requests, including those made by Workers Caching. In a rapid bulk-upload test, the source audio was accepted but delivery failed when the purge rate limit was reached. Inspect Workers Logs for the cause, allow the limit to replenish, and run `recover` for the affected Episode or Show. Repeated bulk operations can exhaust the limit again; space out subsequent updates. See [verification](verification.md) for the observed behavior and the applicable Cloudflare documentation.
 
-If the CLI stops during local ID collision recovery, run `podaerie operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `status`, `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
+If the CLI stops during local ID collision recovery, run `podaerie operation recover-local` to restore the pre-move files without contacting Cloudflare. Until that recovery succeeds, commands that could modify the workspace or remote state are stopped; `doctor`, `status`, `check` and `show list` remain available. A `push` also attempts the local recovery before proceeding. If the affected TOML has been edited since interruption, recovery stops and reports the file instead of overwriting the edit.
 
 If the administrator chooses to stop retrying an unresolved operation, `podaerie operation abandon <operation-id>` requires confirmation and moves its record to `.podaerie/abandoned/`. This only changes the local record: the operation may already have been accepted, so pull the Show before preparing another update. Add `--yes --json` for noninteractive use. If the server explicitly rejected an operation but the CLI could not remove its receipt, fix the filesystem error and retry the saved operation or abandon its record. A revision conflict requires pulling the latest metadata before preparing a new update.
 

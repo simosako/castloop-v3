@@ -12,6 +12,7 @@ import { recordAcceptedOperation } from "./metadata";
 import { RejectedReceiptCleanupError, removePendingOperation, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
 import { inspectAudio, inspectCover } from "./media";
 import { createR2Client, listR2ShowObjects, putR2Audio, putR2Cover } from "./r2";
+import { buildDiagnosticIssue, formatEnvironmentGuidanceText, wrapCheckEnvironmentError } from "./diagnostics";
 import { UsageError } from "./errors";
 
 export function deliveryCheck(showId: string) {
@@ -265,11 +266,39 @@ async function probeDelivery(result: CheckResult, log: (message: string) => void
 
 export async function checkShows(root: string, onlyShow?: string, delivery = false, json = false): Promise<void> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
-  const config = await readConfig(root);
-  const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
-  if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
-  if (onlyShow) await requireGuards(config.management_url,secrets.admin_token,onlyShow);
-  const shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url,secrets.admin_token);
+  let config;
+  try {
+    config = await readConfig(root);
+  } catch (error) {
+    throw wrapCheckEnvironmentError(error, "config") ?? error;
+  }
+  let secrets;
+  try {
+    secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
+  } catch (error) {
+    throw wrapCheckEnvironmentError(error, "credentials") ?? error;
+  }
+  if (!config.management_url) {
+    throw new Error(formatEnvironmentGuidanceText(buildDiagnosticIssue("management_url_missing")));
+  }
+  if (!secrets.admin_token) {
+    const activeProfile = process.env.PODAERIE_PROFILE || config.profile || null;
+    throw new Error(
+      formatEnvironmentGuidanceText(
+        buildDiagnosticIssue("admin_token_missing", {
+          profile: activeProfile,
+          maskedEnvVars: process.env.PODAERIE_ADMIN_TOKEN === "" ? ["PODAERIE_ADMIN_TOKEN"] : [],
+        }),
+      ),
+    );
+  }
+  let shows: string[];
+  try {
+    if (onlyShow) await requireGuards(config.management_url, secrets.admin_token, onlyShow);
+    shows = onlyShow ? [onlyShow] : await discoverShows(config.management_url, secrets.admin_token);
+  } catch (error) {
+    throw wrapCheckEnvironmentError(error, "remote") ?? error;
+  }
   let status = 0;
   const checks: { show_id: string; feed_url?: string | null; result?: CheckResult; delivery_probes?: Awaited<ReturnType<typeof probeDelivery>>; error?: string }[] = [];
   const log = (message: string) => { if (!json) console.log(message); };
@@ -295,7 +324,12 @@ export async function checkShows(root: string, onlyShow?: string, delivery = fal
       }
       for (const claim of result.cleanup_claims) { log(`Unresolved cleanup: ${claim.object_key} (${claim.claim_operation_id ?? "unknown operation"})`); status = Math.max(status, 1); }
       if (delivery) entry.delivery_probes = await probeDelivery(result, log);
-    } catch (error) { entry.error = error instanceof Error ? error.message : String(error); report(`${showId}: ${entry.error}`); status = Math.max(status, 1); }
+    } catch (error) {
+      const wrapped = wrapCheckEnvironmentError(error, "remote");
+      entry.error = wrapped ? wrapped.message : error instanceof Error ? error.message : String(error);
+      report(`${showId}: ${entry.error}`);
+      status = Math.max(status, 1);
+    }
   }
   if (!shows.length) log("No Shows found.");
   if (json) console.log(JSON.stringify({ version: 1, checks, exit_code: status }));

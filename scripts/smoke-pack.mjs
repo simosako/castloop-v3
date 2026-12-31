@@ -126,6 +126,33 @@ try {
     }
   }
 
+  // Verify podaerie doctor works without cf on PATH and does not create files in an empty directory.
+  const doctorEmpty = run(join(prefixBin, "podaerie"), ["doctor", "--json"], { cwd: isolatedCwd, env: isolatedEnv });
+  if (doctorEmpty.status !== 1) {
+    fail(`podaerie doctor --json in empty dir expected exit 1, got ${doctorEmpty.status}: ${doctorEmpty.stdout}\n${doctorEmpty.stderr}`);
+  }
+  if (doctorEmpty.stderr.trim() !== "") {
+    fail(`podaerie doctor --json unexpectedly wrote to stderr: ${doctorEmpty.stderr}`);
+  }
+  let doctorReport;
+  try {
+    doctorReport = JSON.parse(doctorEmpty.stdout);
+  } catch {
+    fail(`podaerie doctor --json produced invalid JSON: ${doctorEmpty.stdout}`);
+  }
+  if (
+    doctorReport.version !== 1 ||
+    doctorReport.command !== "doctor" ||
+    doctorReport.exit_code !== 1 ||
+    doctorReport.issues?.[0]?.code !== "workspace_not_initialized" ||
+    !doctorReport.data?.notes?.some((note) => note.includes("podaerie setup"))
+  ) {
+    fail(`unexpected podaerie doctor --json report: ${doctorEmpty.stdout}`);
+  }
+  if (existsSync(join(isolatedCwd, ".podaerie")) || existsSync(join(isolatedCwd, "AGENTS.md"))) {
+    fail("podaerie doctor unexpectedly created files in an uninitialized directory");
+  }
+
   const init = run(join(prefixBin, "podaerie"), ["init"], { cwd: isolatedCwd, env: isolatedEnv });
   if (init.status !== 0) fail("installed podaerie init failed");
   const guide = await readFile(join(isolatedCwd, "AGENTS.md"), "utf8");

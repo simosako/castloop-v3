@@ -13,10 +13,19 @@ PodAerie（旧称 Castloop）は開発中です。独立した Cloudflare のテ
 以下を用意してください。
 
 - Workers が利用でき、`workers.dev` サブドメインを登録済みで、R2 が有効な Cloudflare アカウント。Worker と R2 バケットを作成する権限が必要です。必要な課金設定や規約への同意はアカウント所有者が行ってください。無料枠を超えると料金が発生する場合があります。
-- [Node.js](https://nodejs.org/) `>=22.23.0`（Node 22 LTS または Node 24 LTS）と `npm`。Git クローン、Bun、Wrangler、Python、curl は不要です。
+- [Node.js](https://nodejs.org/) `>=22.23.0`（Node 22 LTS または Node 24 LTS）と `npm`。Git クローン、Bun、Wrangler、Python、curl は不要です。インストール前に使用中のバージョンを確認してください。
+  ```sh
+  node -v
+  npm -v
+  ```
 - 番組を公開するとき：MP3、M4A（AAC）、ADTS 形式の AAC のいずれかの音源と、一辺 1400〜3000 ピクセルの正方形で透過のない RGB の JPEG または PNG カバー画像。公開する権利のある素材を使ってください。
 
 認証情報を Git に登録したり、コマンドの引数や共有端末に入力したりしないでください。管理者トークンと R2 の認証情報は安全な場所にバックアップしてください。
+
+### 起動時のトラブルシューティングと `cf` が必要な場面
+
+- **CLI が起動しない、または構文・モジュールエラーが出る場合**：Node.js 自体が CLI を起動できない状態では `podaerie doctor` も実行できません。まず `node -v` で `>=22.23.0` が `PATH` の先頭にあることを確認し、続いて `podaerie --version` が動作することを確認してください。`npm install -g podaerie` の後にコマンドが見つからない場合は `npm prefix -g` の `bin` ディレクトリが `PATH` に含まれているか確認してください。
+- **`cf` が必要な場面**：`cf`（`npm install -g cf`）が必要なのは、`podaerie setup`（`podaerie setup --update` を含む）で Cloudflare リソースの構築や Worker の再デプロイを行うとき**だけ**です。日常の運用コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import`、`recover`、`restore`、`cleanup`）は `cf` を呼び出さず、`cf` 未導入の 2 台目のパソコンでもそのまま利用できます。
 
 ## 1. `cf` と `podaerie` をインストールする
 
@@ -81,15 +90,101 @@ podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
 
 ## 3. 接続を確認する
 
-ワークスペースへ移動し、疎通を確認します。
+ワークスペースへ移動し、番組を作成する前に読み取り専用の環境診断を実行します。
 
 ```sh
 cd ~/podaerie-workspace
+podaerie doctor
+podaerie doctor --json
+```
+
+正常な環境でのテキスト出力例：
+
+```text
+PodAerie doctor — OK (5 passed)
+Runtime: PodAerie CLI 0.7.2, Node.js v24.24.0 (requires >=22.23.0)
+Profile: my-podcast (source: config)
+
+[PASS] runtime: PodAerie CLI 0.7.2 on Node.js v24.24.0 (requires >=22.23.0).
+[PASS] workspace_config: Workspace configuration is valid (profile: my-podcast).
+[PASS] credentials: Required credentials are present for profile "my-podcast".
+[PASS] management_api: Management API authenticated and compatible (protocol 4).
+[PASS] r2_management_bucket: Management bucket listing (ListObjectsV2) succeeded (does not verify upload or write permission).
+
+Note: cf is only required for deployment and Worker updates (podaerie setup), not day-to-day CLI operations.
+Note: R2 bucket listing (ListObjectsV2) confirms read-only listing access only; it does not verify upload (PutObject), delete, or delivery-bucket permissions.
+```
+
+JSON 出力例（`podaerie doctor --json`）：
+
+```json
+{
+  "version": 1,
+  "command": "doctor",
+  "data": {
+    "runtime": {
+      "cli_version": "0.7.2",
+      "node_version": "v24.24.0",
+      "required_node": ">=22.23.0",
+      "supported": true
+    },
+    "workspace": {
+      "initialized": true,
+      "config_valid": true,
+      "profile": "my-podcast",
+      "profile_source": "config",
+      "management_url_configured": true,
+      "r2_configured": true
+    },
+    "credentials": {
+      "file_status": "ok",
+      "admin_token": { "present": true, "source": "profile" },
+      "r2_access_key_id": { "present": true, "source": "profile" },
+      "r2_secret_access_key": { "present": true, "source": "profile" }
+    },
+    "checks": [
+      { "id": "runtime", "target": "runtime", "status": "pass", "summary": "PodAerie CLI 0.7.2 on Node.js v24.24.0 (requires >=22.23.0)." },
+      { "id": "workspace_config", "target": ".podaerie/config.toml", "status": "pass", "summary": "Workspace configuration is valid (profile: my-podcast)." },
+      { "id": "credentials", "target": "credentials", "status": "pass", "summary": "Required credentials are present for profile \"my-podcast\"." },
+      { "id": "management_api", "target": "management_api", "status": "pass", "summary": "Management API authenticated and compatible (protocol 4)." },
+      { "id": "r2_management_bucket", "target": "r2_management_bucket", "status": "pass", "summary": "Management bucket listing (ListObjectsV2) succeeded (does not verify upload or write permission)." }
+    ],
+    "notes": [
+      "cf is only required for deployment and Worker updates (podaerie setup), not day-to-day CLI operations.",
+      "R2 bucket listing (ListObjectsV2) confirms read-only listing access only; it does not verify upload (PutObject), delete, or delivery-bucket permissions."
+    ]
+  },
+  "issues": [],
+  "next_action": null,
+  "exit_code": 0
+}
+```
+
+### 終了コード・診断の制限・安全な対処
+
+| 終了コード | 意味 |
+| --- | --- |
+| `0` | 必須のローカル設定・管理 API・R2 一覧取得チェックがすべて成功しました。 |
+| `1` | 1 つ以上のチェックが失敗したか、前提条件不足のためスキップされました（独立して成功したチェックの結果は保持されます）。 |
+| `2` | 不正なオプション指定などのコマンド引数エラー（リモート通信を行う前に終了します）。 |
+
+- **診断の制限**：`podaerie doctor` は完全に読み取り専用です。ファイルの作成・変更や `cf` の起動、シークレットやオブジェクトキーの出力は一切行いません。R2 チェックは `ListObjectsV2`（`MaxKeys=1`）1 回のみで一覧取得権限のみを確認するため、成功してもアップロード（`PutObject`）・削除・配信バケットの権限は保証しません。
+- **主なエラーコードと安全な確認手順**：
+  - `workspace_not_initialized`：`.podaerie/config.toml` のあるワークスペースディレクトリへ移動するか、`podaerie init` / `podaerie setup` を実行します。
+  - `r2_credentials_missing` / `admin_token_missing`：`podaerie auth list` で有効なプロファイルを確認します（名前付きプロファイルは他プロファイルやレガシー設定から鍵を借用しません）。空の `PODAERIE_*` 環境変数がないか確認し、`podaerie auth set <name>` で不足キーを設定します。
+  - `management_auth_failed`（HTTP 401）：有効なプロファイルを確認し、`podaerie auth set admin_token` で管理者トークンを更新します。
+  - `management_capabilities_missing`（HTTP 404）：`management_url` を確認してください。新規デプロイ直後の `workers.dev` ルートは Cloudflare の伝播完了まで 30〜60 秒ほど一時的に `404` を返すことがあります。
+  - `management_protocol_mismatch`：CLI（`npm install -g podaerie@latest`）と Worker（`podaerie setup --update`）のバージョンを揃えてください。
+  - `r2_access_denied`：オブジェクトを変更せずに、R2 API トークンの対象バケット範囲と `management_bucket` への一覧・読み取り権限を確認します。
+
+番組一覧の疎通もあわせて確認できます。
+
+```sh
 podaerie auth list --json
 podaerie show list --json
 ```
 
-新しい環境なら `"shows":[]`、`"issues":[]`、`"exit_code":0` が表示されます。新規作成した `workers.dev` ルートは Cloudflare のエッジ伝播完了まで 30〜60 秒ほど一時的に HTTP `404` を返すことがあるため、直後の `podaerie show list` や `podaerie check --delivery` が `404` になった場合は少し待って再試行してください。
+新しい環境なら `"shows":[]`、`"issues":[]`、`"exit_code":0` が表示されます。
 
 ## PodAerie と Worker のアップデート
 
@@ -109,11 +204,12 @@ podaerie setup --update --workspace ~/podaerie-workspace
 
 ## 別のパソコンから管理する
 
-日々の管理コマンド（`show`、`episode`、`pull`、`push`、`check`、`import` など）には `cf` は**不要**です。別のパソコンでは次の手順だけで管理できます。
+日々の管理コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import` など）には `cf` は**不要**です。別のパソコンでは次の手順だけで管理できます。
 
-1. Node.js `>=22.23.0` を入れ、`npm install -g podaerie` を実行します。
+1. Node.js `>=22.23.0`（`node -v`）を入れ、`npm install -g podaerie` を実行します。
 2. ワークスペースの非秘密設定（`.podaerie/config.toml`）をコピーし、`~/.config/podaerie/credentials.toml`（または `podaerie auth set` / 環境変数 `PODAERIE_*`、詳細は[運用ガイド（英語）](operations.md#workspace-and-credentials)）に同じ環境の認証情報を設定します。
-3. ワークスペース内で `podaerie pull` を実行して編集用の TOML メタデータを取得します。
+3. ワークスペース内で `podaerie doctor` を実行し、番組作成や `pull` の前に設定・認証情報・管理 API 互換性・R2 一覧アクセスを確認します。
+4. `podaerie pull` を実行して編集用の TOML メタデータを取得します。
 
 ## 次のステップ
 

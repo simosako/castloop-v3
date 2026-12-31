@@ -114,10 +114,14 @@ async function atomicWrite(path: string, contents: string, mode: number): Promis
   } finally { await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
 }
 
-export async function readConfig(root: string): Promise<Config> {
-  const values = parseStringTable(await readFile(join(root, ".podaerie", "config.toml"), "utf8"), configKeys);
+export function parseConfigToml(text: string): Config {
+  const values = parseStringTable(text, configKeys);
   for (const key of configKeys) if (values[key] !== undefined) validateConfigValue(key, values[key]!);
   return values;
+}
+
+export async function readConfig(root: string): Promise<Config> {
+  return parseConfigToml(await readFile(join(root, ".podaerie", "config.toml"), "utf8"));
 }
 
 export async function setConfigValue(root: string, key: string, value: string): Promise<void> {
