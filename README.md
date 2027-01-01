@@ -46,6 +46,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 | Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) (or use the [migration skill](skills/podaerie-migrate/SKILL.md)) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
 | Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md) (or use the [operations skill](skills/podaerie/SKILL.md)). |
 | Record editorial preferences | Store confirmed Show conventions in `production/<show-id>/GUIDE.md` using the [editorial skill](skills/podaerie-editorial/SKILL.md). |
+| Draft Episodes and optional transcripts | Reuse BYO transcripts or optionally run local `@podaerie/transcribe` under `production/<show-id>/episodes/<episode-key>/` using the [production skill](skills/podaerie-produce/SKILL.md). |
 
 [日本語のインストール手順](docs/installation_ja.md) · [最初の番組とエピソードを公開する](docs/getting-started_ja.md)
 
@@ -88,6 +89,19 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 - [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
 - [`podaerie`](skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
 - [`podaerie-editorial`](skills/podaerie-editorial/SKILL.md) — Create, consult, and revise Show editorial guidance (`production/<show-id>/GUIDE.md`)
+- [`podaerie-produce`](skills/podaerie-produce/SKILL.md) — Manage Episode production drafts, BYO transcript reuse, and optional consented local transcription (`production/<show-id>/episodes/<episode-key>/`)
+
+## Optional local transcription (`@podaerie/transcribe`)
+
+PodAerie core (`podaerie`) includes no native transcription binaries or model weights. If you want CPU-only local transcription and speaker diarization to draft Episode titles, summaries, show notes, and chapters (full verbatim transcript publishing is out of scope for v0.9.0), install or invoke the separate optional package with system `ffmpeg` available:
+
+```sh
+npx @podaerie/transcribe --help
+npm install -g @podaerie/transcribe
+podaerie-transcribe episode.mp3 --out-dir production/<show-id>/episodes/<episode-key> --speakers 2 --language ja
+```
+
+First-time model downloads require explicit confirmation (interactive prompt or `--accept-download`) and cache verified archives outside your workspace (`~/.cache/podaerie/transcribe/models/` or `PODAERIE_TRANSCRIBE_CACHE_DIR`). See [`@podaerie/transcribe`](packages/transcribe/README.md) and [third-party model notices](packages/transcribe/THIRD_PARTY_NOTICES.md). If you already have an external transcript, place it directly in `production/<show-id>/episodes/<episode-key>/` and use `podaerie-produce` without installing `@podaerie/transcribe`.
 
 Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
 
@@ -120,6 +134,7 @@ npm ci
 npm run build:cli
 npm run test:domain
 npm run test:cli
+npm run test:transcribe
 npm run test:setup
 npm run test:workers
 npm run typecheck

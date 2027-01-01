@@ -61,8 +61,23 @@ npx skills add simosako/podaerie
 - [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
 - [`podaerie`](../skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
 - [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — 番組ごとの編集ガイド（`production/<show-id>/GUIDE.md`）の作成・参照・更新
+- [`podaerie-produce`](../skills/podaerie-produce/SKILL.md) — エピソード制作下書き・持ち込み文字起こし再利用・任意のローカル文字起こし（`production/<show-id>/episodes/<episode-key>/`）
 
 スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
+
+### 任意のローカル文字起こしパッケージ（`@podaerie/transcribe`）
+
+`podaerie` 本体には音声認識バイナリやモデル重みを同梱していません。CPU のみのローカル文字起こし・話者分離（`podaerie-transcribe`）を使う場合は、システムに `ffmpeg` を導入したうえで次を実行します。
+
+```sh
+npx @podaerie/transcribe --help
+# またはグローバルインストール:
+npm install -g @podaerie/transcribe
+```
+
+モデル重みは初回に明示的な同意（対話確認または `--accept-download`）を得たうえでのみ `~/.cache/podaerie/transcribe/models/`（`PODAERIE_TRANSCRIBE_CACHE_DIR` で変更可能）へダウンロードし、`THIRD_PARTY_NOTICES.md` をあわせて保存します。ライセンス帰属表示（`sherpa-onnx` Apache-2.0、`SenseVoiceSmall 2024-07-17 int8` MIT / FunASR Model License v1.1、`pyannote-segmentation-3-0` MIT、`wespeaker_en_voxceleb_resnet34_LM` Apache-2.0 / CC BY 4.0、システム `ffmpeg`）は [`packages/transcribe/THIRD_PARTY_NOTICES.md`](../packages/transcribe/THIRD_PARTY_NOTICES.md) を参照してください。
+
+ワークスペースを Git で管理している場合は、`production/<show-id>/episodes/<episode-key>/` 配下の大容量音声や作業下書き（例: `production/*/episodes/*/*.mp3`、`*.m4a`、`*.wav`、または `production/`）を `.gitignore` に追加することを検討してください。
 
 ## 2. `podaerie setup` をプレビューして実行する
 

@@ -46,6 +46,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 | 既存の番組を移す | [RSS フィードの取り込み（英語）](docs/migration-and-restore.md#prepare-a-podcast-from-another-host)（または[移行スキル](skills/podaerie-migrate/SKILL.md)）で各回の識別子を引き継ぎます。新しい配信を確認するまで、元のサービスを継続してください。 |
 | 導入済みの番組を管理する | [公開状況の確認、編集、公開停止（英語）](docs/operations.md)（または[運用スキル](skills/podaerie/SKILL.md)）を参照してください。 |
 | 番組ごとの編集ルールを整える | 確定した編集方針を `production/<show-id>/GUIDE.md` にまとめます（[編集ガイドスキル](skills/podaerie-editorial/SKILL.md)）。 |
+| 下書き・任意の文字起こしを行う | 持ち込み文字起こし（BYO）の再利用や、任意のローカル文字起こし（`@podaerie/transcribe`）を `production/<show-id>/episodes/<episode-key>/` で扱います（[制作・文字起こしスキル](skills/podaerie-produce/SKILL.md)）。 |
 
 [Installation](docs/installation.md) · [Getting started](docs/getting-started.md)
 
@@ -88,6 +89,19 @@ npx skills add simosako/podaerie
 - [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
 - [`podaerie`](skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
 - [`podaerie-editorial`](skills/podaerie-editorial/SKILL.md) — 番組ごとの編集ガイド（`production/<show-id>/GUIDE.md`）の作成・参照・更新
+- [`podaerie-produce`](skills/podaerie-produce/SKILL.md) — エピソード制作下書き・持ち込み文字起こし再利用・任意のローカル文字起こし（`production/<show-id>/episodes/<episode-key>/`）
+
+## 任意のローカル文字起こし（`@podaerie/transcribe`）
+
+PodAerie 本体（`podaerie`）にはネイティブ文字起こしライブラリやモデル重みを含めていません。タイトル・概要・Shownote・チャプター候補の下書き作成向けに CPU のみのローカル文字起こし・話者分離を使いたい場合（全文書き起こし公開は v0.9.0 のスコープ外）、システム導入済みの `ffmpeg` とあわせて別パッケージを利用します。
+
+```sh
+npx @podaerie/transcribe --help
+npm install -g @podaerie/transcribe
+podaerie-transcribe episode.mp3 --out-dir production/<show-id>/episodes/<episode-key> --speakers 2 --language ja
+```
+
+初回のモデル取得には明示的な同意（対話確認または `--accept-download`）が必要で、SHA-256 検証済みのモデルはワークスペース外のキャッシュ（`~/.cache/podaerie/transcribe/models/` または `PODAERIE_TRANSCRIBE_CACHE_DIR`）に保存されます。詳細は [`@podaerie/transcribe`](packages/transcribe/README.md) と[サードパーティライセンス表記](packages/transcribe/THIRD_PARTY_NOTICES.md)を参照してください。外部ツールで作成済みの文字起こしがある場合は `production/<show-id>/episodes/<episode-key>/` に置くだけで、`@podaerie/transcribe` を使わずに `podaerie-produce` で再利用できます。
 
 スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
 
@@ -120,6 +134,7 @@ npm ci
 npm run build:cli
 npm run test:domain
 npm run test:cli
+npm run test:transcribe
 npm run test:setup
 npm run test:workers
 npm run typecheck

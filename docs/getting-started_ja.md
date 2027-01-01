@@ -150,6 +150,7 @@ Run `podaerie --help` here. In a configured workspace, use `podaerie show list` 
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 
 - Check `production/<show-id>/GUIDE.md` before editorial work when present; use `podaerie-editorial` to create or update it.
+- Keep per-Episode drafts and optional transcripts under `production/<show-id>/episodes/<episode-key>/`; use `podaerie-produce` for BYO or consented local transcription and Episode drafting.
 - Preview changes with `--dry-run` where supported.
 - Obtain explicit administrator approval before publishing, scheduling or deleting content.
 - Keep credentials out of chat, logs and version control.
@@ -163,12 +164,14 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-migrate` for RSS import and host transfer
 - `podaerie` for routine operations, schedules and recovery
 - `podaerie-editorial` for Show editorial guidance (`production/<show-id>/GUIDE.md`)
+- `podaerie-produce` for Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`)
 ```
 
 ## 次に読むもの
 
 - 次の回を追加するには `podaerie episode create`（または `podaerie episode new <show-id>`）を実行します。
 - 番組ごとの口調、表記、タイトル形式、配信曜日の目安などを `production/<show-id>/GUIDE.md` に整理するには、[編集ガイドスキル](../skills/podaerie-editorial/SKILL.md)を使えます。
+- 各回の持ち込み文字起こし（BYO）や任意のローカル文字起こし（`@podaerie/transcribe`）、および下書き（`draft.md`）は `production/<show-id>/episodes/<episode-key>/` にまとめられます（[制作・文字起こしスキル](../skills/podaerie-produce/SKILL.md)）。ワークスペースで Git を使う場合は、大容量の音声ファイルや `production/` 配下の下書きを `.gitignore` に追加することを検討してください。
 - 別のパソコンで番組情報を編集する前に `podaerie pull --show <show-id>` を実行してください。
 - 編集、音源の差し替え、公開停止、復旧、バックアップは[運用ガイド（英語）](operations.md)を参照してください。
 - 番組をディレクトリに登録する前に[配信ドメインの選び方](delivery-domains_ja.md)を確認しましょう。

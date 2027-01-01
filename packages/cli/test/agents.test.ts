@@ -11,11 +11,13 @@ it("documents portable commands, skill selection and administrator safeguards", 
   for (const phrase of [
     "podaerie --help", "podaerie show list", "npx skills add simosako/podaerie",
     "production/<show-id>/GUIDE.md",
+    "production/<show-id>/episodes/<episode-key>/",
     "`podaerie-setup` for Cloudflare deployment and Worker updates",
     "`podaerie-onboarding` for the first Show and Episode",
     "`podaerie-migrate` for RSS import and host transfer",
     "`podaerie` for routine operations, schedules and recovery",
     "`podaerie-editorial` for Show editorial guidance (`production/<show-id>/GUIDE.md`)",
+    "`podaerie-produce` for Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`)",
     "--dry-run", "explicit administrator approval before publishing, scheduling or deleting",
     "credentials out of chat, logs and version control", "Do not edit `.podaerie/`",
   ]) expect(workspaceGuide).toContain(phrase);

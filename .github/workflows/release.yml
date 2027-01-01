@@ -44,6 +44,9 @@ jobs:
       - name: Test CLI package
         run: npm run test:cli
 
+      - name: Test transcribe package
+        run: npm run test:transcribe
+
       - name: Test setup tooling
         run: npm run test:setup
 
@@ -59,16 +62,31 @@ jobs:
       - name: Stage publishable npm package
         run: npm run stage:npm
 
+      - name: Stage publishable @podaerie/transcribe package
+        run: npm run stage:transcribe
+
       - name: Run isolated npm pack smoke test
         run: node scripts/smoke-pack.mjs
 
-      - name: Publish to npm with provenance
+      - name: Run isolated @podaerie/transcribe pack smoke test
+        run: node scripts/smoke-pack-transcribe.mjs
+
+      - name: Publish podaerie to npm with provenance
         run: |
           PKG_VERSION="$(node -p "require('./dist/npm/package.json').version")"
           if npm view "podaerie@${PKG_VERSION}" version >/dev/null 2>&1; then
             echo "podaerie@${PKG_VERSION} is already published on npm; skipping npm publish."
           else
             npm publish ./dist/npm --provenance --access public
+          fi
+
+      - name: Publish @podaerie/transcribe to npm with provenance
+        run: |
+          PKG_VERSION="$(node -p "require('./dist/npm-transcribe/package.json').version")"
+          if npm view "@podaerie/transcribe@${PKG_VERSION}" version >/dev/null 2>&1; then
+            echo "@podaerie/transcribe@${PKG_VERSION} is already published on npm; skipping npm publish."
+          else
+            npm publish ./dist/npm-transcribe --provenance --access public
           fi
 
       - name: Create or update GitHub Release

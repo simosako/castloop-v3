@@ -7,6 +7,7 @@ export default defineConfig({
       "packages/domain/test/**/*.test.ts",
       "packages/cli/test/**/*.test.ts",
       "packages/cli/integration/**/*.test.ts",
+      "packages/transcribe/test/**/*.test.ts",
       "scripts/setup/**/*.test.ts",
     ],
   },

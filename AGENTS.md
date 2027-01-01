@@ -63,3 +63,4 @@ Design for one administrator running a lightweight podcast service on Cloudflare
   - [podaerie-migrate](skills/podaerie-migrate/SKILL.md) for RSS import, warning triage, upload verification and host transfer.
   - [podaerie](skills/podaerie/SKILL.md) for day-2 Show/Episode operations, schedules and recovery through the CLI.
   - [podaerie-editorial](skills/podaerie-editorial/SKILL.md) for creating, consulting and revising Show editorial guidance (`production/<show-id>/GUIDE.md`).
+  - [podaerie-produce](skills/podaerie-produce/SKILL.md) for per-Episode production workspaces (`production/<show-id>/episodes/<episode-key>/`), BYO transcript reuse, optional consented local transcription (`@podaerie/transcribe` / `podaerie-transcribe`), and Episode drafting.

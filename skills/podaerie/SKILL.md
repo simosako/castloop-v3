@@ -5,7 +5,7 @@ description: Inspect and manage podcast Shows, Episodes, schedules and delivery 
 
 # Manage a podcast with PodAerie
 
-Use the installed CLI (`podaerie` or shorthand alias `podae`) from the intended workspace. Keep credentials and private metadata out of reports. For Show editorial guidance (`production/<show-id>/GUIDE.md`), use `podaerie-editorial`. See [operations](https://github.com/simosako/podaerie/blob/main/docs/operations.md) for command examples.
+Use the installed CLI (`podaerie` or shorthand alias `podae`) from the intended workspace. Keep credentials and private metadata out of reports. For Show editorial guidance (`production/<show-id>/GUIDE.md`), use `podaerie-editorial`. For Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`), use `podaerie-produce`. See [operations](https://github.com/simosako/podaerie/blob/main/docs/operations.md) for command examples.
 
 For [offline RSS import](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md#prepare-a-podcast-from-another-host), use a fresh directory and an explicit IANA timezone (or run `podaerie import` inside the configured workspace). Retry against the saved snapshot only while the source stays unchanged. Start fresh if it changes. Inspect `podaerie check --local --json`. Never substitute ordinary push for import upload. Keep Show publication off until upload verification succeeds and the administrator explicitly approves publication.
 

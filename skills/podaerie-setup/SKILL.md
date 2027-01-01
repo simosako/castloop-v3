@@ -5,7 +5,7 @@ description: Provision, configure, or update a PodAerie Cloudflare installation 
 
 # Set up or update PodAerie on Cloudflare
 
-Use this skill to deploy a new PodAerie installation (`workers.dev` or `--custom-domain <host>`) or update Workers and custom-domain infrastructure for an existing installation with `podaerie setup` (or shorthand alias `podae setup`). For day-2 Show/Episode management, use `podaerie`. For first-podcast creation, use `podaerie-onboarding`. For importing an existing RSS feed, use `podaerie-migrate`. For Show editorial guidance (`production/<show-id>/GUIDE.md`), use `podaerie-editorial`.
+Use this skill to deploy a new PodAerie installation (`workers.dev` or `--custom-domain <host>`) or update Workers and custom-domain infrastructure for an existing installation with `podaerie setup` (or shorthand alias `podae setup`). For day-2 Show/Episode management, use `podaerie`. For first-podcast creation, use `podaerie-onboarding`. For importing an existing RSS feed, use `podaerie-migrate`. For Show editorial guidance (`production/<show-id>/GUIDE.md`), use `podaerie-editorial`. For Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`), use `podaerie-produce`.
 
 ## Prerequisites
 
