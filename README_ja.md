@@ -23,8 +23,10 @@ PodAerie（v0.7.0 で Castloop / 旧リポジトリ `castloop-v3` から改名�
 
 [Node.js](https://nodejs.org/) `>=22.23.0`（Node 22 LTS または Node 24 LTS）と、Workers および R2 が有効な Cloudflare アカウントがあれば始められます。
 
+**v0.8.0 からの移行**　旧版を `npm uninstall -g podaerie` で削除してから `npm install -g @podaerie/cli` を実行します。設定や認証情報は引き継がれ、Worker の更新は不要です。
+
 ```sh
-npm install -g cf podaerie
+npm install -g cf @podaerie/cli
 cf auth login
 podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace --dry-run
 podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
@@ -33,15 +35,15 @@ podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
 `podaerie` と短縮コマンド `podae` はどちらも同じ CLI を呼び出します。アップデートも共通コマンドで行えます。
 
 ```sh
-npm install -g podaerie@latest
-podaerie setup --update --workspace ~/podaerie-workspace
+npm install -g @podaerie/cli@latest
+podaerie --version
 ```
 
 ## はじめに
 
 | やりたいこと | 最初に読むガイド |
 | --- | --- |
-| 配信環境を作る | npm で `cf` と `podaerie` を導入し、[インストールガイド](docs/installation_ja.md)の `podaerie setup` で一括構築（または[セットアップスキル](skills/podaerie-setup/SKILL.md)）。無料枠を超えると料金が発生する場合があります。 |
+| 配信環境を作る | npm で `cf` と `@podaerie/cli` を導入し、[インストールガイド](docs/installation_ja.md)の `podaerie setup` で一括構築（または[セットアップスキル](skills/podaerie-setup/SKILL.md)）。無料枠を超えると料金が発生する場合があります。 |
 | 新しい番組を始める | [最初の番組とエピソードを公開する](docs/getting-started_ja.md)（または[オンボーディングスキル](skills/podaerie-onboarding/SKILL.md)）。公開後にアプリで再生を確認します。 |
 | 既存の番組を移す | [RSS フィードの取り込み（英語）](docs/migration-and-restore.md#prepare-a-podcast-from-another-host)（または[移行スキル](skills/podaerie-migrate/SKILL.md)）で各回の識別子を引き継ぎます。新しい配信を確認するまで、元のサービスを継続してください。 |
 | 導入済みの番組を管理する | [公開状況の確認、編集、公開停止（英語）](docs/operations.md)（または[運用スキル](skills/podaerie/SKILL.md)）を参照してください。 |
@@ -93,7 +95,7 @@ npx skills add simosako/podaerie
 
 ## 任意のローカル文字起こし（`@podaerie/transcribe`）
 
-PodAerie 本体（`podaerie`）にはネイティブ文字起こしライブラリやモデル重みを含めていません。タイトル・概要・Shownote・チャプター候補の下書き作成向けに CPU のみのローカル文字起こし・話者分離を使いたい場合（全文書き起こし公開は v0.9.0 のスコープ外）、システムに `ffmpeg`、`tar`、`bzip2` を導入し、別パッケージを利用します。
+PodAerie 本体（`@podaerie/cli`）にはネイティブ文字起こしライブラリやモデル重みを含めていません。タイトル・概要・Shownote・チャプター候補の下書き作成向けに CPU のみのローカル文字起こし・話者分離を使いたい場合（全文書き起こし公開は v0.9.0 のスコープ外）、システムに `ffmpeg`、`tar`、`bzip2` を導入し、別パッケージを利用します。
 
 ```sh
 npx @podaerie/transcribe --help
@@ -103,7 +105,7 @@ podaerie-transcribe episode.mp3 --out-dir production/<show-id>/episodes/<episode
 
 初回のモデル取得には明示的な同意（対話確認または `--accept-download`）が必要で、SHA-256 検証済みのモデルはワークスペース外のキャッシュ（`~/.cache/podaerie/transcribe/models/` または `PODAERIE_TRANSCRIBE_CACHE_DIR`）に保存されます。詳細は [`@podaerie/transcribe`](packages/transcribe/README.md) と[サードパーティライセンス表記](packages/transcribe/THIRD_PARTY_NOTICES.md)を参照してください。外部ツールで作成済みの文字起こしがある場合は `production/<show-id>/episodes/<episode-key>/` に置くだけで、`@podaerie/transcribe` を使わずに `podaerie-produce` で再利用できます。
 
-スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
+スキルの更新には `npx skills update`、CLI の更新には `npm install -g @podaerie/cli@latest` を使います。
 
 ## ドキュメント
 
@@ -119,7 +121,7 @@ podaerie-transcribe episode.mp3 --out-dir production/<show-id>/episodes/<episode
 
 [リリースノート（英語）](docs/release-notes.md)
 
-PodAerie は npm パッケージ（`podaerie`）として配布し、変更履歴は [GitHub Releases](https://github.com/simosako/podaerie/releases) に公開しています。開発中のため、デプロイ前にドキュメントと検証記録をご確認ください。
+PodAerie は npm パッケージ（`@podaerie/cli`）として配布し、変更履歴は [GitHub Releases](https://github.com/simosako/podaerie/releases) に公開しています。開発中のため、デプロイ前にドキュメントと検証記録をご確認ください。
 
 ## ライセンス
 
@@ -132,6 +134,7 @@ Node.js `>=22.23.0`（Node 22 / Node 24 で検証）をインストールし、�
 ```sh
 npm ci
 npm run build:cli
+node --test scripts/publish-packages.test.mjs
 npm run test:domain
 npm run test:cli
 npm run test:transcribe
@@ -141,4 +144,4 @@ npm run typecheck
 npm run verify:bundles
 ```
 
-`v*` タグをプッシュすると、テストと隔離環境での `npm pack` 検証を実行したうえで `podaerie` を npm へ provenance 付きで公開し、GitHub Release を作成します。
+`v*` タグをプッシュすると、テストと隔離環境での `npm pack` 検証を実行したうえで `@podaerie/cli` と `@podaerie/transcribe` を npm へ provenance 付きで公開し、GitHub Release を作成します。

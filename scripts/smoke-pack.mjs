@@ -28,7 +28,7 @@ function run(cmd, args, options = {}) {
 const rootPkg = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
 const stagedPkg = JSON.parse(await readFile(join(stageDir, "package.json"), "utf8"));
 
-if (stagedPkg.name !== "podaerie") fail(`expected package name "podaerie", got ${JSON.stringify(stagedPkg.name)}`);
+if (stagedPkg.name !== "@podaerie/cli") fail(`expected package name "@podaerie/cli", got ${JSON.stringify(stagedPkg.name)}`);
 if (stagedPkg.version !== rootPkg.version) fail(`version mismatch: staged ${stagedPkg.version} vs root ${rootPkg.version}`);
 if (stagedPkg.bin?.podaerie !== "dist/podaerie.mjs" || stagedPkg.bin?.podae !== "dist/podaerie.mjs") {
   fail(`unexpected bin mapping: ${JSON.stringify(stagedPkg.bin)}`);
@@ -95,8 +95,8 @@ try {
 
   const prefixBin = process.platform === "win32" ? prefixDir : join(prefixDir, "bin");
   const installedRoot = process.platform === "win32"
-    ? join(prefixDir, "node_modules", "podaerie")
-    : join(prefixDir, "lib", "node_modules", "podaerie");
+    ? join(prefixDir, "node_modules", "@podaerie", "cli")
+    : join(prefixDir, "lib", "node_modules", "@podaerie", "cli");
   const installedCf = process.platform === "win32"
     ? join(prefixDir, "node_modules", "cf")
     : join(prefixDir, "lib", "node_modules", "cf");
@@ -203,7 +203,7 @@ try {
     fail(`podaerie setup without cf did not print cf install guidance:\n${combined}`);
   }
 
-  console.log(`Isolated npm pack smoke test passed for podaerie@${rootPkg.version} (podaerie + podae bins, dist/workers present, cf excluded).`);
+  console.log(`Isolated npm pack smoke test passed for @podaerie/cli@${rootPkg.version} (podaerie + podae bins, dist/workers present, cf excluded).`);
 } finally {
   await rm(workRoot, { recursive: true, force: true });
 }

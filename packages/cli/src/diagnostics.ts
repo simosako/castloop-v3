@@ -289,7 +289,7 @@ export function buildDiagnosticIssue(
         target: "management_api",
         message: `Management Worker protocol version (${observed}) is incompatible with this CLI (expected protocol ${MANAGEMENT_PROTOCOL}).`,
         likely_cause: "The installed CLI and deployed management Worker are from different protocol versions.",
-        next_action: "Update the CLI (npm install -g podaerie@latest) or update the Workers (podaerie setup --update) so both use matching versions.",
+        next_action: "Update the CLI (npm install -g @podaerie/cli@latest) or update the Workers (podaerie setup --update) so both use matching versions.",
       };
     }
     case "management_malformed_response":

@@ -146,6 +146,7 @@ podaerie episode upload-cover s-abcdefgh e-abcdefgh guest.png
 ```markdown
 # PodAerie administrator workspace
 
+Install the CLI with `npm install -g @podaerie/cli`. When upgrading from the legacy package, first run `npm uninstall -g podaerie`.
 Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 

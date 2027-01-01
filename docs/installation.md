@@ -24,15 +24,15 @@ Keep credentials out of Git, command arguments, and shared terminals. Back up th
 
 ### Startup troubleshooting and when `cf` is needed
 
-- **CLI fails to start or prints a syntax/module error**: `podaerie doctor` can only run after Node.js starts the CLI. Check `node -v` first and ensure a supported version (`>=22.23.0`) is first on `PATH`, then confirm `podaerie --version` runs cleanly. If `podaerie` is not found after `npm install -g podaerie`, check `npm prefix -g` and ensure its `bin` directory is on `PATH`.
+- **CLI fails to start or prints a syntax/module error**: `podaerie doctor` can only run after Node.js starts the CLI. Check `node -v` first and ensure a supported version (`>=22.23.0`) is first on `PATH`, then confirm `podaerie --version` runs cleanly. If `podaerie` is not found after `npm install -g @podaerie/cli`, check `npm prefix -g` and ensure its `bin` directory is on `PATH`.
 - **When `cf` is needed**: `cf` (`npm install -g cf`) is required **only** for provisioning and redeploying Workers with `podaerie setup` (including `podaerie setup --update`). Day-to-day commands (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, `recover`, `restore`, `cleanup`) never invoke `cf` and work on a second machine without `cf` installed.
 
-## 1. Install `cf` and `podaerie`
+## 1. Install `cf` and `@podaerie/cli`
 
 Install the official Cloudflare CLI (`cf`) and PodAerie globally via npm:
 
 ```sh
-npm install -g cf podaerie
+npm install -g cf @podaerie/cli
 podaerie --version
 ```
 
@@ -63,11 +63,11 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 - [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — Create, consult, and revise Show editorial guidance (`production/<show-id>/GUIDE.md`)
 - [`podaerie-produce`](../skills/podaerie-produce/SKILL.md) — Manage Episode production drafts, BYO transcript reuse, and optional consented local transcription (`production/<show-id>/episodes/<episode-key>/`)
 
-Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
+Update skills with `npx skills update` and the CLI with `npm install -g @podaerie/cli@latest`.
 
 ### Optional local transcription package (`@podaerie/transcribe`)
 
-Core `podaerie` stays lightweight with no speech-recognition binaries or model weights. To enable CPU-only local transcription and speaker diarization (`podaerie-transcribe`), install `ffmpeg`, `tar` and `bzip2` on your system and then run:
+Core `@podaerie/cli` stays lightweight with no speech-recognition binaries or model weights. To enable CPU-only local transcription and speaker diarization (`podaerie-transcribe`), install `ffmpeg`, `tar` and `bzip2` on your system and then run:
 
 ```sh
 npx @podaerie/transcribe --help
@@ -190,7 +190,7 @@ Example JSON output (`podaerie doctor --json`):
   - `r2_credentials_missing` / `admin_token_missing`: run `podaerie auth list` to confirm the active profile (named profiles do not borrow keys from legacy or other profiles), check for empty `PODAERIE_*` env vars, and set missing values with `podaerie auth set <name>`.
   - `management_auth_failed` (HTTP 401): verify the active profile and update `admin_token` with `podaerie auth set admin_token`.
   - `management_capabilities_missing` (HTTP 404): verify `management_url`; brand-new `workers.dev` routes can briefly return `404` for 30–60 seconds while propagating.
-  - `management_protocol_mismatch`: align CLI and Worker versions (`npm install -g podaerie@latest` and `podaerie setup --update`).
+  - `management_protocol_mismatch`: align CLI and Worker versions (`npm install -g @podaerie/cli@latest` and `podaerie setup --update`).
   - `r2_access_denied`: verify the R2 API token's bucket scope and read/list permission for `management_bucket`.
 
 You can also confirm remote Show listing:
@@ -204,10 +204,24 @@ On a new installation expect `"shows":[]`, `"issues":[]`, and `"exit_code":0`.
 
 ## Updating PodAerie and Workers
 
+### Moving from the legacy package
+
+If you installed the old package globally, switch once in this order because both packages provide the same commands.
+
+```sh
+npm uninstall -g podaerie
+npm install -g @podaerie/cli
+podaerie --version
+```
+
+Upgrading from v0.8.0 preserves your workspace and credentials and requires no Worker update. To roll back, run `npm uninstall -g @podaerie/cli` followed by `npm install -g podaerie@0.8.0`.
+
+### Routine updates
+
 To update the CLI across all operating systems:
 
 ```sh
-npm install -g podaerie@latest
+npm install -g @podaerie/cli@latest
 podaerie --version
 ```
 
@@ -222,7 +236,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 
 Day-to-day CLI operations (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, etc.) do **not** require `cf`. On a second computer:
 
-1. Install Node.js `>=22.23.0` (`node -v`) and run `npm install -g podaerie`.
+1. Install Node.js `>=22.23.0` (`node -v`) and run `npm install -g @podaerie/cli`.
 2. Copy your non-secret workspace config (`.podaerie/config.toml`) into a workspace directory and configure the matching credentials in `~/.config/podaerie/credentials.toml` (or via `podaerie auth set` / `PODAERIE_*` environment variables; see [workspace and credentials](operations.md#workspace-and-credentials)).
 3. Run `podaerie doctor` inside that workspace to verify configuration, credentials, management compatibility, and R2 listing access before creating or pulling any Show.
 4. Run `podaerie pull` to download editable TOML metadata.

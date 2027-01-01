@@ -11,7 +11,8 @@ Use this skill to deploy a new PodAerie installation (`workers.dev` or `--custom
 
 1. Verify Node.js `>=22.23.0` (`node --version`), globally installed `cf` (`cf --version`), and globally installed `podaerie` (`podaerie --version`).
    - No `git clone`, repository checkout, `bun`, or `wrangler` is required.
-   - If `cf` or `podaerie` is missing or outdated, ask the user for approval before installing/updating globally via `npm install -g cf podaerie` (or `npm install -g podaerie@latest`).
+   - For an upgrade from the legacy global package, obtain approval to run `npm uninstall -g podaerie` before installing `@podaerie/cli`. Keep the workspace and credentials intact.
+   - If `cf` or `podaerie` is missing or outdated, ask the user for approval before installing/updating globally via `npm install -g cf @podaerie/cli` (or `npm install -g @podaerie/cli@latest`).
 2. Check Cloudflare authentication with `cf auth whoami --json` (read-only).
    - If unauthenticated, stop and ask the user to authenticate in their own terminal (`cf auth login` or exporting `CLOUDFLARE_API_TOKEN`). **Never ask the user to paste tokens or keys into chat.**
 3. Confirm whether the user wants a **new installation** or an **in-place Worker update (`--update`)**, whether they want `workers.dev` only or `--custom-domain <host>` (plus optional `--zone-id <id>`), and confirm the prefix (lowercase letters, digits, internal hyphens, max 61 chars) and workspace directory (default `~/podaerie-workspace`).
@@ -61,7 +62,7 @@ Always pause for explicit user approval before:
 ## Update an existing installation (or add `--custom-domain`)
 
 1. Ensure no unresolved pending operations exist in the workspace (`ls <dir>/.podaerie/pending`).
-2. Confirm the user has updated the CLI if upgrading versions (`npm install -g podaerie@latest && podaerie --version`).
+2. Confirm the user has updated the CLI if upgrading versions (`npm install -g @podaerie/cli@latest && podaerie --version`).
 3. Preview the update (with optional `--custom-domain <host>` to enable or idempotently reconcile custom delivery on an existing `workers.dev` installation):
    ```sh
    podaerie setup --update --workspace <dir> --dry-run

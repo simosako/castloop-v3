@@ -23,8 +23,10 @@ PodAerie (renamed from Castloop / `castloop-v3` in v0.7.0) is an early-stage pro
 
 Requires [Node.js](https://nodejs.org/) `>=22.23.0` (Node 22 LTS or Node 24 LTS) and a Cloudflare account with Workers and R2 enabled:
 
+**Upgrading from v0.8.0?** Run `npm uninstall -g podaerie` once, then `npm install -g @podaerie/cli`. Your workspace and credentials carry over. No Worker update is required.
+
 ```sh
-npm install -g cf podaerie
+npm install -g cf @podaerie/cli
 cf auth login
 podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace --dry-run
 podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
@@ -33,15 +35,15 @@ podaerie setup --prefix my-podcast --workspace ~/podaerie-workspace
 Both `podaerie` and the shorter alias `podae` invoke the same CLI. To update later:
 
 ```sh
-npm install -g podaerie@latest
-podaerie setup --update --workspace ~/podaerie-workspace
+npm install -g @podaerie/cli@latest
+podaerie --version
 ```
 
 ## Get started
 
 | What do you want to do? | Start here |
 | --- | --- |
-| Set up hosting | Install `cf` and `podaerie` via npm and run `podaerie setup` following the [installation guide](docs/installation.md) (or use the [setup skill](skills/podaerie-setup/SKILL.md)). Usage beyond Cloudflare free allowances may incur charges. |
+| Set up hosting | Install `cf` and `@podaerie/cli` via npm and run `podaerie setup` following the [installation guide](docs/installation.md) (or use the [setup skill](skills/podaerie-setup/SKILL.md)). Usage beyond Cloudflare free allowances may incur charges. |
 | Start a new podcast | [Publish your first Show and Episode](docs/getting-started.md) (or use the [onboarding skill](skills/podaerie-onboarding/SKILL.md)), then listen in your app. |
 | Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) (or use the [migration skill](skills/podaerie-migrate/SKILL.md)) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
 | Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md) (or use the [operations skill](skills/podaerie/SKILL.md)). |
@@ -93,7 +95,7 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 
 ## Optional local transcription (`@podaerie/transcribe`)
 
-PodAerie core (`podaerie`) includes no native transcription binaries or model weights. If you want CPU-only local transcription and speaker diarization to draft Episode titles, summaries, show notes, and chapters (full verbatim transcript publishing is out of scope for v0.9.0), install or invoke the separate optional package with `ffmpeg`, `tar` and `bzip2` available on your system:
+PodAerie core (`@podaerie/cli`) includes no native transcription binaries or model weights. If you want CPU-only local transcription and speaker diarization to draft Episode titles, summaries, show notes, and chapters (full verbatim transcript publishing is out of scope for v0.9.0), install or invoke the separate optional package with `ffmpeg`, `tar` and `bzip2` available on your system:
 
 ```sh
 npx @podaerie/transcribe --help
@@ -103,7 +105,7 @@ podaerie-transcribe episode.mp3 --out-dir production/<show-id>/episodes/<episode
 
 First-time model downloads require explicit confirmation (interactive prompt or `--accept-download`) and cache verified archives outside your workspace (`~/.cache/podaerie/transcribe/models/` or `PODAERIE_TRANSCRIBE_CACHE_DIR`). See [`@podaerie/transcribe`](packages/transcribe/README.md) and [third-party model notices](packages/transcribe/THIRD_PARTY_NOTICES.md). If you already have an external transcript, place it directly in `production/<show-id>/episodes/<episode-key>/` and use `podaerie-produce` without installing `@podaerie/transcribe`.
 
-Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
+Update skills with `npx skills update` and the CLI with `npm install -g @podaerie/cli@latest`.
 
 ## Documentation
 
@@ -119,7 +121,7 @@ Update skills with `npx skills update` and the CLI with `npm install -g podaerie
 
 [Release notes](docs/release-notes.md)
 
-PodAerie is distributed via npm (`podaerie`) and documented on [GitHub Releases](https://github.com/simosako/podaerie/releases). The project is under active development; review the documentation and verification notes before deploying.
+PodAerie is distributed via npm (`@podaerie/cli`) and documented on [GitHub Releases](https://github.com/simosako/podaerie/releases). The project is under active development; review the documentation and verification notes before deploying.
 
 ## License
 
@@ -132,6 +134,7 @@ Install Node.js `>=22.23.0` (tested on Node 22 and Node 24), then run the local 
 ```sh
 npm ci
 npm run build:cli
+node --test scripts/publish-packages.test.mjs
 npm run test:domain
 npm run test:cli
 npm run test:transcribe
@@ -141,4 +144,4 @@ npm run typecheck
 npm run verify:bundles
 ```
 
-Pushing a `v*` tag runs verification and an isolated `npm pack` smoke test, publishes `podaerie` to npm with provenance, and creates a GitHub Release.
+Pushing a `v*` tag runs verification and an isolated `npm pack` smoke test, publishes `@podaerie/cli` and `@podaerie/transcribe` to npm with provenance, and creates a GitHub Release.

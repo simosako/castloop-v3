@@ -1,6 +1,6 @@
 # PodAerie v0.9.0
 
-Update with `npm install -g podaerie@latest` and check that `podaerie --version` prints `0.9.0`. Existing v0.8.0 deployments need no Worker update or data migration. Publishing still works without an AI agent or transcription tools.
+**The CLI is now `@podaerie/cli`.** If you installed the old package globally, run `npm uninstall -g podaerie` first. Install with `npm install -g @podaerie/cli` and check that `podaerie --version` prints `0.9.0`. Existing v0.8.0 deployments need no Worker update or data migration. Publishing still works without an AI agent or transcription tools.
 
 ## What's new
 

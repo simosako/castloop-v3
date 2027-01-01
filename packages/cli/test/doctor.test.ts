@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGEMENT_PROTOCOL } from "@podaerie/domain";
+import { buildDiagnosticIssue } from "../src/diagnostics";
 import { collectDoctorReport, renderDoctorText } from "../src/doctor";
 import { serveFetch, spawnCapture } from "./helpers";
 
@@ -31,6 +32,12 @@ function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
 }
 
 describe("collectDoctorReport", () => {
+  it("points protocol mismatch guidance to the scoped CLI", () => {
+    const issue = buildDiagnosticIssue("management_protocol_mismatch");
+    expect(issue.next_action).toContain("npm install -g @podaerie/cli@latest");
+    expect(issue.next_action).toContain("podaerie setup --update");
+  });
+
   it("passes on a healthy second machine with no Shows, empty bucket, and explains cf and R2 listing limits", async () => {
     const root = await makeTempDir();
     const xdg = await makeTempDir();
