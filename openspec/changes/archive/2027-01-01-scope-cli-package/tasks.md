@@ -12,7 +12,7 @@
 ## 3. Verification
 
 - [x] 3.1 Run release checks including tests, typecheck, Worker bundle verification and both isolated pack smoke tests. Check active documentation for stale commands.
-- [ ] 3.2 Run an EGM drift report against this change and retest fixes. Sync the specs including the distribution purpose, validate strictly and archive after verification.
+- [x] 3.2 Run an EGM drift report against this change and retest fixes. Sync the specs including the distribution purpose, validate strictly and archive after verification.
 
 ## Release follow-up
 
