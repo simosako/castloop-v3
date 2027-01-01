@@ -61,8 +61,23 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 - [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
 - [`podaerie`](../skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
 - [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — Create, consult, and revise Show editorial guidance (`production/<show-id>/GUIDE.md`)
+- [`podaerie-produce`](../skills/podaerie-produce/SKILL.md) — Manage Episode production drafts, BYO transcript reuse, and optional consented local transcription (`production/<show-id>/episodes/<episode-key>/`)
 
 Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
+
+### Optional local transcription package (`@podaerie/transcribe`)
+
+Core `podaerie` stays lightweight with no speech-recognition binaries or model weights. To enable CPU-only local transcription and speaker diarization (`podaerie-transcribe`), install system `ffmpeg` and then run:
+
+```sh
+npx @podaerie/transcribe --help
+# Or install globally:
+npm install -g @podaerie/transcribe
+```
+
+Models are downloaded only after explicit consent (interactive prompt or `--accept-download`) into `~/.cache/podaerie/transcribe/models/` (override with `PODAERIE_TRANSCRIBE_CACHE_DIR`), alongside `THIRD_PARTY_NOTICES.md`. See [`packages/transcribe/THIRD_PARTY_NOTICES.md`](../packages/transcribe/THIRD_PARTY_NOTICES.md) for license attribution (`sherpa-onnx` Apache-2.0, `SenseVoiceSmall 2024-07-17 int8` MIT / FunASR Model License v1.1, `pyannote-segmentation-3-0` MIT, `wespeaker_en_voxceleb_resnet34_LM` Apache-2.0 / CC BY 4.0, system `ffmpeg`).
+
+If you version your workspace in Git, consider ignoring large local audio and working draft files under `production/<show-id>/episodes/<episode-key>/` (for example `production/*/episodes/*/*.mp3`, `*.m4a`, `*.wav`, or `production/`).
 
 ## 2. Preview and run `podaerie setup`
 

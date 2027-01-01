@@ -247,6 +247,15 @@ If the administrator chooses to stop retrying an unresolved operation, `podaerie
 
 Retain private R2 objects independently, including old versions needed for recovery. A database rewind will not restore deleted media. See [recovery procedures](migration-and-restore.md) for delivery retries, rebuilds with downtime, SQLite downloads and per-Show point-in-time recovery.
 
+## Episode production workspace and optional transcription
+
+Keep per-Episode drafting artifacts under `production/<show-id>/episodes/<episode-key>/` (where `<episode-key>` matches `e-xxxxxxxx` for an existing Episode or a slug before creation):
+
+- Place bring-your-own (BYO) transcripts (`transcript.md`, `transcript.txt`, `transcript.srt`, `transcript.vtt`, or `transcript.json`) in that directory to reuse them directly with [`podaerie-produce`](../skills/podaerie-produce/SKILL.md).
+- For optional CPU-only local transcription and speaker diarization, run `podaerie-transcribe` / `npx @podaerie/transcribe` (requires system `ffmpeg`; models are cached outside the workspace under `~/.cache/podaerie/transcribe/models/` or `PODAERIE_TRANSCRIBE_CACHE_DIR` with explicit download consent). See [`packages/transcribe/THIRD_PARTY_NOTICES.md`](../packages/transcribe/THIRD_PARTY_NOTICES.md).
+- Add large local media files or `production/` drafts to `.gitignore` if you track your workspace in Git.
+- Full verbatim transcript publication is out of scope for v0.9.0; transcripts are used strictly as unproofread drafting material for titles, summaries, show notes, and chapter suggestions.
+
 ## Delivery changes
 
 After configuring and verifying the custom domain as described in [deployment](deployment.md), use `podaerie delivery migrate <show> --to https://podcasts.example.com`. `podaerie delivery rollback <show>` selects the previously committed origin, or cancels a pending migration by returning to the current origin. Both require confirmation. `check` reports the current and pending origin. An unsuccessful cutover remains pending for explicit whole-Show `recover`. Clients may retain a permanent redirect after rollback; do not remove the custom domain until affected clients have been addressed.

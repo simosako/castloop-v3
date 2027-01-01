@@ -172,6 +172,7 @@ Run `podaerie --help` here. In a configured workspace, use `podaerie show list` 
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 
 - Check `production/<show-id>/GUIDE.md` before editorial work when present; use `podaerie-editorial` to create or update it.
+- Keep per-Episode drafts and optional transcripts under `production/<show-id>/episodes/<episode-key>/`; use `podaerie-produce` for BYO or consented local transcription and Episode drafting.
 - Preview changes with `--dry-run` where supported.
 - Obtain explicit administrator approval before publishing, scheduling or deleting content.
 - Keep credentials out of chat, logs and version control.
@@ -185,12 +186,14 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-migrate` for RSS import and host transfer
 - `podaerie` for routine operations, schedules and recovery
 - `podaerie-editorial` for Show editorial guidance (`production/<show-id>/GUIDE.md`)
+- `podaerie-produce` for Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`)
 ```
 
 ## Next steps
 
 - Add another Episode with `podaerie episode create` (or `podaerie episode new <show-id>`).
 - Record confirmed Show tone, naming, title, show-notes, and cadence conventions in `production/<show-id>/GUIDE.md` with the [editorial skill](../skills/podaerie-editorial/SKILL.md).
+- Keep per-Episode BYO or optional local transcripts (`@podaerie/transcribe`) and editorial drafts under `production/<show-id>/episodes/<episode-key>/` using the [production skill](../skills/podaerie-produce/SKILL.md). Consider adding local audio files or `production/` working drafts to `.gitignore` if you use Git in your workspace.
 - Use `podaerie pull --show <show-id>` before editing metadata on another computer.
 - See the [operations guide](operations.md) for editing, replacing audio, withdrawing Episodes, recovery, and backups.
 - [Compare delivery domains](delivery-domains.md) before submitting your feed to directories.
