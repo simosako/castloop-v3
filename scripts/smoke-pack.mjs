@@ -36,7 +36,7 @@ if (stagedPkg.bin?.podaerie !== "dist/podaerie.mjs" || stagedPkg.bin?.podae !== 
 
 for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
   const map = stagedPkg[field] ?? {};
-  for (const forbidden of ["cf", "wrangler"]) {
+  for (const forbidden of ["cf", "wrangler", "sherpa-onnx-node", "@podaerie/transcribe"]) {
     if (forbidden in map) fail(`forbidden dependency "${forbidden}" found in staged ${field}`);
   }
   for (const [dep, range] of Object.entries(map)) {
@@ -160,7 +160,9 @@ try {
     !guide.includes("podaerie show list") ||
     !guide.includes("npx skills add simosako/podaerie") ||
     !guide.includes("production/<show-id>/GUIDE.md") ||
-    !guide.includes("podaerie-editorial")
+    !guide.includes("podaerie-editorial") ||
+    !guide.includes("production/<show-id>/episodes/<episode-key>/") ||
+    !guide.includes("podaerie-produce")
   ) {
     fail("installed podaerie init produced an incomplete workspace guide");
   }
