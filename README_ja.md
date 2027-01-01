@@ -93,7 +93,7 @@ npx skills add simosako/podaerie
 
 ## 任意のローカル文字起こし（`@podaerie/transcribe`）
 
-PodAerie 本体（`podaerie`）にはネイティブ文字起こしライブラリやモデル重みを含めていません。タイトル・概要・Shownote・チャプター候補の下書き作成向けに CPU のみのローカル文字起こし・話者分離を使いたい場合（全文書き起こし公開は v0.9.0 のスコープ外）、システム導入済みの `ffmpeg` とあわせて別パッケージを利用します。
+PodAerie 本体（`podaerie`）にはネイティブ文字起こしライブラリやモデル重みを含めていません。タイトル・概要・Shownote・チャプター候補の下書き作成向けに CPU のみのローカル文字起こし・話者分離を使いたい場合（全文書き起こし公開は v0.9.0 のスコープ外）、システムに `ffmpeg`、`tar`、`bzip2` を導入し、別パッケージを利用します。
 
 ```sh
 npx @podaerie/transcribe --help

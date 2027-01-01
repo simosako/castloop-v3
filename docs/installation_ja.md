@@ -67,7 +67,7 @@ npx skills add simosako/podaerie
 
 ### 任意のローカル文字起こしパッケージ（`@podaerie/transcribe`）
 
-`podaerie` 本体には音声認識バイナリやモデル重みを同梱していません。CPU のみのローカル文字起こし・話者分離（`podaerie-transcribe`）を使う場合は、システムに `ffmpeg` を導入したうえで次を実行します。
+`podaerie` 本体には音声認識バイナリやモデル重みを同梱していません。CPU のみのローカル文字起こし・話者分離（`podaerie-transcribe`）を使う場合は、システムに `ffmpeg`、`tar`、`bzip2` を導入したうえで次を実行します。
 
 ```sh
 npx @podaerie/transcribe --help

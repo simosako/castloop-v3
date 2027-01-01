@@ -67,7 +67,7 @@ Update skills with `npx skills update` and the CLI with `npm install -g podaerie
 
 ### Optional local transcription package (`@podaerie/transcribe`)
 
-Core `podaerie` stays lightweight with no speech-recognition binaries or model weights. To enable CPU-only local transcription and speaker diarization (`podaerie-transcribe`), install system `ffmpeg` and then run:
+Core `podaerie` stays lightweight with no speech-recognition binaries or model weights. To enable CPU-only local transcription and speaker diarization (`podaerie-transcribe`), install `ffmpeg`, `tar` and `bzip2` on your system and then run:
 
 ```sh
 npx @podaerie/transcribe --help

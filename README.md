@@ -93,7 +93,7 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 
 ## Optional local transcription (`@podaerie/transcribe`)
 
-PodAerie core (`podaerie`) includes no native transcription binaries or model weights. If you want CPU-only local transcription and speaker diarization to draft Episode titles, summaries, show notes, and chapters (full verbatim transcript publishing is out of scope for v0.9.0), install or invoke the separate optional package with system `ffmpeg` available:
+PodAerie core (`podaerie`) includes no native transcription binaries or model weights. If you want CPU-only local transcription and speaker diarization to draft Episode titles, summaries, show notes, and chapters (full verbatim transcript publishing is out of scope for v0.9.0), install or invoke the separate optional package with `ffmpeg`, `tar` and `bzip2` available on your system:
 
 ```sh
 npx @podaerie/transcribe --help

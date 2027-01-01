@@ -1,3 +1,17 @@
+# PodAerie v0.9.0
+
+Update with `npm install -g podaerie@latest` and check that `podaerie --version` prints `0.9.0`. Existing v0.8.0 deployments need no Worker update or data migration. Publishing still works without an AI agent or transcription tools.
+
+## What's new
+
+- **Show editorial guidance.** Use `podaerie-editorial` to turn confirmed preferences about tone, format and scheduling into a reusable `production/<show-id>/GUIDE.md`. Editing the guide leaves scheduled Episodes unchanged.
+- **Episode drafts.** Put an existing transcript in `production/<show-id>/episodes/<episode-key>/` and ask `podaerie-produce` to draft titles, a summary, show notes and chapter suggestions in `draft.md`. You can start before an Episode has an ID. Drafting does not publish the Episode or the transcript.
+- **Optional local transcription.** Install `ffmpeg`, `tar` and `bzip2`, then run `npx @podaerie/transcribe --help`. The [standalone CLI](../packages/transcribe/README.md) runs SenseVoice on the CPU and supports speaker diarization. Model downloads require confirmation. The main CLI installs no speech models or native transcription runtime.
+
+## Using the new skills
+
+Run `npx skills add simosako/podaerie` and select [the two new skills](installation.md#ai-agent-skills). New workspaces include both in `AGENTS.md`. Existing instructions are preserved, so you can add the guide and draft paths to your own instructions when ready.
+
 # PodAerie v0.8.0
 
 Update with `npm install -g podaerie@latest` and verify that `podaerie --version` prints `0.8.0`. Existing v0.7.2 deployments need no Worker update or data migration.
