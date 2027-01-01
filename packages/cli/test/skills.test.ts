@@ -5,13 +5,20 @@ import { expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const skills = join(root, "skills");
-const names = ["podaerie", "podaerie-migrate", "podaerie-onboarding", "podaerie-setup"];
+const names = ["podaerie", "podaerie-editorial", "podaerie-migrate", "podaerie-onboarding", "podaerie-setup"];
 const docs = "https://github.com/simosako/podaerie/blob/main/docs/";
 const categories = "references/apple-categories.json";
 
-test("ships the four lifecycle skills", () => {
+test("ships the five lifecycle skills", () => {
   const directories = readdirSync(skills, { withFileTypes: true }).filter(entry => entry.isDirectory());
   expect(directories.map(entry => entry.name).sort()).toEqual(names);
+});
+
+test.each(["README.md", "README_ja.md", "docs/installation.md", "docs/installation_ja.md"])("%s documents all five skills and npx skills installation", file => {
+  const text = readFileSync(join(root, file), "utf8");
+  expect(text).toContain("npx skills add simosako/podaerie");
+  expect(text).toContain("npx skills update");
+  for (const name of names) expect(text).toContain(name);
 });
 
 test.each(names)("%s is self-contained", name => {

@@ -42,11 +42,16 @@ Keep [`check` and delivery probes](operations.md#diagnostics) for content valida
 - Exercise a fresh workspace, a healthy installation, a stopped Show with published Episodes, a partially failing multi-Show workspace and a second machine without `cf`. Confirm diagnostics cause no changes or retries. Include clean npm installation and macOS/Windows checks where available.
 - Prefer existing CLI and Worker interfaces. Review any proposed protocol change separately. Keep automatic repairs, continuous monitoring and new hosted services outside this release.
 
-## After v0.8.0 — Podcast operations with the administrator's own AI agent
+## v0.9.0 roadmap — Podcast operations with the administrator's own AI agent
 
 Support the administrator's existing environment, such as Claude Code or Codex. Keep core operations available through the CLI. Provide reusable instructions, skills and tools without requiring a particular AI provider. Evaluate MCP only where it improves on CLI and JSON workflows.
 
-- **Show-specific guidance** — editorial conventions, time zones, release cadence, approval rules, reusable Episode and show notes templates, and an easy way to add AGENTS.md to existing workspaces without overwriting edits.
+1. **Editorial guidance (agreed, OpenSpec `editorial-workspace`).** Keep workspace `AGENTS.md` short. Point to the standalone `podaerie-editorial` interview skill and `production/<show-id>/GUIDE.md`. A single Markdown guide is sufficient. Split out a glossary or templates only when useful. Use Show metadata and up to the latest ten published Episodes to suggest rules. Persist only confirmed knowledge. Keep one-off requests and unconfirmed suggestions out of durable guidance. The agent interprets cadence and checks existing reservations. PodAerie manages explicit reservations. Editing guidance never changes reservations.
+2. **Transcription (design next).** Decide how to use existing transcripts, local tools and optional external services, including consent, timestamps and reuse. This can be designed while the editorial skill is implemented.
+3. **Production workspace (open).** Decide how to organize per-Episode files and resume work across agents. Keep these decisions independent of the Show guide.
+
+### Further candidates
+
 - **Production assistance** — transcription, show notes, chapter suggestions, promotional copy and post-release verification. Keep publication under administrator control and obtain approval before sending private media to any external service.
 
 ## Other unscheduled candidates

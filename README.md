@@ -45,6 +45,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 | Start a new podcast | [Publish your first Show and Episode](docs/getting-started.md) (or use the [onboarding skill](skills/podaerie-onboarding/SKILL.md)), then listen in your app. |
 | Bring an existing podcast | [Import the RSS feed](docs/migration-and-restore.md#prepare-a-podcast-from-another-host) (or use the [migration skill](skills/podaerie-migrate/SKILL.md)) to preserve Episode IDs. Keep the old host active until you verify the new feed. |
 | Manage an existing installation | [Check publication, edit or withdraw an Episode](docs/operations.md) (or use the [operations skill](skills/podaerie/SKILL.md)). |
+| Record editorial preferences | Store confirmed Show conventions in `production/<show-id>/GUIDE.md` using the [editorial skill](skills/podaerie-editorial/SKILL.md). |
 
 [日本語のインストール手順](docs/installation_ja.md) · [最初の番組とエピソードを公開する](docs/getting-started_ja.md)
 
@@ -86,6 +87,7 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 - [`podaerie-onboarding`](skills/podaerie-onboarding/SKILL.md) — Create a Show and publish its first Episode
 - [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
 - [`podaerie`](skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
+- [`podaerie-editorial`](skills/podaerie-editorial/SKILL.md) — Create, consult, and revise Show editorial guidance (`production/<show-id>/GUIDE.md`)
 
 Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
 

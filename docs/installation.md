@@ -60,6 +60,7 @@ Append `-g` to install across projects or `--skill podaerie-setup` to install on
 - [`podaerie-onboarding`](../skills/podaerie-onboarding/SKILL.md) — Create a Show and publish its first Episode
 - [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — Import an RSS feed and transfer hosting
 - [`podaerie`](../skills/podaerie/SKILL.md) — Manage Episodes, schedules, and recovery
+- [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — Create, consult, and revise Show editorial guidance (`production/<show-id>/GUIDE.md`)
 
 Update skills with `npx skills update` and the CLI with `npm install -g podaerie@latest`.
 

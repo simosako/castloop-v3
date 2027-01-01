@@ -45,6 +45,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 | 新しい番組を始める | [最初の番組とエピソードを公開する](docs/getting-started_ja.md)（または[オンボーディングスキル](skills/podaerie-onboarding/SKILL.md)）。公開後にアプリで再生を確認します。 |
 | 既存の番組を移す | [RSS フィードの取り込み（英語）](docs/migration-and-restore.md#prepare-a-podcast-from-another-host)（または[移行スキル](skills/podaerie-migrate/SKILL.md)）で各回の識別子を引き継ぎます。新しい配信を確認するまで、元のサービスを継続してください。 |
 | 導入済みの番組を管理する | [公開状況の確認、編集、公開停止（英語）](docs/operations.md)（または[運用スキル](skills/podaerie/SKILL.md)）を参照してください。 |
+| 番組ごとの編集ルールを整える | 確定した編集方針を `production/<show-id>/GUIDE.md` にまとめます（[編集ガイドスキル](skills/podaerie-editorial/SKILL.md)）。 |
 
 [Installation](docs/installation.md) · [Getting started](docs/getting-started.md)
 
@@ -86,6 +87,7 @@ npx skills add simosako/podaerie
 - [`podaerie-onboarding`](skills/podaerie-onboarding/SKILL.md) — 番組の作成と初回公開
 - [`podaerie-migrate`](skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
 - [`podaerie`](skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
+- [`podaerie-editorial`](skills/podaerie-editorial/SKILL.md) — 番組ごとの編集ガイド（`production/<show-id>/GUIDE.md`）の作成・参照・更新
 
 スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
 
