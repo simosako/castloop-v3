@@ -60,6 +60,7 @@ npx skills add simosako/podaerie
 - [`podaerie-onboarding`](../skills/podaerie-onboarding/SKILL.md) — 番組の作成と初回公開
 - [`podaerie-migrate`](../skills/podaerie-migrate/SKILL.md) — RSS フィードの取り込みと配信元の移行
 - [`podaerie`](../skills/podaerie/SKILL.md) — エピソードの管理、公開予約、復旧
+- [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — 番組ごとの編集ガイド（`production/<show-id>/GUIDE.md`）の作成・参照・更新
 
 スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
 

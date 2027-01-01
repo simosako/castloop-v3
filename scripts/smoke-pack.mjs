@@ -156,7 +156,12 @@ try {
   const init = run(join(prefixBin, "podaerie"), ["init"], { cwd: isolatedCwd, env: isolatedEnv });
   if (init.status !== 0) fail("installed podaerie init failed");
   const guide = await readFile(join(isolatedCwd, "AGENTS.md"), "utf8");
-  if (!guide.includes("podaerie show list") || !guide.includes("npx skills add simosako/podaerie")) {
+  if (
+    !guide.includes("podaerie show list") ||
+    !guide.includes("npx skills add simosako/podaerie") ||
+    !guide.includes("production/<show-id>/GUIDE.md") ||
+    !guide.includes("podaerie-editorial")
+  ) {
     fail("installed podaerie init produced an incomplete workspace guide");
   }
 

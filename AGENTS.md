@@ -58,3 +58,4 @@ Design for one administrator running a lightweight podcast service on Cloudflare
   - [podaerie-onboarding](skills/podaerie-onboarding/SKILL.md) for creating a new Show and publishing the first Episode.
   - [podaerie-migrate](skills/podaerie-migrate/SKILL.md) for RSS import, warning triage, upload verification and host transfer.
   - [podaerie](skills/podaerie/SKILL.md) for day-2 Show/Episode operations, schedules and recovery through the CLI.
+  - [podaerie-editorial](skills/podaerie-editorial/SKILL.md) for creating, consulting and revising Show editorial guidance (`production/<show-id>/GUIDE.md`).

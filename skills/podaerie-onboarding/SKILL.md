@@ -5,7 +5,7 @@ description: Guide a user from a configured PodAerie workspace through creating 
 
 # Launch a new podcast with PodAerie
 
-Use this skill in an already-configured PodAerie workspace to create a new Show and publish its first Episode (you can invoke `podaerie` or its shorthand alias `podae`). If Cloudflare hosting or the CLI workspace is not set up yet, start with `podaerie-setup`. For ongoing edits, schedules, and recovery after launch, use `podaerie`.
+Use this skill in an already-configured PodAerie workspace to create a new Show and publish its first Episode (you can invoke `podaerie` or its shorthand alias `podae`). If Cloudflare hosting or the CLI workspace is not set up yet, start with `podaerie-setup`. For ongoing edits, schedules, and recovery after launch, use `podaerie`. For Show editorial guidance (`production/<show-id>/GUIDE.md`), use `podaerie-editorial`.
 
 ## Prerequisites
 

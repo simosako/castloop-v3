@@ -163,7 +163,7 @@ Use `episode update` with `--clear-author` or `--clear-artwork` to inherit the c
 
 ## Customize AGENTS.md
 
-`podaerie init` and new deployments with `podaerie setup` create `AGENTS.md` beside `.podaerie/` if absent. For an existing workspace, copy the example below into that file or merge it with your instructions. You can add your editorial checklist and approval process without reinitializing. If your agent ignores this file, name the relevant skill in your request. Installing skills is optional.
+`podaerie init` and new deployments with `podaerie setup` create `AGENTS.md` beside `.podaerie/` if absent. Existing `AGENTS.md` files are never rewritten automatically. For an existing workspace, copy the example below into `AGENTS.md` or merge the `production/<show-id>/GUIDE.md` and `podaerie-editorial` pointers into your instructions without reinitializing. You can also keep per-Show editorial preferences in `production/<show-id>/GUIDE.md` (with optional linked files such as `glossary.md` when needed). If your agent ignores `AGENTS.md`, name the relevant skill in your request. Installing skills is optional.
 
 ```markdown
 # PodAerie administrator workspace
@@ -171,6 +171,7 @@ Use `episode update` with `--clear-author` or `--clear-artwork` to inherit the c
 Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 
+- Check `production/<show-id>/GUIDE.md` before editorial work when present; use `podaerie-editorial` to create or update it.
 - Preview changes with `--dry-run` where supported.
 - Obtain explicit administrator approval before publishing, scheduling or deleting content.
 - Keep credentials out of chat, logs and version control.
@@ -183,11 +184,13 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-onboarding` for the first Show and Episode
 - `podaerie-migrate` for RSS import and host transfer
 - `podaerie` for routine operations, schedules and recovery
+- `podaerie-editorial` for Show editorial guidance (`production/<show-id>/GUIDE.md`)
 ```
 
 ## Next steps
 
 - Add another Episode with `podaerie episode create` (or `podaerie episode new <show-id>`).
+- Record confirmed Show tone, naming, title, show-notes, and cadence conventions in `production/<show-id>/GUIDE.md` with the [editorial skill](../skills/podaerie-editorial/SKILL.md).
 - Use `podaerie pull --show <show-id>` before editing metadata on another computer.
 - See the [operations guide](operations.md) for editing, replacing audio, withdrawing Episodes, recovery, and backups.
 - [Compare delivery domains](delivery-domains.md) before submitting your feed to directories.

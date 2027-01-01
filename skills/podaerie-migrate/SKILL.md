@@ -5,7 +5,7 @@ description: Guide offline RSS import, warning triage, resumable media upload, f
 
 # Import and migrate a podcast with PodAerie
 
-Use this skill to import an existing podcast RSS feed into PodAerie, verify feed/media parity, and coordinate host transfer (you can invoke `podaerie` or its shorthand alias `podae`). Keep the old podcast host active until the new PodAerie feed is verified in a podcast app. See [migration-and-restore](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md) and `podaerie` for detailed command semantics.
+Use this skill to import an existing podcast RSS feed into PodAerie, verify feed/media parity, and coordinate host transfer (you can invoke `podaerie` or its shorthand alias `podae`). Keep the old podcast host active until the new PodAerie feed is verified in a podcast app. See [migration-and-restore](https://github.com/simosako/podaerie/blob/main/docs/migration-and-restore.md) and `podaerie` for detailed command semantics, and use `podaerie-editorial` to create or update Show editorial guidance (`production/<show-id>/GUIDE.md`) from the imported Show.
 
 ## Prerequisites
 

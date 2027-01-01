@@ -6,6 +6,7 @@ export const workspaceGuide = `# PodAerie administrator workspace
 Run \`podaerie --help\` here. In a configured workspace, use \`podaerie show list\` to inspect Shows without changing them.
 Use the CLI for changes. Do not edit \`.podaerie/\` internals.
 
+- Check \`production/<show-id>/GUIDE.md\` before editorial work when present; use \`podaerie-editorial\` to create or update it.
 - Preview changes with \`--dry-run\` where supported.
 - Obtain explicit administrator approval before publishing, scheduling or deleting content.
 - Keep credentials out of chat, logs and version control.
@@ -18,6 +19,7 @@ The administrator can install skills separately with \`npx skills add simosako/p
 - \`podaerie-onboarding\` for the first Show and Episode
 - \`podaerie-migrate\` for RSS import and host transfer
 - \`podaerie\` for routine operations, schedules and recovery
+- \`podaerie-editorial\` for Show editorial guidance (\`production/<show-id>/GUIDE.md\`)
 `;
 
 export async function writeWorkspaceGuide(workspace: string, warn: (message: string) => void = console.error): Promise<void> {

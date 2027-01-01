@@ -141,7 +141,7 @@ podaerie episode upload-cover s-abcdefgh e-abcdefgh guest.png
 
 ## AGENTS.md のカスタマイズ
 
-`podaerie init` または `podaerie setup` での新規構築時に、`.podaerie/` と同じ階層に `AGENTS.md` がなければ作成されます。既存の作業フォルダーでは、再初期化せずに以下の例をコピーするか、必要な部分を既存の指示に追記してください。番組ごとの編集ルールや承認手順も追加できます。エージェントがファイルを読み込まない場合は、依頼時にスキル名を指定してください。スキルのインストールは任意です。
+`podaerie init` または `podaerie setup` での新規構築時に、`.podaerie/` と同じ階層に `AGENTS.md` がなければ作成されます。既存の `AGENTS.md` は自動で書き換えられません。既存の作業フォルダーでは、再初期化せずに以下の例をコピーするか、`production/<show-id>/GUIDE.md` と `podaerie-editorial` への案内行を既存の指示に追記してください。番組ごとの編集方針は `production/<show-id>/GUIDE.md`（必要に応じて `glossary.md` などのリンク先ファイル）にまとめられます。エージェントがファイルを読み込まない場合は、依頼時にスキル名を指定してください。スキルのインストールは任意です。
 
 ```markdown
 # PodAerie administrator workspace
@@ -149,6 +149,7 @@ podaerie episode upload-cover s-abcdefgh e-abcdefgh guest.png
 Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 
+- Check `production/<show-id>/GUIDE.md` before editorial work when present; use `podaerie-editorial` to create or update it.
 - Preview changes with `--dry-run` where supported.
 - Obtain explicit administrator approval before publishing, scheduling or deleting content.
 - Keep credentials out of chat, logs and version control.
@@ -161,11 +162,13 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-onboarding` for the first Show and Episode
 - `podaerie-migrate` for RSS import and host transfer
 - `podaerie` for routine operations, schedules and recovery
+- `podaerie-editorial` for Show editorial guidance (`production/<show-id>/GUIDE.md`)
 ```
 
 ## 次に読むもの
 
 - 次の回を追加するには `podaerie episode create`（または `podaerie episode new <show-id>`）を実行します。
+- 番組ごとの口調、表記、タイトル形式、配信曜日の目安などを `production/<show-id>/GUIDE.md` に整理するには、[編集ガイドスキル](../skills/podaerie-editorial/SKILL.md)を使えます。
 - 別のパソコンで番組情報を編集する前に `podaerie pull --show <show-id>` を実行してください。
 - 編集、音源の差し替え、公開停止、復旧、バックアップは[運用ガイド（英語）](operations.md)を参照してください。
 - 番組をディレクトリに登録する前に[配信ドメインの選び方](delivery-domains_ja.md)を確認しましょう。
