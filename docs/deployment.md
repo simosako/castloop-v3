@@ -1,6 +1,6 @@
 # Deployment and permissions
 
-For a first installation, use the [installation guide](installation.md) (`npm install -g cf podaerie` and `podaerie setup`). Use this reference to review architecture, Worker bindings, permissions, or optional features. [Compare delivery domains](delivery-domains.md) before configuring a custom hostname.
+For a first installation, use the [installation guide](installation.md) (`npm install -g cf @podaerie/cli` and `podaerie setup`). Use this reference to review architecture, Worker bindings, permissions, or optional features. [Compare delivery domains](delivery-domains.md) before configuring a custom hostname.
 
 | Task | What you need |
 | --- | --- |
@@ -13,7 +13,7 @@ For a first installation, use the [installation guide](installation.md) (`npm in
 
 ## Installation layout
 
-`podaerie setup` deploys pre-bundled Worker artifacts shipped inside the `podaerie` npm package so the CLI and all three Workers always match the same release. See [tested configurations](verification.md).
+`podaerie setup` deploys pre-bundled Worker artifacts shipped inside the `@podaerie/cli` npm package so the CLI and all three Workers always match the same release. See [tested configurations](verification.md).
 
 An installation consists of two private R2 buckets (`<prefix>-m` and `<prefix>-d`) and three Workers (`<prefix>-m`, `<prefix>-d`, `<prefix>-c`). Keep `r2.dev` access disabled on both buckets. Bind both buckets to the management Worker; bind only the delivery bucket to the delivery Worker. The optional custom domain is attached to the delivery bucket, with a Cloudflare Cache Rule (`podaerie_cache_<prefix>`) for the public podcast paths and no caching of error responses. Configure an incomplete-multipart lifecycle on `<prefix>-m`; do not expire completed accepted objects. A custom domain makes its public podcast objects accessible through that domain, so the delivery bucket must contain only intended public material.
 
@@ -28,7 +28,7 @@ Never put secrets in source files or commit temporary configuration files contai
 
 ## Redeploy or update Workers
 
-Resolve pending operations in every workspace first. The server keeps only the latest operation receipt per Show. After updating the CLI (`npm install -g podaerie@latest`), run:
+Resolve pending operations in every workspace first. The server keeps only the latest operation receipt per Show. After updating the CLI (`npm install -g @podaerie/cli@latest`), run:
 
 ```sh
 podaerie setup --update --workspace <dir> --dry-run

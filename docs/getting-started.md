@@ -168,6 +168,7 @@ Use `episode update` with `--clear-author` or `--clear-artwork` to inherit the c
 ```markdown
 # PodAerie administrator workspace
 
+Install the CLI with `npm install -g @podaerie/cli`. When upgrading from the legacy package, first run `npm uninstall -g podaerie`.
 Run `podaerie --help` here. In a configured workspace, use `podaerie show list` to inspect Shows without changing them.
 Use the CLI for changes. Do not edit `.podaerie/` internals.
 

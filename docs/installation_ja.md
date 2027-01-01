@@ -24,15 +24,15 @@ PodAerie（旧称 Castloop）は開発中です。独立した Cloudflare のテ
 
 ### 起動時のトラブルシューティングと `cf` が必要な場面
 
-- **CLI が起動しない、または構文・モジュールエラーが出る場合**：Node.js 自体が CLI を起動できない状態では `podaerie doctor` も実行できません。まず `node -v` で `>=22.23.0` が `PATH` の先頭にあることを確認し、続いて `podaerie --version` が動作することを確認してください。`npm install -g podaerie` の後にコマンドが見つからない場合は `npm prefix -g` の `bin` ディレクトリが `PATH` に含まれているか確認してください。
+- **CLI が起動しない、または構文・モジュールエラーが出る場合**：Node.js 自体が CLI を起動できない状態では `podaerie doctor` も実行できません。まず `node -v` で `>=22.23.0` が `PATH` の先頭にあることを確認し、続いて `podaerie --version` が動作することを確認してください。`npm install -g @podaerie/cli` の後にコマンドが見つからない場合は `npm prefix -g` の `bin` ディレクトリが `PATH` に含まれているか確認してください。
 - **`cf` が必要な場面**：`cf`（`npm install -g cf`）が必要なのは、`podaerie setup`（`podaerie setup --update` を含む）で Cloudflare リソースの構築や Worker の再デプロイを行うとき**だけ**です。日常の運用コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import`、`recover`、`restore`、`cleanup`）は `cf` を呼び出さず、`cf` 未導入の 2 台目のパソコンでもそのまま利用できます。
 
-## 1. `cf` と `podaerie` をインストールする
+## 1. `cf` と `@podaerie/cli` をインストールする
 
 Cloudflare 公式 CLI（`cf`）と PodAerie を npm でグローバルインストールします。
 
 ```sh
-npm install -g cf podaerie
+npm install -g cf @podaerie/cli
 podaerie --version
 ```
 
@@ -63,11 +63,11 @@ npx skills add simosako/podaerie
 - [`podaerie-editorial`](../skills/podaerie-editorial/SKILL.md) — 番組ごとの編集ガイド（`production/<show-id>/GUIDE.md`）の作成・参照・更新
 - [`podaerie-produce`](../skills/podaerie-produce/SKILL.md) — エピソード制作下書き・持ち込み文字起こし再利用・任意のローカル文字起こし（`production/<show-id>/episodes/<episode-key>/`）
 
-スキルの更新には `npx skills update`、CLI の更新には `npm install -g podaerie@latest` を使います。
+スキルの更新には `npx skills update`、CLI の更新には `npm install -g @podaerie/cli@latest` を使います。
 
 ### 任意のローカル文字起こしパッケージ（`@podaerie/transcribe`）
 
-`podaerie` 本体には音声認識バイナリやモデル重みを同梱していません。CPU のみのローカル文字起こし・話者分離（`podaerie-transcribe`）を使う場合は、システムに `ffmpeg` を導入したうえで次を実行します。
+`@podaerie/cli` 本体には音声認識バイナリやモデル重みを同梱していません。CPU のみのローカル文字起こし・話者分離（`podaerie-transcribe`）を使う場合は、システムに `ffmpeg`、`tar`、`bzip2` を導入したうえで次を実行します。
 
 ```sh
 npx @podaerie/transcribe --help
@@ -190,7 +190,7 @@ JSON 出力例（`podaerie doctor --json`）：
   - `r2_credentials_missing` / `admin_token_missing`：`podaerie auth list` で有効なプロファイルを確認します（名前付きプロファイルは他プロファイルやレガシー設定から鍵を借用しません）。空の `PODAERIE_*` 環境変数がないか確認し、`podaerie auth set <name>` で不足キーを設定します。
   - `management_auth_failed`（HTTP 401）：有効なプロファイルを確認し、`podaerie auth set admin_token` で管理者トークンを更新します。
   - `management_capabilities_missing`（HTTP 404）：`management_url` を確認してください。新規デプロイ直後の `workers.dev` ルートは Cloudflare の伝播完了まで 30〜60 秒ほど一時的に `404` を返すことがあります。
-  - `management_protocol_mismatch`：CLI（`npm install -g podaerie@latest`）と Worker（`podaerie setup --update`）のバージョンを揃えてください。
+  - `management_protocol_mismatch`：CLI（`npm install -g @podaerie/cli@latest`）と Worker（`podaerie setup --update`）のバージョンを揃えてください。
   - `r2_access_denied`：オブジェクトを変更せずに、R2 API トークンの対象バケット範囲と `management_bucket` への一覧・読み取り権限を確認します。
 
 番組一覧の疎通もあわせて確認できます。
@@ -204,10 +204,24 @@ podaerie show list --json
 
 ## PodAerie と Worker のアップデート
 
+### 旧パッケージからの移行
+
+旧版をグローバルにインストールしている場合、同じコマンド名が競合するため、最初の一回だけ次の順で移行します。
+
+```sh
+npm uninstall -g podaerie
+npm install -g @podaerie/cli
+podaerie --version
+```
+
+v0.8.0 からの移行にはワークスペースの再初期化、認証情報の再設定、Worker の更新は不要です。元に戻す場合は `npm uninstall -g @podaerie/cli` の後に `npm install -g podaerie@0.8.0` を実行します。
+
+### 通常の更新
+
 CLI の更新はどの OS でも同じコマンドで実行できます。
 
 ```sh
-npm install -g podaerie@latest
+npm install -g @podaerie/cli@latest
 podaerie --version
 ```
 
@@ -222,7 +236,7 @@ podaerie setup --update --workspace ~/podaerie-workspace
 
 日々の管理コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import` など）には `cf` は**不要**です。別のパソコンでは次の手順だけで管理できます。
 
-1. Node.js `>=22.23.0`（`node -v`）を入れ、`npm install -g podaerie` を実行します。
+1. Node.js `>=22.23.0`（`node -v`）を入れ、`npm install -g @podaerie/cli` を実行します。
 2. ワークスペースの非秘密設定（`.podaerie/config.toml`）をコピーし、`~/.config/podaerie/credentials.toml`（または `podaerie auth set` / 環境変数 `PODAERIE_*`、詳細は[運用ガイド（英語）](operations.md#workspace-and-credentials)）に同じ環境の認証情報を設定します。
 3. ワークスペース内で `podaerie doctor` を実行し、番組作成や `pull` の前に設定・認証情報・管理 API 互換性・R2 一覧アクセスを確認します。
 4. `podaerie pull` を実行して編集用の TOML メタデータを取得します。

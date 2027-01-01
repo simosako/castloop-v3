@@ -38,6 +38,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test npm release decisions offline
+        run: node --test scripts/publish-packages.test.mjs
+
       - name: Test domain package
         run: npm run test:domain
 
@@ -71,23 +74,8 @@ jobs:
       - name: Run isolated @podaerie/transcribe pack smoke test
         run: node scripts/smoke-pack-transcribe.mjs
 
-      - name: Publish podaerie to npm with provenance
-        run: |
-          PKG_VERSION="$(node -p "require('./dist/npm/package.json').version")"
-          if npm view "podaerie@${PKG_VERSION}" version >/dev/null 2>&1; then
-            echo "podaerie@${PKG_VERSION} is already published on npm; skipping npm publish."
-          else
-            npm publish ./dist/npm --provenance --access public
-          fi
-
-      - name: Publish @podaerie/transcribe to npm with provenance
-        run: |
-          PKG_VERSION="$(node -p "require('./dist/npm-transcribe/package.json').version")"
-          if npm view "@podaerie/transcribe@${PKG_VERSION}" version >/dev/null 2>&1; then
-            echo "@podaerie/transcribe@${PKG_VERSION} is already published on npm; skipping npm publish."
-          else
-            npm publish ./dist/npm-transcribe --provenance --access public
-          fi
+      - name: Publish scoped packages to npm with provenance
+        run: node scripts/publish-packages.mjs
 
       - name: Create or update GitHub Release
         env:

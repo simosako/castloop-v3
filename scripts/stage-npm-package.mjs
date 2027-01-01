@@ -54,7 +54,7 @@ const sortedDeps = Object.fromEntries(
 );
 
 const stagedPkg = {
-  name: "podaerie",
+  name: "@podaerie/cli",
   version,
   description: "Self-hosted podcast management and publishing CLI for Cloudflare",
   license: rootPkg.license ?? "MIT",
@@ -99,4 +99,4 @@ await cp(resolve(root, "README.md"), join(stageDir, "README.md"));
 await cp(resolve(root, "LICENSE"), join(stageDir, "LICENSE"));
 await writeFile(join(stageDir, "package.json"), JSON.stringify(stagedPkg, null, 2) + "\n", "utf8");
 
-console.log(`Staged npm package podaerie@${version} into dist/npm/ (${Object.keys(sortedDeps).length} runtime dependencies).`);
+console.log(`Staged npm package @podaerie/cli@${version} into dist/npm/ (${Object.keys(sortedDeps).length} runtime dependencies).`);

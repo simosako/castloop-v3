@@ -2,7 +2,7 @@
 
 Optional standalone CLI (`podaerie-transcribe`) for CPU-only local audio transcription and speaker diarization to support podcast drafting in PodAerie.
 
-It is packaged separately from `podaerie` so core PodAerie users never download `sherpa-onnx-node` native binaries or speech models.
+It is packaged separately from `@podaerie/cli` so core PodAerie users never download `sherpa-onnx-node` native binaries or speech models.
 
 ## Requirements
 

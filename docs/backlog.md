@@ -42,7 +42,9 @@ Keep [`check` and delivery probes](operations.md#diagnostics) for content valida
 - Exercise a fresh workspace, a healthy installation, a stopped Show with published Episodes, a partially failing multi-Show workspace and a second machine without `cf`. Confirm diagnostics cause no changes or retries. Include clean npm installation and macOS/Windows checks where available.
 - Prefer existing CLI and Worker interfaces. Review any proposed protocol change separately. Keep automatic repairs, continuous monitoring and new hosted services outside this release.
 
-## v0.9.0 roadmap — Podcast operations with the administrator's own AI agent
+## v0.9.0 — Podcast operations with the administrator's own AI agent
+
+All three goals are implemented. See the [v0.9.0 release notes](release-notes.md#podaerie-v090).
 
 Support the administrator's existing environment, such as Claude Code or Codex. Keep core operations available through the CLI. Provide reusable instructions, skills and tools without requiring a particular AI provider. Evaluate MCP only where it improves on CLI and JSON workflows.
 
@@ -52,7 +54,7 @@ Support the administrator's existing environment, such as Claude Code or Codex. 
 
 ### Further candidates
 
-- **Production assistance** — transcription, show notes, chapter suggestions, promotional copy and post-release verification. Keep publication under administrator control and obtain approval before sending private media to any external service.
+- **Production assistance** — promotional copy and post-release verification. Keep publication under administrator control and obtain approval before sending private media to any external service.
 
 ## Other unscheduled candidates
 
@@ -61,7 +63,7 @@ Support the administrator's existing environment, such as Claude Code or Codex. 
 
 ## Completed: Standalone AI agent skills
 
-All four lifecycle skills can be installed with `npx skills add simosako/podaerie` and updated with `npx skills update`. Onboarding and migration include the Apple Podcasts category list. See the [installation guide](installation.md#ai-agent-skills).
+All six lifecycle skills can be installed with `npx skills add simosako/podaerie` and updated with `npx skills update`. Onboarding and migration include the Apple Podcasts category list. See the [installation guide](installation.md#ai-agent-skills).
 
 ## Completed: Node.js migration, npm distribution and PodAerie rebrand (v0.7.0–v0.7.1)
 

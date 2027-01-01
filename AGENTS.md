@@ -1,6 +1,6 @@
 # Agent Guide for PodAerie
 
-PodAerie (renamed from Castloop / `simosako/castloop-v3` to PodAerie / `simosako/podaerie` in v0.7.0) hosts podcasts in the administrator's Cloudflare account. Administrators use the Node.js CLI (`podaerie` / `podae`, published on npm as `podaerie`) to deploy, edit, and publish shows; listeners retrieve feeds and episodes.
+PodAerie (renamed from Castloop / `simosako/castloop-v3` to PodAerie / `simosako/podaerie` in v0.7.0) hosts podcasts in the administrator's Cloudflare account. Administrators use the Node.js CLI (`podaerie` / `podae`, published on npm as `@podaerie/cli`) to deploy, edit, and publish shows; listeners retrieve feeds and episodes.
 
 Historical records—including older design docs (such as `docs/designs/castloop-mvp.md`), reviews, working notes, verification logs, pre-v0.7.0 release notes, OpenSpec archives/older specs, and local checkout directory names—still contain `Castloop` / `castloop` / `castloop-v3`. Leave historical records intact, and always use current PodAerie names and identifiers (`podaerie` / `podae`, `.podaerie/`, `~/.config/podaerie/`, `PODAERIE_*`, `PodAerie-Protocol`) in code, new specs, and current documentation.
 
