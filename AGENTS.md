@@ -34,6 +34,9 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Never symlink/copy the database from another checkout or query that checkout's index for code being edited here. Index contents and daemon files belong to their worktree.
 - The index is removed with its worktree; no separate cleanup is needed.
 
+## Browser verification
+- When verifying web pages, HTML output, or UI changes, browser verification is encouraged; use an available integrated browser tool (rather than downloading standalone browsers) when one is present.
+
 ## Cloudflare operations
 - Use the `cf` CLI for Cloudflare operations. See the [Cloudflare CLI documentation](https://developers.cloudflare.com/cf/).
 - Keep `cf` and `wrangler` strictly outside published runtime `dependencies`, `optionalDependencies`, and `peerDependencies`; users install `cf` globally themselves (`npm install -g cf`).
@@ -45,6 +48,7 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - The authoritative MVP design is `docs/designs/castloop-mvp.md`. Update it when an approved design decision changes; do not treat brainstorming notes or review reports as current specification.
 - Put design reviews and Goldfish review reports in `docs/designs/reviews/`. See the [CLI management reviews](docs/designs/reviews/cli-management/) for the extension.
 - Put EGM brainstorming, alternatives, decision history and other working notes in `docs/designs/working-notes/`. Preserve useful history, but label superseded proposals clearly and link to the authoritative design.
+- See the [local transcription and speaker diarization study](docs/designs/working-notes/transcription/local-diarization.md), [external API comparison](docs/designs/working-notes/transcription/external-apis.md), [CLI subscription comparison](docs/designs/working-notes/transcription/cli-subscriptions.md) and [transcription benchmark results](docs/designs/working-notes/transcription/experiment-results.md) for candidate tools, license checks and experimental findings (initial v0.9.0 target: optional local `sherpa-onnx` + `SenseVoice` and BYO transcript files for titles/summaries/show notes; full verbatim transcript publishing out of scope).
 - See [delivery domains](docs/delivery-domains.md) and the [Japanese guide](docs/delivery-domains_ja.md) for workers.dev and R2 custom-domain differences.
 - See the [host transfer guide](docs/migration-and-restore.md) and [migration tests](docs/verification.md#podcast-migration). Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within PodAerie. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
 - Use the [approved CLI management design](docs/designs/cli-management.md) for the CLI extension for people and agents. It takes precedence over the MVP design where the extension changes behavior. Keep the [concepts brief](docs/designs/working-notes/cli-management/concepts_brief.md) as decision history.
