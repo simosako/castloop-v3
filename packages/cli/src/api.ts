@@ -337,7 +337,7 @@ export async function requireGuards(origin: string, token: string, show = "s-000
 }
 
 export type ManagementCapabilitiesProbeResult =
-  | { status: "ok"; protocol_version: typeof MANAGEMENT_PROTOCOL }
+  | { status: "ok"; protocol_version: typeof MANAGEMENT_PROTOCOL; worker_version: string | null }
   | { status: "auth_failed"; http_status: 401 }
   | { status: "forbidden"; http_status: 403 }
   | { status: "redirect"; http_status: number | null }
@@ -356,6 +356,15 @@ export interface ManagementProbeOptions {
 
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 10_000;
 const MAX_CAPABILITIES_BYTES = 64 * 1024;
+const WORKER_VERSION_HEADER = "PodAerie-Worker-Version";
+const SAFE_WORKER_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
+
+export function sanitizeWorkerVersion(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_WORKER_VERSION.test(trimmed)) return null;
+  return trimmed;
+}
 
 function isRedirectError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -448,7 +457,8 @@ export async function probeManagementCapabilities(
     }
 
     if (capabilitiesV4Schema.safeParse(raw).success) {
-      return { status: "ok", protocol_version: MANAGEMENT_PROTOCOL };
+      const workerVersion = sanitizeWorkerVersion(response.headers.get(WORKER_VERSION_HEADER));
+      return { status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: workerVersion };
     }
     if (
       raw &&

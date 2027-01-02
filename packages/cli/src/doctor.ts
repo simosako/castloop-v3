@@ -15,6 +15,7 @@ import {
   type WorkspaceSummary,
 } from "./doctor-local";
 import { probeR2ManagementBucket, type R2BucketProbeResult, type R2ProbeOptions } from "./r2";
+import { compareSemver } from "./semver";
 
 export interface DoctorData {
   runtime: RuntimeInfo;
@@ -46,22 +47,42 @@ export interface DoctorDependencies extends LocalDoctorDependencies {
   managementTransport?: ManagementProbeOptions["transport"];
 }
 
-function mapManagementProbe(result: ManagementCapabilitiesProbeResult): { check: DiagnosticCheck; issue?: DiagnosticIssue } {
+function mapManagementProbe(
+  result: ManagementCapabilitiesProbeResult,
+  cliVersion: string,
+): { check: DiagnosticCheck; issue?: DiagnosticIssue } {
   switch (result.status) {
-    case "ok":
+    case "ok": {
+      const workerVersion = result.worker_version ?? null;
+      let warning: DiagnosticIssue | undefined;
+      if (workerVersion === null) {
+        warning = buildDiagnosticIssue("worker_version_unknown", { cliVersion });
+      } else {
+        const cmp = compareSemver(workerVersion, cliVersion);
+        if (cmp !== null && cmp < 0) {
+          warning = buildDiagnosticIssue("worker_version_outdated", { workerVersion, cliVersion });
+        } else if (cmp !== null && cmp > 0) {
+          warning = buildDiagnosticIssue("cli_version_outdated", { workerVersion, cliVersion });
+        }
+      }
       return {
         check: {
           id: "management_api",
           target: "management_api",
           status: "pass",
-          summary: `Management API authenticated and compatible (protocol ${result.protocol_version}).`,
+          summary: workerVersion
+            ? `Management API authenticated and compatible (protocol ${result.protocol_version}, Worker ${workerVersion}).`
+            : `Management API authenticated and compatible (protocol ${result.protocol_version}, Worker version unknown).`,
           details: {
             authenticated: true,
             protocol_version: result.protocol_version,
             expected_protocol: MANAGEMENT_PROTOCOL,
+            worker_version: workerVersion,
           },
         },
+        ...(warning ? { issue: warning } : {}),
       };
+    }
     case "auth_failed": {
       const issue = buildDiagnosticIssue("management_auth_failed");
       return {
@@ -344,7 +365,7 @@ export async function collectDoctorReport(root: string, deps: DoctorDependencies
       ? probeManagementFn(local.resolved.config.management_url, local.resolved.secrets.admin_token, {
           timeoutMs: deps.managementTimeoutMs,
           transport: deps.managementTransport,
-        }).then(mapManagementProbe)
+        }).then(result => mapManagementProbe(result, local.runtime.cli_version))
       : Promise.resolve({
           check: {
             id: "management_api",
@@ -420,10 +441,11 @@ export function renderDoctorText(report: DoctorReport): { stdout: string[]; stde
   const failed = data.checks.filter(c => c.status === "fail").length;
   const skipped = data.checks.filter(c => c.status === "skip").length;
 
+  const warningCount = report.issues.filter(i => i.severity === "warning").length;
   stdout.push(
     report.exit_code === 0
-      ? `PodAerie doctor — OK (${passed} passed)`
-      : `PodAerie doctor — issues found (${passed} passed, ${failed} failed, ${skipped} skipped)`,
+      ? `PodAerie doctor — OK (${passed} passed${warningCount > 0 ? `, ${warningCount} warning${warningCount === 1 ? "" : "s"}` : ""})`
+      : `PodAerie doctor — issues found (${passed} passed, ${failed} failed, ${skipped} skipped${warningCount > 0 ? `, ${warningCount} warning${warningCount === 1 ? "" : "s"}` : ""})`,
   );
   stdout.push(
     `Runtime: PodAerie CLI ${data.runtime.cli_version}, Node.js ${data.runtime.node_version} (requires ${data.runtime.required_node})`,
@@ -449,7 +471,8 @@ export function renderDoctorText(report: DoctorReport): { stdout: string[]; stde
   }
 
   for (const issue of report.issues) {
-    stderr.push(`${issue.code} (${issue.target}): ${issue.message}`);
+    const prefix = issue.severity === "warning" ? "WARN " : "";
+    stderr.push(`${prefix}${issue.code} (${issue.target}): ${issue.message}`);
     stderr.push(`  Likely cause: ${issue.likely_cause}`);
     stderr.push(`  Next: ${issue.next_action}`);
   }

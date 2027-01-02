@@ -419,7 +419,7 @@ export async function verifyManagementAuth(
 export class CloudflareClient implements TokenProvisioner {
   private readonly runner: CommandRunner;
   private readonly repoRoot: string;
-  private readonly workersDir: string;
+  readonly workersDir: string;
   private readonly cfBin: string;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly retryDelayMs: number;

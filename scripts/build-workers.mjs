@@ -79,6 +79,9 @@ for (const spec of ROLE_SPECS) {
       mainFields: ["browser", "module", "main"],
       conditions: ["workerd", "worker", "browser"],
       external: ["cloudflare:workers", "node:*"],
+      define: {
+        __PODAERIE_VERSION__: JSON.stringify(version),
+      },
       metafile: true,
     });
     const outputKey = Object.keys(result.metafile.outputs).find((key) =>
