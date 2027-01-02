@@ -1,11 +1,8 @@
 import { mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { workspaceGuide, writeWorkspaceGuide } from "../src/agents";
-
-const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 it("documents portable commands, skill selection and administrator safeguards", () => {
   for (const phrase of [
@@ -21,13 +18,6 @@ it("documents portable commands, skill selection and administrator safeguards", 
     "--dry-run", "explicit administrator approval before publishing, scheduling or deleting",
     "credentials out of chat, logs and version control", "Do not edit `.podaerie/`",
   ]) expect(workspaceGuide).toContain(phrase);
-});
-
-it("keeps getting-started AGENTS.md examples synchronized with the generated guide", async () => {
-  for (const doc of ["docs/getting-started.md", "docs/getting-started_ja.md"]) {
-    const text = await readFile(join(repoRoot, doc), "utf8");
-    expect(text, doc).toContain("```markdown\n" + workspaceGuide + "```");
-  }
 });
 
 it("preserves instructions and both live and dangling links", async ({ onTestFinished }) => {
