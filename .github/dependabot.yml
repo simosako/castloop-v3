@@ -4,10 +4,14 @@ updates:
     directory: "/"
     versioning-strategy: increase-if-necessary
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "09:00"
       timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 14
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 60
     open-pull-requests-limit: 5
     ignore:
       # Keep @types/node aligned with the minimum supported Node 22 LTS runtime.
@@ -20,6 +24,9 @@ updates:
           - "cf"
           - "wrangler"
           - "@cloudflare/*"
+        update-types:
+          - "minor"
+          - "patch"
       dev-tooling:
         dependency-type: "development"
         exclude-patterns:
@@ -40,10 +47,11 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "09:00"
       timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 14
     open-pull-requests-limit: 3
     groups:
       github-actions:
