@@ -10,58 +10,115 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      run_ci: ${{ steps.filter.outputs.run_ci }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          CHANGED=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            CHANGED="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename')" || CHANGED=""
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            COMPARE_JSON="$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}")" || COMPARE_JSON=""
+            if [ -n "$COMPARE_JSON" ]; then
+              FILE_COUNT="$(printf '%s' "$COMPARE_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(Array.isArray(d.files) ? d.files.length : 0);')"
+              if [ "$FILE_COUNT" -gt 0 ] && [ "$FILE_COUNT" -lt 300 ]; then
+                CHANGED="$(printf '%s' "$COMPARE_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); for (const f of d.files ?? []) console.log(f.filename);')"
+              fi
+            fi
+          fi
+          RUN_CI="$(printf '%s\n' "$CHANGED" | node scripts/should-run-ci.mjs)"
+          echo "run_ci=${RUN_CI}" >> "$GITHUB_OUTPUT"
+          echo "Changed files detected (run_ci=${RUN_CI}):"
+          printf '%s\n' "$CHANGED" | head -n 50
+
   test-and-typecheck:
     name: Test and typecheck (Node ${{ matrix.node-version }})
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         node-version: ["22", "24"]
     steps:
+      - name: Skip build and tests for docs-only changes
+        if: needs.changes.outputs.run_ci != 'true'
+        run: echo "Only documentation/planning files changed; skipping build and tests."
+
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.run_ci == 'true'
         with:
           persist-credentials: false
 
       - uses: actions/setup-node@v7
+        if: needs.changes.outputs.run_ci == 'true'
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm ci
 
       - name: Check repository hygiene
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run check:repo
 
       - name: Test release and maintenance scripts
-        run: node --test scripts/publish-packages.test.mjs scripts/check-repo-hygiene.test.mjs scripts/bump-version.test.mjs
+        if: needs.changes.outputs.run_ci == 'true'
+        run: node --test scripts/publish-packages.test.mjs scripts/check-repo-hygiene.test.mjs scripts/bump-version.test.mjs scripts/should-run-ci.test.mjs
 
       - name: Test domain package
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run test:domain
 
       - name: Test CLI package
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run test:cli
 
       - name: Test transcribe package
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run test:transcribe
 
       - name: Build transcribe package
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run build:transcribe
 
       - name: Test setup tooling
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run test:setup
 
       - name: Test Workers
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run test:workers
 
       - name: Typecheck
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run typecheck
 
       - name: Verify Worker bundles
+        if: needs.changes.outputs.run_ci == 'true'
         run: npm run verify:bundles

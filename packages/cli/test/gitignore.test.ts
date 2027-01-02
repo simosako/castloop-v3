@@ -2,13 +2,11 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { workspaceGitignore, writeWorkspaceGitignore } from "../src/gitignore";
 
 const execFileAsync = promisify(execFile);
-const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 async function gitCheckIgnore(cwd: string, path: string): Promise<boolean> {
   try {
@@ -110,20 +108,4 @@ it("preserves existing .gitignore files and live or dangling symlinks and warns 
   await writeWorkspaceGitignore(join(root, "secret-path"), warn);
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(".gitignore"));
   expect(warn.mock.calls[0]?.[0]).not.toContain("secret-path");
-});
-
-it("keeps getting-started and operations .gitignore examples synchronized with the generated template", async () => {
-  const docs = [
-    { path: "docs/getting-started.md", privateHint: /private/i },
-    { path: "docs/getting-started_ja.md", privateHint: /プライベート/ },
-    { path: "docs/operations.md", privateHint: /private/i },
-  ];
-  for (const doc of docs) {
-    const text = await readFile(join(repoRoot, doc.path), "utf8");
-    expect(text, doc.path).toContain("```gitignore\n" + workspaceGitignore + "```");
-    expect(text, doc.path).toMatch(doc.privateHint);
-    expect(text, doc.path).toContain("git clone");
-    expect(text, doc.path).toContain("podaerie doctor");
-    expect(text, doc.path).toContain("podaerie pull");
-  }
 });

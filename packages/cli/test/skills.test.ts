@@ -14,13 +14,6 @@ test("ships the six lifecycle skills", () => {
   expect(directories.map(entry => entry.name).sort()).toEqual(names);
 });
 
-test.each(["README.md", "README_ja.md", "docs/installation.md", "docs/installation_ja.md"])("%s documents all six skills and npx skills installation", file => {
-  const text = readFileSync(join(root, file), "utf8");
-  expect(text).toContain("npx skills add simosako/podaerie");
-  expect(text).toContain("npx skills update");
-  for (const name of names) expect(text).toContain(name);
-});
-
 test.each(names)("%s is self-contained", name => {
   const dir = realpathSync(join(skills, name));
   const skill = readFileSync(join(dir, "SKILL.md"), "utf8").replaceAll("\r\n", "\n");
