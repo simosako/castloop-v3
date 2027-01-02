@@ -2,5 +2,9 @@
   "name": "@podaerie/worker",
   "private": true,
   "type": "module",
-  "dependencies": { "@podaerie/domain": "*", "aws4fetch": "latest", "fast-xml-parser": "latest" }
+  "dependencies": {
+    "@podaerie/domain": "*",
+    "aws4fetch": "^1.0.20",
+    "fast-xml-parser": "^5.5.0"
+  }
 }
