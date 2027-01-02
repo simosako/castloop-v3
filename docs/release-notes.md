@@ -1,3 +1,13 @@
+# PodAerie v0.9.1
+
+Patch release for PodAerie `v0.9.x`. Update with `npm install -g @podaerie/cli@latest` and verify that `podaerie --version` prints `0.9.1` (and optionally `npm install -g @podaerie/transcribe@latest`). Existing v0.9.0 deployments need no Worker update or data migration.
+
+## What's new
+
+- **Workspace `.gitignore` generation.** `podaerie init` and new deployments with `podaerie setup` create `.gitignore` alongside `.podaerie/` and `AGENTS.md` if absent, preserving existing files and symbolic links. The default template targets private Git repository backup: it excludes machine-local `.podaerie/` state (`state.json`, `pending/`, `abandoned/`, `reidentify.json`, `import/`), accidentally placed credentials, `.bak`/`.tmp` files, transcription temporary directories, large media binaries, and ONNX caches while keeping portable configuration, Show/Episode TOML files, `GUIDE.md`, `draft.md`, and transcripts trackable.
+- **Fresh-clone baseline hydration and safety.** On a second computer cloned from Git (with `.podaerie/config.toml` present and `.podaerie/state.json` absent), `podaerie pull` now initializes `.podaerie/state.json` atomically (including empty installations with zero remote Shows), keeps matching local TOML files without `.bak` noise, backs up divergent local TOML files to `.bak` first, and continues failing on corrupt `state.json`. Baseline-dependent write commands (`push`, `show new`, `episode new`, and direct Show/Episode mutations) fail before mutating with guidance to run `podaerie pull` first, while `podaerie status` stays read-only with clearer guidance.
+- **Second-machine Git workflow guidance.** Documents the private Git backup and multi-machine setup workflow (`git clone` -> credentials -> `podaerie doctor` -> `podaerie pull`) and synchronized `.gitignore` template in [operations.md](operations.md#git-backup-and-second-machine-setup), [getting-started.md](getting-started.md#workspace-gitignore-private-git-backup), [getting-started_ja.md](getting-started_ja.md), and `podaerie-produce`.
+
 # PodAerie v0.9.0
 
 **The CLI is now `@podaerie/cli`.** If you installed the old package globally, run `npm uninstall -g podaerie` first. Install with `npm install -g @podaerie/cli` and check that `podaerie --version` prints `0.9.0`. Existing v0.8.0 deployments need no Worker update or data migration. Publishing still works without an AI agent or transcription tools.

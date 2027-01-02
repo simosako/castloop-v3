@@ -1,6 +1,6 @@
 {
   "name": "@podaerie/transcribe",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "description": "Optional CPU-only local audio transcription and speaker diarization CLI for PodAerie",
   "license": "MIT",
