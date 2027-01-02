@@ -48,7 +48,7 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Use explicit semver ranges or exact pins in every `package.json`; never use `"latest"` (enforced by `npm run check:repo`).
 - Keep `compatibility_date` aligned across all three Worker Wrangler configs (`packages/worker/wrangler.jsonc`, `packages/worker/wrangler.copier.jsonc`, `packages/delivery/wrangler.jsonc`).
 - Bump release versions in lockstep across the root, versioned workspaces, and `package-lock.json` with `npm run version:bump -- <x.y.z>`, then verify with `npm run check:repo`.
-- Dependabot (`.github/dependabot.yml`) opens weekly grouped PRs for npm and GitHub Actions updates (keeping `sherpa-onnx-node` separate), and `.github/workflows/maintenance.yml` runs weekly Node 22/24 verification, pack smoke tests, and `npm audit --omit=dev --audit-level=high`.
+- Dependabot (`.github/dependabot.yml`) opens monthly grouped minor/patch PRs with cooldowns (7d patch / 14d minor / 60d major for npm; 14d for GitHub Actions; keeping `sherpa-onnx-node` and major updates separate, and ignoring `@types/node` majors for Node 22 LTS), while `.github/workflows/maintenance.yml` runs weekly Node 22/24 verification, pack smoke tests, and `npm audit --omit=dev --audit-level=high`.
 
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.
