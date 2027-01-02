@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGEMENT_PROTOCOL } from "@podaerie/domain";
-import { executeUpgrade, renderUpgradeText } from "../src/upgrade";
+import { executeUpgrade, renderUpgradeText, runUpgradeCommand } from "../src/upgrade";
 import { serveFetch, spawnCapture } from "./helpers";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -468,6 +468,77 @@ describe("podaerie upgrade execution guards and delegation", () => {
       ["--update", "--workspace", root, "--dry-run"],
       ["--update", "--workspace", root],
     ]);
+  });
+
+  it("blocks on cleanup pending receipts, unreadable pending dir, and prints preview before prompting", async () => {
+    const root = await makeTempDir();
+    const xdg = await makeTempDir();
+    await setupWorkspace({ root, xdg });
+    const runSetup = vi.fn(async (argv: readonly string[], deps?: { log?: (m: string) => void }) => {
+      deps?.log?.(argv.includes("--dry-run") ? "Planned Worker update" : "PodAerie Worker update complete.");
+      return 0;
+    });
+
+    const baseDeps = {
+      cwd: root,
+      env: { XDG_CONFIG_HOME: xdg },
+      cliVersion: "0.9.2",
+      loadBundledVersion: async () => "0.9.2",
+      fetchFn: fakeNpmFetch({ "@podaerie/cli": "0.9.2" }),
+      detectToolVersion: async (bin: "cf" | "podaerie-transcribe") => (bin === "cf" ? "1.0.0" : null),
+      probeManagement: async () => ({ status: "ok" as const, protocol_version: MANAGEMENT_PROTOCOL as 4, worker_version: "0.9.1" }),
+      runSetup,
+    };
+
+    // cleanup-<uuid>.json in .podaerie/pending must block execution
+    await mkdir(join(root, ".podaerie", "pending"), { recursive: true });
+    await writeFile(
+      join(root, ".podaerie", "pending", "cleanup-11111111-1111-4111-8111-111111111111.json"),
+      "{}\n",
+    );
+    const cleanupBlocked = await executeUpgrade({ workspace: root, yes: true }, baseDeps);
+    expect(cleanupBlocked.exit_code).toBe(1);
+    expect(cleanupBlocked.data.pending_operations).toEqual(["cleanup-11111111-1111-4111-8111-111111111111"]);
+    expect(cleanupBlocked.issues.map((i) => i.code)).toContain("pending_operations");
+    expect(runSetup).not.toHaveBeenCalled();
+
+    // Unreadable pending directory must also block execution
+    const unreadableBlocked = await executeUpgrade(
+      { workspace: root, yes: true },
+      {
+        ...baseDeps,
+        listPendingOperations: async () => {
+          throw new Error("EACCES");
+        },
+      },
+    );
+    expect(unreadableBlocked.exit_code).toBe(1);
+    expect(unreadableBlocked.issues.filter((i) => i.code === "pending_operations_unreadable")).toHaveLength(1);
+    expect(unreadableBlocked.issues.find((i) => i.code === "pending_operations_unreadable")?.severity).toBe("error");
+    expect(runSetup).not.toHaveBeenCalled();
+
+    // Interactive runUpgradeCommand prints preview lines before prompting
+    await rm(join(root, ".podaerie", "pending"), { recursive: true, force: true });
+    const events: string[] = [];
+    const interactive = await runUpgradeCommand(
+      { workspace: root },
+      {
+        ...baseDeps,
+        log: (line) => events.push(`log:${line}`),
+        errorLog: (line) => events.push(`err:${line}`),
+        confirm: async (label) => {
+          events.push(`confirm:${label}`);
+          return false;
+        },
+      },
+    );
+    expect(interactive.exit_code).toBe(4);
+    const previewIdx = events.findIndex((e) => e.includes("Worker version: 0.9.1 -> 0.9.2"));
+    const planIdx = events.findIndex((e) => e.includes("Planned Worker update"));
+    const confirmIdx = events.findIndex((e) => e.startsWith("confirm:"));
+    expect(previewIdx).toBeGreaterThanOrEqual(0);
+    expect(planIdx).toBeGreaterThan(previewIdx);
+    expect(confirmIdx).toBeGreaterThan(planIdx);
   });
 });
 

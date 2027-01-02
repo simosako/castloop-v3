@@ -24,6 +24,7 @@ const DEFAULT_NPM_TIMEOUT_MS = 5_000;
 const DEFAULT_TOOL_TIMEOUT_MS = 5_000;
 const DEFAULT_MANAGEMENT_TIMEOUT_MS = 10_000;
 const UUID_JSON_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i;
+const CLEANUP_UUID_JSON_PATTERN = /^cleanup-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i;
 const VERSION_EXTRACT_PATTERN = /v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/;
 
 export interface UpgradeOptions {
@@ -117,6 +118,7 @@ export interface UpgradeDependencies {
     deps?: { env?: Readonly<Record<string, string | undefined>>; log?: (msg: string) => void; errorLog?: (msg: string) => void },
   ) => Promise<number>;
   confirm?: (label: string) => Promise<boolean>;
+  onPreview?: (lines: readonly string[]) => void;
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
 }
@@ -154,9 +156,13 @@ async function fetchNpmLatestVersion(
   }
 }
 
-async function defaultDetectToolVersion(binary: "cf" | "podaerie-transcribe"): Promise<string | null> {
+async function defaultDetectToolVersion(
+  binary: "cf" | "podaerie-transcribe",
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<string | null> {
   try {
     const { stdout, stderr } = await execFileAsync(binary, ["--version"], {
+      env: { ...env, CI: "true" } as unknown as NodeJS.ProcessEnv,
       timeout: DEFAULT_TOOL_TIMEOUT_MS,
       windowsHide: true,
     });
@@ -183,7 +189,16 @@ async function defaultLoadBundledVersion(workersDir?: string): Promise<string | 
 async function defaultListPendingOperations(workspace: string): Promise<string[]> {
   try {
     const entries = await readdir(join(workspace, ".podaerie", "pending"));
-    return entries.filter((name) => UUID_JSON_PATTERN.test(name)).map((name) => name.slice(0, -5)).sort();
+    const items: string[] = [];
+    for (const name of entries.sort()) {
+      if (!name.endsWith(".json")) continue;
+      if (UUID_JSON_PATTERN.test(name) || CLEANUP_UUID_JSON_PATTERN.test(name)) {
+        items.push(name.slice(0, -5));
+      } else {
+        items.push("unrecognized-receipt");
+      }
+    }
+    return items;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
@@ -230,10 +245,14 @@ function formatWorkerTransition(deployed: string | null, bundled: string | null)
   return `Worker version: ${from} -> ${to}`;
 }
 
+function quoteCliPath(path: string): string {
+  return /^[A-Za-z0-9_./:@+-]+$/.test(path) ? path : JSON.stringify(path);
+}
+
 function upgradeCommandFor(workspace: string, cwd: string): string {
   return resolve(workspace) === resolve(cwd)
     ? "podaerie upgrade"
-    : `podaerie upgrade --workspace ${workspace}`;
+    : `podaerie upgrade --workspace ${quoteCliPath(workspace)}`;
 }
 
 function buildRecommendedCommands(params: {
@@ -277,6 +296,7 @@ async function inspectUpgradeState(
   transcribe: PackageVersionStatus;
   cf: ToolStatus;
   pendingOperations: string[];
+  pendingOperationsUnreadable: boolean;
   interruptedReidentification: boolean;
   issues: UpgradeIssue[];
   secretsToRedact: Array<string | undefined>;
@@ -289,7 +309,7 @@ async function inspectUpgradeState(
   const npmTimeoutMs = deps.npmTimeoutMs ?? DEFAULT_NPM_TIMEOUT_MS;
   const managementTimeoutMs = deps.managementTimeoutMs ?? DEFAULT_MANAGEMENT_TIMEOUT_MS;
   const probeManagementFn = deps.probeManagement ?? probeManagementCapabilities;
-  const detectTool = deps.detectToolVersion ?? defaultDetectToolVersion;
+  const detectTool = deps.detectToolVersion ?? ((binary: "cf" | "podaerie-transcribe") => defaultDetectToolVersion(binary, env));
   const loadBundled = deps.loadBundledVersion ?? defaultLoadBundledVersion;
   const checkReidentify = deps.hasInterruptedReidentification ?? hasInterruptedReidentification;
   const listPending = deps.listPendingOperations ?? defaultListPendingOperations;
@@ -399,11 +419,13 @@ async function inspectUpgradeState(
 
   const configured = configFound || manifest !== null;
   let pendingOperations: string[] = [];
+  let pendingOperationsUnreadable = false;
   let interruptedReidentification = false;
   if (configured) {
     try {
       pendingOperations = await listPending(workspace);
     } catch {
+      pendingOperationsUnreadable = true;
       issues.push({
         code: "pending_operations_unreadable",
         severity: "warning",
@@ -544,6 +566,7 @@ async function inspectUpgradeState(
     transcribe,
     cf,
     pendingOperations,
+    pendingOperationsUnreadable,
     interruptedReidentification,
     issues,
     secretsToRedact,
@@ -624,6 +647,17 @@ export async function executeUpgrade(
       next_action: "Run podaerie status --local and podaerie operation recover-local first.",
     });
     return makeReport(1, issues);
+  }
+  if (state.pendingOperationsUnreadable) {
+    const filtered = issues.filter((issue) => issue.code !== "pending_operations_unreadable");
+    filtered.push({
+      code: "pending_operations_unreadable",
+      severity: "error",
+      target: ".podaerie/pending",
+      message: "Could not verify .podaerie/pending; refusing to upgrade Workers while pending state is unreadable.",
+      next_action: "Check permissions on .podaerie/pending and run podaerie status --local before retrying.",
+    });
+    return makeReport(1, filtered);
   }
   if (state.pendingOperations.length > 0) {
     issues.push({
@@ -742,6 +776,7 @@ export async function executeUpgrade(
     return makeReport(4, issues, { preview: previewLines });
   }
   if (!options.yes) {
+    deps.onPreview?.(previewLines);
     const approved = await confirmFn(`Apply Worker update (${transitionLine})?`);
     if (!approved) {
       issues.push({
@@ -873,7 +908,16 @@ export async function runUpgradeCommand(
 ): Promise<UpgradeReport> {
   const log = deps.log ?? console.log;
   const errorLog = deps.errorLog ?? console.error;
-  const report = await executeUpgrade(options, deps);
+  const report = await executeUpgrade(options, {
+    ...deps,
+    onPreview:
+      deps.onPreview ??
+      (!options.json
+        ? (lines) => {
+            for (const line of lines) log(line);
+          }
+        : undefined),
+  });
   process.exitCode = report.exit_code;
   if (options.json) {
     log(JSON.stringify(report));
