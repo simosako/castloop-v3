@@ -10,20 +10,21 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 
 ### Choosing a workflow
 
+- Use **OpenSpec** as the sole SDD workflow (`openspec-explore` when requirements are open, then `openspec-propose`, `openspec-apply-change`, verification, and `openspec-archive-change`). Do not invoke EGM skills for new work.
 - For documentation, development guidance, internal refactors and fixes that restore specified behavior, use a focused diff and relevant checks. An OpenSpec change is optional.
-- Use OpenSpec for new features and changes to observable behavior. Agree on the proposal and acceptance scenarios before implementation, track work in tasks, verify the scenarios and archive the change after verification.
-- Choose review depth by the consequences of failure. For routine changes, review the diff and test the affected behavior. Use an EGM design review when trade-offs or cross-component interactions warrant it.
-- For changes that could lose data, expose credentials, publish unintentionally or make recovery difficult, run one EGM design review before implementation and one EGM drift report afterward, even for a small fix. Review the same OpenSpec artifacts or applicable approved design. Use EGM brainstorming when major architectural alternatives remain open.
+- For new features and changes to observable behavior, use an OpenSpec change: agree on the proposal, design, and acceptance scenarios before implementation, track work in `tasks.md`, verify the scenarios, and archive the change after verification.
+- Choose review depth by the consequences of failure. For routine changes, review the diff and test the affected behavior.
+- For high-risk changes—those that could lose data, expose credentials, publish unintentionally, or make recovery difficult—run one lightweight independent review (separate agent or model) of the OpenSpec artifacts (or change plan) before implementation and one spec-vs-diff review afterward, even for a small fix. Reflect accepted feedback directly in the OpenSpec artifacts, code, or PR rather than creating separate review report directories.
 - After fixes, retest affected behavior. Repeat a full review only for a material change in scope or risk, or at the user's request.
 
 ### Specification ownership
 
-- Use current requirements in `openspec/specs/` for behavior they cover. For uncovered behavior and architectural constraints, follow the approved designs listed below in their documented order of precedence. A proposal describes pending changes until archived.
-- When changing an existing design decision, identify the superseded rule in the change and update the affected design or link to the replacement requirement. Resolve unexplained conflicts with the maintainer before implementing disputed behavior. Keep historical reviews and archives intact.
+- Use current requirements in `openspec/specs/` for behavior they cover. For uncovered behavior and architectural constraints (such as Worker protocol, storage schema, and delivery internals), follow the approved designs listed below in their documented order of precedence. A proposal describes pending changes until archived.
+- When changing behavior currently specified only in `docs/designs/`, capture the new or modified requirements in `openspec/specs/` as part of the OpenSpec change and note or link the superseding spec in the affected design doc. Resolve unexplained conflicts with the maintainer before implementing disputed behavior. Keep historical reviews, working notes, and archives intact.
 
 ### Release decisions
 
-- Triage findings by likelihood, user impact, recoverability and cost of repair. EGM severity alone does not set release priority.
+- Triage findings by likelihood, user impact, recoverability and cost of repair. Reviewer severity labels alone do not set release priority.
 - P0 covers data loss, credential exposure and unintended publication. P1 covers broken core workflows in ordinary use or failures that are difficult to recover from. Resolve both before release.
 - Defer recoverable edge cases (P2) to the [backlog](docs/backlog.md). Accept minor inconveniences or wording differences (P3), or clarify the documentation. Revisit deferred work when usage or evidence changes its priority.
 - Development is complete when automated and live tests pass and no P0 or P1 findings remain. Outstanding P2 and P3 items do not require another review.
@@ -46,9 +47,9 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.
 - Keep installation, deployment, operations and verification guides in `docs/`.
-- The authoritative MVP design is `docs/designs/castloop-mvp.md`. Update it when an approved design decision changes; do not treat brainstorming notes or review reports as current specification.
-- Put design reviews and Goldfish review reports in `docs/designs/reviews/`. See the [CLI management reviews](docs/designs/reviews/cli-management/) for the extension.
-- Put EGM brainstorming, alternatives, decision history and other working notes in `docs/designs/working-notes/`. Preserve useful history, but label superseded proposals clearly and link to the authoritative design.
+- Treat `docs/designs/reviews/` and `reviews/` as historical, read-only records from earlier EGM reviews; do not add new EGM or Goldfish review reports.
+- Keep `docs/designs/working-notes/` for historical decision records and occasional research/benchmark notes (such as the transcription studies below); do not treat working notes or review reports as current specification.
+- The authoritative MVP design is `docs/designs/castloop-mvp.md` (for areas not yet covered by `openspec/specs/`). Update or link to superseding OpenSpec specs when an approved design decision changes.
 - See the [local transcription spec](openspec/specs/local-transcription-cli/spec.md) and the [local transcription and speaker diarization study](docs/designs/working-notes/transcription/local-diarization.md), [external API comparison](docs/designs/working-notes/transcription/external-apis.md), [CLI subscription comparison](docs/designs/working-notes/transcription/cli-subscriptions.md) and [transcription benchmark results](docs/designs/working-notes/transcription/experiment-results.md) for current requirements, candidate tools, license checks and experimental findings (shipped in v0.9.0 as optional `@podaerie/transcribe` with local `sherpa-onnx` + `SenseVoice` and BYO transcript files for titles/summaries/show notes; full verbatim transcript publishing remains out of scope).
 - See [delivery domains](docs/delivery-domains.md) and the [Japanese guide](docs/delivery-domains_ja.md) for workers.dev and R2 custom-domain differences.
 - See the [host transfer guide](docs/migration-and-restore.md) and [migration tests](docs/verification.md#podcast-migration). Use the [approved migration design](docs/designs/migration.md) for RSS import, native audio formats and outgoing feed redirects. The existing `delivery migrate` command changes the delivery domain within PodAerie. Keep the [migration brief](docs/designs/working-notes/migration/concepts_brief.md) and [draft](docs/designs/working-notes/migration/design_draft.md) as decision history.
