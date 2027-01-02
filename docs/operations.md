@@ -16,6 +16,7 @@ podaerie episode info <show> <episode>
 | --- | --- |
 | Back up a workspace in Git or set up a second computer | [Git backup and second-machine setup](#git-backup-and-second-machine-setup) |
 | Verify this computer, credentials and Cloudflare access | [Diagnose your environment](#diagnose-your-environment) |
+| Check for CLI, Worker, and tool updates | [Check and apply upgrades](#check-and-apply-upgrades) |
 | See what needs attention across Shows | [Inspect workspace status](#inspect-workspace-status) |
 | Edit a title or schedule a release | [Preview and apply an edit](#inspect-and-change-a-release) |
 | Credit a guest or change an image | [Set Episode overrides](#episode-credits-and-images) |
@@ -191,11 +192,25 @@ podaerie doctor --json
 
 | Command | Question it answers | Requirements |
 | --- | --- | --- |
-| `podaerie doctor [--json]` | Can I operate from this computer? Checks Node/CLI versions, `.podaerie/config.toml`, active profile and credential presence, management API auth/protocol compatibility, and read-only management bucket listing (`ListObjectsV2`). | No Show and no `cf` required. Does not verify R2 upload (`PutObject`) permission. |
+| `podaerie doctor [--json]` | Can I operate from this computer? Checks Node/CLI versions, `.podaerie/config.toml`, active profile and credential presence, management API auth/protocol compatibility, `PodAerie-Worker-Version` parity warnings (non-fatal, exit `0`), and read-only management bucket listing (`ListObjectsV2`). | No Show and no `cf` required. Does not verify R2 upload (`PutObject`) permission or query npm. |
+| `podaerie upgrade --check [--workspace <dir>] [--skip-npm-check] [--json]` | Are my CLI, deployed Workers, and optional local tools up to date? | Read-only; no `cf` required. Prints ordered manual commands without self-modifying global packages. |
 | `podaerie status [--show <show>] [--local] [--json]` | What needs attention across my Shows? Summarizes recorded Episode counts, Show restrictions, upcoming/overdue releases, local TOML edits, pending receipts, and interrupted ID recovery. | `--local` needs no credentials or network. Recorded state does not verify live delivery. |
 | `podaerie check [--show <show>] [--delivery] [--episode <episode>] [--local] [--json]` | Are metadata validation, recorded delivery outcomes, and live public feed/audio healthy? | `--delivery` samples the live public feed and one audio range; adding `--episode <episode>` verifies that specific Episode’s RSS GUID, enclosure URL, audio `HEAD`, and `bytes=0-0` range response (`--show` may be omitted in a single-Show workspace). |
 
-`doctor` exits `0` when all required checks pass, `1` when any check fails or is skipped due to missing prerequisites, and `2` for invalid CLI options before any remote check. See [verify the connection](installation.md#3-verify-the-connection) for full text and JSON examples, permission limits, and common finding remedies.
+`doctor` exits `0` when all required checks pass (including when non-fatal `worker_version_outdated`, `worker_version_unknown`, or `cli_version_outdated` warnings are emitted), `1` when any check fails or is skipped due to missing prerequisites, and `2` for invalid CLI options before any remote check. See [verify the connection](installation.md#3-verify-the-connection) for full text and JSON examples, permission limits, and common finding remedies.
+
+## Check and apply upgrades
+
+When `PodAerie-Protocol` remains compatible (protocol 4), `podaerie doctor` checks the management Worker's `PodAerie-Worker-Version` header during its existing `/v1/capabilities` probe and emits a non-fatal `warning` if versions differ or the header is absent. Successful `podaerie setup` and `podaerie upgrade` runs also record optional non-secret `deployed_version` and `deployed_at` fields in `.podaerie/installation.json`.
+
+```sh
+podaerie upgrade --check
+podaerie upgrade --check --json
+podaerie upgrade --dry-run
+podaerie upgrade
+```
+
+`podaerie upgrade` never runs `npm install -g` or `npx skills update` automatically. Update `@podaerie/cli` manually first when instructed, then preview (`--dry-run`) and confirm `podaerie upgrade` to redeploy `copier -> management -> delivery` Workers in place via `podaerie setup --update`. Execution blocks on unresolved `.podaerie/pending/` receipts, interrupted `.podaerie/reidentify.json` recovery, stale local CLI versions (unless `--skip-npm-check` is passed), Worker downgrades, or missing `cf`; it exits `4` when confirmation is declined or `--yes` is omitted in JSON mode. See [updating PodAerie and Workers](installation.md#updating-podaerie-and-workers) for details.
 
 ## Inspect workspace status
 

@@ -61,21 +61,28 @@ Always pause for explicit user approval before:
 
 ## Update an existing installation (or add `--custom-domain`)
 
-1. Ensure no unresolved pending operations exist in the workspace (`ls <dir>/.podaerie/pending`).
-2. Confirm the user has updated the CLI if upgrading versions (`npm install -g @podaerie/cli@latest && podaerie --version`).
-3. Preview the update (with optional `--custom-domain <host>` to enable or idempotently reconcile custom delivery on an existing `workers.dev` installation):
+1. Inspect CLI, Worker, and local tool version status read-only (does not require `cf` and does not modify files or install packages):
    ```sh
-   podaerie setup --update --workspace <dir> --dry-run
-   # Or to add/reconcile a custom delivery domain:
-   podaerie setup --update --workspace <dir> --custom-domain <host> --dry-run
+   podaerie upgrade --check --json
    ```
-   Verify preserved variables (`DELIVERY_BASE`, `CUSTOM_DELIVERY_BASE`, etc.) and any custom-domain actions, then ask for explicit approval.
-4. Execute the update:
+   Also watch for non-fatal `podaerie doctor` warnings (`worker_version_outdated`, `worker_version_unknown`, or `cli_version_outdated`).
+2. Check whether `pending_operations` or `interrupted_reidentification` is reported; resolve any unresolved items in `<dir>` with `podaerie status --local` / `podaerie operation` first.
+3. If `@podaerie/cli` (or optional `@podaerie/transcribe`) is outdated, or you want to update skills, ask for explicit user approval before telling the user to run the manual commands (`npm install -g @podaerie/cli@latest`, `npm install -g @podaerie/transcribe@latest`, `npx skills update`). Never run `npm install -g` or `npx skills update` automatically.
+4. Once the CLI is current, preview the Worker version transition and update plan without mutating Cloudflare:
    ```sh
+   podaerie upgrade --workspace <dir> --dry-run
+   # Or, to add/reconcile a custom delivery domain or force redeployment:
+   podaerie setup --update --workspace <dir> [--custom-domain <host>] --dry-run
+   ```
+   Verify the version transition, preserved variables (`DELIVERY_BASE`, `CUSTOM_DELIVERY_BASE`, etc.), and any custom-domain actions, then ask for explicit approval.
+5. Execute the update after approval:
+   ```sh
+   podaerie upgrade --workspace <dir>            # add --yes --json for non-interactive/JSON mode after approval
+   # Or for custom-domain reconciliation / forced redeployment:
    podaerie setup --update --workspace <dir> [--custom-domain <host>]
    ```
-   Updates redeploy prebuilt `copier -> management -> delivery` Workers while preserving R2 buckets, existing Worker secrets (including `ZONE_PURGE_TOKEN` on same-zone re-runs), and local `credentials.toml`.
-5. Verify with `podaerie show list --json` and, for published Shows, `podaerie check --delivery --json` (or `--show <show-id>` when multiple Shows exist).
+   Updates redeploy prebuilt `copier -> management -> delivery` Workers while preserving R2 buckets, existing Worker secrets (including `ZONE_PURGE_TOKEN` on same-zone re-runs), and local `credentials.toml`, and record non-secret `deployed_version` / `deployed_at` in `.podaerie/installation.json`.
+6. Verify with `podaerie doctor --json`, `podaerie show list --json`, and, for published Shows, `podaerie check --delivery --json` (or `--show <show-id>` when multiple Shows exist).
 
 ## Show-level custom-domain migration handoff
 

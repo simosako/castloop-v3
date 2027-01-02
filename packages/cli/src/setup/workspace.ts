@@ -20,6 +20,8 @@ export interface InstallationManifest {
   delivery_base: string;
   custom_delivery_base?: string;
   custom_zone_id?: string;
+  deployed_version?: string;
+  deployed_at?: string;
 }
 
 const FORBIDDEN_MANIFEST_KEYS = new Set([
@@ -78,7 +80,9 @@ export async function readInstallationManifest(workspace: string): Promise<Insta
       typeof raw.buckets.management !== "string" ||
       typeof raw.buckets.delivery !== "string" ||
       (raw.custom_delivery_base !== undefined && typeof raw.custom_delivery_base !== "string") ||
-      (raw.custom_zone_id !== undefined && typeof raw.custom_zone_id !== "string")
+      (raw.custom_zone_id !== undefined && typeof raw.custom_zone_id !== "string") ||
+      (raw.deployed_version !== undefined && typeof raw.deployed_version !== "string") ||
+      (raw.deployed_at !== undefined && typeof raw.deployed_at !== "string")
     ) {
       throw new Error(`Invalid installation manifest at ${manifestPath(workspace)}`);
     }
@@ -212,6 +216,8 @@ export function buildManifest(options: {
   deliveryBase: string;
   customDeliveryBase?: string;
   customZoneId?: string;
+  deployedVersion?: string;
+  deployedAt?: string;
 }): InstallationManifest {
   const manifest: InstallationManifest = {
     version: 1,
@@ -235,6 +241,12 @@ export function buildManifest(options: {
   if (options.customZoneId) {
     manifest.custom_zone_id = options.customZoneId;
   }
+  if (options.deployedVersion) {
+    manifest.deployed_version = options.deployedVersion;
+  }
+  if (options.deployedAt) {
+    manifest.deployed_at = options.deployedAt;
+  }
   return manifest;
 }
 
@@ -254,6 +266,7 @@ export function formatSetupSummary(options: {
     heading,
     `  Account ID:      ${manifest.account_id}`,
     `  Prefix:          ${manifest.prefix}`,
+    ...(manifest.deployed_version ? [`  Version:         ${manifest.deployed_version}`] : []),
     `  Workers:         ${manifest.workers.management}, ${manifest.workers.delivery}, ${manifest.workers.copier}`,
     `  R2 Buckets:      ${manifest.buckets.management}, ${manifest.buckets.delivery}`,
     `  Management URL:  ${manifest.management_url}`,

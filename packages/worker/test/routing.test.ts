@@ -3,7 +3,7 @@ import { SELF, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import type { ShowDO } from "../src";
-import { checkV4Schema } from "@podaerie/domain";
+import { capabilitiesV4Schema, checkV4Schema } from "@podaerie/domain";
 
 const origin = "https://example.test/v1/";
 const headers = { authorization:"Bearer local-test-token", "PodAerie-Protocol":"4" };
@@ -17,7 +17,15 @@ test("authenticate discovery and reject incompatible clients before writes",asyn
   const id = "s-01234567";
   expect((await SELF.fetch(origin+"capabilities")).status).toBe(401);
   const auth = {authorization:headers.authorization};
-  expect(await (await SELF.fetch(origin+"capabilities",{headers:auth})).json()).toEqual({protocol_version:4});
+  const capabilitiesResponse = await SELF.fetch(origin+"capabilities",{headers:auth});
+  expect(capabilitiesResponse.status).toBe(200);
+  expect(capabilitiesResponse.headers.get("cache-control")).toBe("no-store");
+  const workerVersion = capabilitiesResponse.headers.get("PodAerie-Worker-Version");
+  expect(workerVersion).toBeTruthy();
+  expect(workerVersion!.trim()).toBe(workerVersion);
+  const capabilitiesBody = await capabilitiesResponse.json();
+  expect(capabilitiesBody).toEqual({protocol_version:4});
+  expect(capabilitiesV4Schema.safeParse(capabilitiesBody).success).toBe(true);
   for(const h of [auth,{...auth,"PodAerie-Protocol":"1"},{...auth,"PodAerie-Protocol":"2"},{...auth,"PodAerie-Protocol":"3"}]) expect((await post(id,create(id),h)).status).toBe(409);
   expect((await post(id,{...create(id),protocol_version:2})).status).toBe(400);
   expect((await get("shows/"+id+"/snapshot")).status).toBe(404);

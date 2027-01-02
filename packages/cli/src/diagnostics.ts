@@ -55,6 +55,9 @@ export type EnvironmentFailureCategory =
   | "management_request_failed"
   | "management_timeout"
   | "management_unreachable"
+  | "worker_version_outdated"
+  | "cli_version_outdated"
+  | "worker_version_unknown"
   | "r2_bucket_not_found"
   | "r2_auth_failed"
   | "r2_access_denied"
@@ -70,6 +73,8 @@ export interface DiagnosticTemplateParams {
   maskedEnvVars?: readonly string[];
   httpStatus?: number;
   observedProtocol?: number;
+  workerVersion?: string | null;
+  cliVersion?: string;
 }
 
 function safeList(items: readonly string[] | undefined, allowed: ReadonlySet<string>): string[] {
@@ -341,6 +346,41 @@ export function buildDiagnosticIssue(
         likely_cause: "No network access, DNS resolution failure, TLS error, or an incorrect management_url.",
         next_action: "Check network connectivity and verify management_url in .podaerie/config.toml.",
       };
+    case "worker_version_outdated": {
+      const workerVersion = params.workerVersion ?? "older";
+      const cliVersion = params.cliVersion ?? "current";
+      return {
+        code: "worker_version_outdated",
+        severity: "warning",
+        target: "management_api",
+        message: `Deployed management Worker (${workerVersion}) is older than this CLI (${cliVersion}).`,
+        likely_cause: "@podaerie/cli was updated without redeploying the Cloudflare Workers.",
+        next_action: "Run podaerie upgrade (or podaerie setup --update) on your deployment machine to update the Workers.",
+      };
+    }
+    case "cli_version_outdated": {
+      const workerVersion = params.workerVersion ?? "newer";
+      const cliVersion = params.cliVersion ?? "current";
+      return {
+        code: "cli_version_outdated",
+        severity: "warning",
+        target: "management_api",
+        message: `Local CLI (${cliVersion}) is older than the deployed management Worker (${workerVersion}).`,
+        likely_cause: "The Cloudflare Workers were updated from another machine or a newer CLI release.",
+        next_action: "Update the local CLI with npm install -g @podaerie/cli@latest.",
+      };
+    }
+    case "worker_version_unknown": {
+      const cliVersion = params.cliVersion ?? "current";
+      return {
+        code: "worker_version_unknown",
+        severity: "warning",
+        target: "management_api",
+        message: `Deployed management Worker did not report a PodAerie-Worker-Version header (local CLI is ${cliVersion}).`,
+        likely_cause: "The management Worker was deployed with a release prior to version-header support (or a proxy stripped the header).",
+        next_action: "Run podaerie upgrade (or podaerie setup --update) on your deployment machine to deploy a versioned Worker.",
+      };
+    }
     case "r2_bucket_not_found":
       return {
         code: "r2_bucket_not_found",

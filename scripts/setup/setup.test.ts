@@ -1186,10 +1186,25 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       deliveryBase: "https://pod-d.acct.workers.dev",
       customDeliveryBase: "https://podcasts.example.com",
       customZoneId: zoneId,
+      deployedVersion: "0.9.2",
+      deployedAt: "2027-01-02T06:00:00.000Z",
     });
 
     await writeInstallationManifest(workspace, manifest);
     expect(await readInstallationManifest(workspace)).toEqual(manifest);
+
+    // Older manifests without deployed_version / deployed_at remain readable
+    const legacyManifest: InstallationManifest = {
+      version: 1,
+      account_id: ACCOUNT_A,
+      prefix: "pod",
+      workers: { management: "pod-m", delivery: "pod-d", copier: "pod-c" },
+      buckets: { management: "pod-m", delivery: "pod-d" },
+      management_url: "https://pod-m.acct.workers.dev",
+      delivery_base: "https://pod-d.acct.workers.dev",
+    };
+    await writeInstallationManifest(workspace, legacyManifest);
+    expect(await readInstallationManifest(workspace)).toEqual(legacyManifest);
 
     // Reject secret key in manifest
     await expect(
@@ -1207,6 +1222,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
       credentialMode: "auto",
     });
     expect(createSummary).toContain("Custom delivery: https://podcasts.example.com");
+    expect(createSummary).toContain("Version:         0.9.2");
     expect(createSummary).toContain(`Custom zone ID:  ${zoneId}`);
     expect(createSummary).toContain("podaerie delivery migrate --to https://podcasts.example.com");
     expect(createSummary).toContain("podaerie check --delivery");
@@ -1478,10 +1494,13 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     const cliConfig = await readConfig(workspace);
     expect(cliConfig.delivery_base).toBe("https://pod-d.acct.workers.dev");
 
-    // .podaerie/installation.json records optional custom domain metadata without secrets
+    // .podaerie/installation.json records optional custom domain metadata and deployment version without secrets
     const manifest = await readInstallationManifest(workspace);
     expect(manifest?.custom_delivery_base).toBe("https://podcasts.example.com");
     expect(manifest?.custom_zone_id).toBe(ZONE_ID);
+    const expectedVersion = (await loadPrebuiltManifest(resolveWorkersDir())).version;
+    expect(manifest?.deployed_version).toBe(expectedVersion);
+    expect(manifest?.deployed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 
     const manifestRaw = await readFile(manifestPath(workspace), "utf8");
     const credsRaw = await readFile(join(xdg, "podaerie", "credentials.toml"), "utf8");
@@ -1580,6 +1599,10 @@ describe("end-to-end runSetup flows with --custom-domain", () => {
     expect(mock2.calls.some((c) => c.join(" ").startsWith("accounts tokens"))).toBe(false);
     expect(mock2.deployedRoles.find((r) => r.role === "management")?.secrets).toBeUndefined();
     expect(mock2.deployedRoles.find((r) => r.role === "management")?.runJson.includeZonePurgeToken).toBe(true);
+    const updatedManifest = await readInstallationManifest(workspace);
+    const expectedVersion = (await loadPrebuiltManifest(resolveWorkersDir())).version;
+    expect(updatedManifest?.deployed_version).toBe(expectedVersion);
+    expect(updatedManifest?.deployed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   });
 
   test("--dry-run with --custom-domain runs read-only preflight with zero mutations", async () => {

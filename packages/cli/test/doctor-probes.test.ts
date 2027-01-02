@@ -31,12 +31,28 @@ describe("probeManagementCapabilities", () => {
       },
     });
 
-    expect(result).toEqual({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL });
+    expect(result).toEqual({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: null });
     expect(seenUrl).toBe("https://mgmt.example.com/v1/capabilities");
     expect(seenMethod).toBe("GET");
     expect(seenRedirect).toBe("manual");
     expect(seenAuth).toBe("Bearer SENTINEL_VALID_TOKEN");
     expect(seenProtocol).toBe(String(MANAGEMENT_PROTOCOL));
+
+    const versioned = await probeManagementCapabilities("https://mgmt.example.com", "SENTINEL_VALID_TOKEN", {
+      transport: async () => Response.json(
+        { protocol_version: MANAGEMENT_PROTOCOL },
+        { headers: { "PodAerie-Worker-Version": "0.9.2" } },
+      ),
+    });
+    expect(versioned).toEqual({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: "0.9.2" });
+
+    const unsafeHeader = await probeManagementCapabilities("https://mgmt.example.com", "SENTINEL_VALID_TOKEN", {
+      transport: async () => Response.json(
+        { protocol_version: MANAGEMENT_PROTOCOL },
+        { headers: { "PodAerie-Worker-Version": "0.9.2 secret token" } },
+      ),
+    });
+    expect(unsafeHeader).toEqual({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: null });
   });
 
   it("distinguishes rejected/expired tokens (401) and forbidden requests (403) without inferring protocol", async () => {

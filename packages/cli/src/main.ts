@@ -17,6 +17,7 @@ import { cleanupShows } from "./cleanup";
 import { importCommand } from "./import";
 import { runDoctorCommand } from "./doctor";
 import { runStatusCommand } from "./status";
+import { runUpgradeCommand } from "./upgrade";
 import { UsageError } from "./errors";
 import { fileExists } from "./fs";
 import { runSetup } from "./setup";
@@ -26,7 +27,7 @@ const program = new Command();
 program.exitOverride();
 program.name("podaerie").description("Manage and publish podcasts on Cloudflare").version(PODAERIE_VERSION);
 program.hook("preAction", async (_command, action) => {
-  if (["push", "recover-local", "check", "list", "setup"].includes(action.name()) || (action.parent === program && ["status", "doctor"].includes(action.name()))) return;
+  if (["push", "recover-local", "check", "list", "setup"].includes(action.name()) || (action.parent === program && ["status", "doctor", "upgrade"].includes(action.name()))) return;
   if (!(await hasInterruptedReidentification(process.cwd()))) return;
   const message = "An ID change was interrupted; run podaerie operation recover-local before this command";
   const group = action.parent?.name();
@@ -79,6 +80,17 @@ program.command("doctor")
   .option("--json", "output a machine-readable report")
   .action(async (options: { json?: boolean }) => {
     await runDoctorCommand(process.cwd(), options);
+  });
+program.command("upgrade")
+  .description("Check CLI/Worker/tool versions or safely update deployed Cloudflare Workers in place")
+  .option("--check", "read-only version inspection without modifying Cloudflare or requiring cf")
+  .option("--workspace <dir>", "workspace directory (defaults to current directory)")
+  .option("--dry-run", "preview the Worker version transition and update plan without mutating Cloudflare")
+  .option("--yes", "confirm Worker update without prompting (required in JSON mode)")
+  .option("--skip-npm-check", "skip querying the npm registry for latest package versions")
+  .option("--json", "output a machine-readable report")
+  .action(async (options: { check?: boolean; workspace?: string; dryRun?: boolean; yes?: boolean; skipNpmCheck?: boolean; json?: boolean }) => {
+    await runUpgradeCommand(options);
   });
 const shows = program.command("show").description("Manage shows");
 registerRedirects(shows);

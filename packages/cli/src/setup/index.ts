@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { writeWorkspaceGuide } from "../agents";
 import { writeWorkspaceGitignore } from "../gitignore";
 import { credentialsDirectory, readSecrets } from "../config";
+import { PODAERIE_VERSION } from "../version";
+import { loadPrebuiltManifest, resolveWorkersDir } from "./build-output";
 import {
   deriveResourceNames,
   formatDryRunPlan,
@@ -47,6 +49,13 @@ export interface SetupDependencies {
   customDomainPollIntervalMs?: number;
   authVerifyMaxAttempts?: number;
   authVerifyRetryDelayMs?: number;
+  now?: () => Date;
+}
+
+async function resolveDeployedVersion(workersDir?: string): Promise<string> {
+  return loadPrebuiltManifest(resolveWorkersDir(workersDir))
+    .then((manifest) => manifest.version)
+    .catch(() => PODAERIE_VERSION);
 }
 
 function inferPrefixFromBuckets(managementBucket?: string, deliveryBucket?: string): string | undefined {
@@ -230,6 +239,9 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         existingManifest?.custom_zone_id ||
         undefined;
 
+      const deployedVersion = await resolveDeployedVersion(client.workersDir);
+      const deployedAt = (deps.now ?? (() => new Date()))().toISOString();
+
       const manifest = buildManifest({
         accountId: account.accountId,
         names,
@@ -237,6 +249,8 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         deliveryBase,
         customDeliveryBase: finalCustomDeliveryBase,
         customZoneId: finalCustomZoneId,
+        deployedVersion,
+        deployedAt,
       });
       await writeInstallationManifest(options.workspace, manifest);
       log(
@@ -365,6 +379,9 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       deliveryBase,
       profile: names.prefix,
     });
+    const deployedVersion = await resolveDeployedVersion(client.workersDir);
+    const deployedAt = (deps.now ?? (() => new Date()))().toISOString();
+
     const manifest = buildManifest({
       accountId: account.accountId,
       names,
@@ -372,6 +389,8 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
       deliveryBase,
       customDeliveryBase,
       customZoneId,
+      deployedVersion,
+      deployedAt,
     });
     await writeInstallationManifest(options.workspace, manifest);
 

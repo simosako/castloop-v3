@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MANAGEMENT_PROTOCOL } from "@podaerie/domain";
 import { buildDiagnosticIssue } from "../src/diagnostics";
 import { collectDoctorReport, renderDoctorText } from "../src/doctor";
+import { PODAERIE_VERSION } from "../src/version";
 import { serveFetch, spawnCapture } from "./helpers";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -59,7 +60,7 @@ describe("collectDoctorReport", () => {
     const report = await collectDoctorReport(root, {
       nodeVersion: "v24.24.0",
       env: { XDG_CONFIG_HOME: xdg },
-      probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL }),
+      probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: PODAERIE_VERSION }),
       probeR2: async () => ({ status: "ok" }),
     });
 
@@ -140,7 +141,7 @@ describe("collectDoctorReport", () => {
       ].join("\n"),
     );
 
-    const probeManagement = vi.fn(async () => ({ status: "ok" as const, protocol_version: MANAGEMENT_PROTOCOL as 4 }));
+    const probeManagement = vi.fn(async () => ({ status: "ok" as const, protocol_version: MANAGEMENT_PROTOCOL as 4, worker_version: PODAERIE_VERSION }));
     const probeR2 = vi.fn();
 
     const report = await collectDoctorReport(root, {
@@ -193,7 +194,7 @@ describe("collectDoctorReport", () => {
         PODAERIE_CLI_R2_ACCESS_KEY_ID: "SENTINEL_R2_KEY",
         PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "SENTINEL_R2_SECRET",
       },
-      probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL }),
+      probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: PODAERIE_VERSION }),
       probeR2: async () => ({ status: "access_denied" }),
     });
 
@@ -202,6 +203,97 @@ describe("collectDoctorReport", () => {
     expect(restrictedBucket.data.checks.find(c => c.id === "r2_management_bucket")?.status).toBe("fail");
     expect(restrictedBucket.issues.map(i => i.code)).toEqual(["r2_access_denied"]);
     expect(restrictedBucket.issues[0]?.next_action).toContain("bucket scope");
+  });
+
+  it.each([
+    {
+      name: "older Worker",
+      cliVersion: "0.9.2",
+      workerVersion: "0.9.1",
+      expectedCode: "worker_version_outdated",
+      expectedHint: "podaerie upgrade",
+    },
+    {
+      name: "newer Worker",
+      cliVersion: "0.9.1",
+      workerVersion: "0.9.2",
+      expectedCode: "cli_version_outdated",
+      expectedHint: "npm install -g @podaerie/cli@latest",
+    },
+    {
+      name: "missing pre-header Worker version",
+      cliVersion: "0.9.2",
+      workerVersion: null,
+      expectedCode: "worker_version_unknown",
+      expectedHint: "podaerie upgrade",
+    },
+  ])("emits non-fatal warning for $name while keeping management_api pass and exit_code 0", async ({
+    cliVersion,
+    workerVersion,
+    expectedCode,
+    expectedHint,
+  }) => {
+    const root = await makeTempDir();
+    const xdg = await makeTempDir();
+    await mkdir(join(root, ".podaerie"), { recursive: true });
+    await writeFile(
+      join(root, ".podaerie", "config.toml"),
+      `management_url = "https://mgmt.example.com"\naccount_id = "${VALID_ACCOUNT}"\nmanagement_bucket = "pod-m"\n`,
+    );
+
+    const report = await collectDoctorReport(root, {
+      nodeVersion: "v24.0.0",
+      cliVersion,
+      env: {
+        XDG_CONFIG_HOME: xdg,
+        PODAERIE_ADMIN_TOKEN: "SENTINEL_ADMIN",
+        PODAERIE_CLI_R2_ACCESS_KEY_ID: "SENTINEL_KEY",
+        PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "SENTINEL_SECRET",
+      },
+      probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: workerVersion }),
+      probeR2: async () => ({ status: "ok" }),
+    });
+
+    expect(report.exit_code).toBe(0);
+    expect(report.next_action).toBeNull();
+    const mgmt = report.data.checks.find(c => c.id === "management_api");
+    expect(mgmt?.status).toBe("pass");
+    expect(mgmt?.details?.worker_version).toBe(workerVersion);
+    expect(report.issues).toEqual([
+      expect.objectContaining({ code: expectedCode, severity: "warning", target: "management_api" }),
+    ]);
+    expect(report.issues[0]?.next_action).toContain(expectedHint);
+    const rendered = renderDoctorText(report);
+    expect(rendered.stdout[0]).toContain("1 warning");
+    expect(rendered.stderr.join("\n")).toContain(`WARN ${expectedCode}`);
+  });
+
+  it("does not emit drift warnings for matching or non-semver (dev) Worker versions", async () => {
+    const root = await makeTempDir();
+    const xdg = await makeTempDir();
+    await mkdir(join(root, ".podaerie"), { recursive: true });
+    await writeFile(
+      join(root, ".podaerie", "config.toml"),
+      `management_url = "https://mgmt.example.com"\naccount_id = "${VALID_ACCOUNT}"\nmanagement_bucket = "pod-m"\n`,
+    );
+
+    for (const workerVersion of ["0.9.2", "dev"]) {
+      const report = await collectDoctorReport(root, {
+        nodeVersion: "v24.0.0",
+        cliVersion: "0.9.2",
+        env: {
+          XDG_CONFIG_HOME: xdg,
+          PODAERIE_ADMIN_TOKEN: "SENTINEL_ADMIN",
+          PODAERIE_CLI_R2_ACCESS_KEY_ID: "SENTINEL_KEY",
+          PODAERIE_CLI_R2_SECRET_ACCESS_KEY: "SENTINEL_SECRET",
+        },
+        probeManagement: async () => ({ status: "ok", protocol_version: MANAGEMENT_PROTOCOL, worker_version: workerVersion }),
+        probeR2: async () => ({ status: "ok" }),
+      });
+      expect(report.exit_code).toBe(0);
+      expect(report.issues).toEqual([]);
+      expect(report.data.checks.find(c => c.id === "management_api")?.details?.worker_version).toBe(workerVersion);
+    }
   });
 });
 
@@ -220,11 +312,14 @@ describe("podaerie doctor CLI binary integration", () => {
     let mgmtHits = 0;
     let r2Methods: string[] = [];
     let authStatus = 200;
+    let workerVersionHeader: string | null = PODAERIE_VERSION;
     const mgmtServer = await serveFetch(async request => {
       mgmtHits++;
       if (authStatus === 401) return Response.json({ issues: [{ code: "unauthorized", message: "bad token" }] }, { status: 401 });
       if (new URL(request.url).pathname === "/v1/capabilities") {
-        return Response.json({ protocol_version: MANAGEMENT_PROTOCOL });
+        const headers: Record<string, string> = {};
+        if (workerVersionHeader !== null) headers["PodAerie-Worker-Version"] = workerVersionHeader;
+        return Response.json({ protocol_version: MANAGEMENT_PROTOCOL }, { headers });
       }
       return new Response("not found", { status: 404 });
     });
@@ -287,10 +382,24 @@ describe("podaerie doctor CLI binary integration", () => {
       expect(parsedOk.command).toBe("doctor");
       expect(parsedOk.exit_code).toBe(0);
       expect(parsedOk.issues).toEqual([]);
+      expect(parsedOk.data.checks.find((c: { id: string }) => c.id === "management_api").details.worker_version).toBe(PODAERIE_VERSION);
       expect(r2Methods).toEqual(["GET"]);
       for (const forbidden of [sAdmin, sKey, sSecret, "private-secret-object.mp3"]) {
         expect(okJson.stdout).not.toContain(forbidden);
       }
+
+      // 1b. Pre-header Worker emits non-fatal warning and preserves exit 0
+      workerVersionHeader = null;
+      const preHeaderJson = await runCli(["doctor", "--json"], root, env);
+      expect(preHeaderJson.code).toBe(0);
+      const parsedPreHeader = JSON.parse(preHeaderJson.stdout);
+      expect(parsedPreHeader.data.checks.find((c: { id: string }) => c.id === "management_api").status).toBe("pass");
+      expect(parsedPreHeader.data.checks.find((c: { id: string }) => c.id === "management_api").details.worker_version).toBeNull();
+      expect(parsedPreHeader.issues).toEqual([
+        expect.objectContaining({ code: "worker_version_unknown", severity: "warning" }),
+      ]);
+      expect(parsedPreHeader.next_action).toBeNull();
+      workerVersionHeader = PODAERIE_VERSION;
 
       // Verify files untouched
       expect(await readFile(join(root, ".podaerie", "config.toml"), "utf8")).toBe(configContent);

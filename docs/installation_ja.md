@@ -25,7 +25,7 @@ PodAerie（旧称 Castloop）は開発中です。独立した Cloudflare のテ
 ### 起動時のトラブルシューティングと `cf` が必要な場面
 
 - **CLI が起動しない、または構文・モジュールエラーが出る場合**：Node.js 自体が CLI を起動できない状態では `podaerie doctor` も実行できません。まず `node -v` で `>=22.23.0` が `PATH` の先頭にあることを確認し、続いて `podaerie --version` が動作することを確認してください。`npm install -g @podaerie/cli` の後にコマンドが見つからない場合は `npm prefix -g` の `bin` ディレクトリが `PATH` に含まれているか確認してください。
-- **`cf` が必要な場面**：`cf`（`npm install -g cf`）が必要なのは、`podaerie setup`（`podaerie setup --update` を含む）で Cloudflare リソースの構築や Worker の再デプロイを行うとき**だけ**です。日常の運用コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import`、`recover`、`restore`、`cleanup`）は `cf` を呼び出さず、`cf` 未導入の 2 台目のパソコンでもそのまま利用できます。
+- **`cf` が必要な場面**：`cf`（`npm install -g cf`）が必要なのは、`podaerie setup`（`podaerie setup --update` を含む）および `podaerie upgrade` の Worker 更新実行時**だけ**です。読み取り専用の `podaerie upgrade --check` や日常の運用コマンド（`doctor`、`status`、`show`、`episode`、`pull`、`push`、`check`、`import`、`recover`、`restore`、`cleanup`）は `cf` を呼び出さず、`cf` 未導入の 2 台目のパソコンでもそのまま利用できます。
 
 ## 1. `cf` と `@podaerie/cli` をインストールする
 
@@ -190,7 +190,9 @@ JSON 出力例（`podaerie doctor --json`）：
   - `r2_credentials_missing` / `admin_token_missing`：`podaerie auth list` で有効なプロファイルを確認します（名前付きプロファイルは他プロファイルやレガシー設定から鍵を借用しません）。空の `PODAERIE_*` 環境変数がないか確認し、`podaerie auth set <name>` で不足キーを設定します。
   - `management_auth_failed`（HTTP 401）：有効なプロファイルを確認し、`podaerie auth set admin_token` で管理者トークンを更新します。
   - `management_capabilities_missing`（HTTP 404）：`management_url` を確認してください。新規デプロイ直後の `workers.dev` ルートは Cloudflare の伝播完了まで 30〜60 秒ほど一時的に `404` を返すことがあります。
-  - `management_protocol_mismatch`：CLI（`npm install -g @podaerie/cli@latest`）と Worker（`podaerie setup --update`）のバージョンを揃えてください。
+  - `management_protocol_mismatch`：CLI（`npm install -g @podaerie/cli@latest`）と Worker（`podaerie upgrade` / `podaerie setup --update`）のバージョンを揃えてください。
+  - `worker_version_outdated` / `worker_version_unknown`（非致命的 `warning`、終了コード `0`）：`podaerie upgrade --check` を確認し、デプロイ用マシンで `podaerie upgrade`（または `podaerie setup --update`）を実行して `PodAerie-Worker-Version` を出力する一致バージョンへ更新してください。
+  - `cli_version_outdated`（非致命的 `warning`、終了コード `0`）：`npm install -g @podaerie/cli@latest` でローカルの CLI を更新してください。
   - `r2_access_denied`：オブジェクトを変更せずに、R2 API トークンの対象バケット範囲と `management_bucket` への一覧・読み取り権限を確認します。
 
 番組一覧の疎通もあわせて確認できます。
@@ -218,19 +220,27 @@ v0.8.0 からの移行にはワークスペースの再初期化、認証情報�
 
 ### 通常の更新
 
-CLI の更新はどの OS でも同じコマンドで実行できます。
+読み取り専用のチェック（`cf` 不要・ファイル変更なし）でローカル CLI、npm 最新版、デプロイ済み / 同梱 Worker のバージョン、任意のローカルツール（`cf`、`podaerie-transcribe`）の状態を確認します。
 
 ```sh
-npm install -g @podaerie/cli@latest
-podaerie --version
+podaerie upgrade --check
+podaerie upgrade --check --json
 ```
 
-新しいバージョンに同梱された Worker を、R2 バケットやシークレットを保持したまま再デプロイします。
+`podaerie upgrade --check` は `npm install` や `npx skills update` を自動実行せず、推奨される手動コマンドを順に提示します。オフライン時は `--skip-npm-check` を指定できます。
 
-```sh
-podaerie setup --update --workspace ~/podaerie-workspace --dry-run
-podaerie setup --update --workspace ~/podaerie-workspace
-```
+1. 新しいリリースがある場合は手動で CLI を更新します。
+   ```sh
+   npm install -g @podaerie/cli@latest
+   podaerie --version
+   ```
+2. R2 バケット、シークレット、環境変数、独自ドメイン、ローカルの `credentials.toml` を保持したまま、新しい Worker をプレビューして再デプロイします（完了時に `.podaerie/installation.json` へ非秘密の `deployed_version` と `deployed_at` を記録します）。
+   ```sh
+   podaerie upgrade --workspace ~/podaerie-workspace --dry-run
+   podaerie upgrade --workspace ~/podaerie-workspace
+   ```
+   `podaerie upgrade` は未解決の pending レシートや中断されたローカル復旧がある場合、ローカル CLI が npm 最新版より古い場合（`--skip-npm-check` でローカル同梱版のデプロイを明示可）、またはデプロイ済み Worker が CLI より新しい場合に安全に停止します。すでに一致している場合は何も変更せず終了コード `0` で終了します（強制再デプロイや独自ドメイン変更には `podaerie setup --update` を使用します）。`--dry-run` を確認済みの非対話 / JSON 実行では `--yes --json` を指定します。
+3. 必要に応じて AI エージェント用スキル（`npx skills update`）や `@podaerie/transcribe`（`npm install -g @podaerie/transcribe@latest`）を更新します。
 
 ## 別のパソコンから管理する
 

@@ -25,7 +25,7 @@ Keep credentials out of Git, command arguments, and shared terminals. Back up th
 ### Startup troubleshooting and when `cf` is needed
 
 - **CLI fails to start or prints a syntax/module error**: `podaerie doctor` can only run after Node.js starts the CLI. Check `node -v` first and ensure a supported version (`>=22.23.0`) is first on `PATH`, then confirm `podaerie --version` runs cleanly. If `podaerie` is not found after `npm install -g @podaerie/cli`, check `npm prefix -g` and ensure its `bin` directory is on `PATH`.
-- **When `cf` is needed**: `cf` (`npm install -g cf`) is required **only** for provisioning and redeploying Workers with `podaerie setup` (including `podaerie setup --update`). Day-to-day commands (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, `recover`, `restore`, `cleanup`) never invoke `cf` and work on a second machine without `cf` installed.
+- **When `cf` is needed**: `cf` (`npm install -g cf`) is required **only** for provisioning and redeploying Workers with `podaerie setup` (including `podaerie setup --update`) and `podaerie upgrade` (when applying Worker updates). Read-only `podaerie upgrade --check` and day-to-day commands (`doctor`, `status`, `show`, `episode`, `pull`, `push`, `check`, `import`, `recover`, `restore`, `cleanup`) never invoke `cf` and work on a second machine without `cf` installed.
 
 ## 1. Install `cf` and `@podaerie/cli`
 
@@ -190,7 +190,9 @@ Example JSON output (`podaerie doctor --json`):
   - `r2_credentials_missing` / `admin_token_missing`: run `podaerie auth list` to confirm the active profile (named profiles do not borrow keys from legacy or other profiles), check for empty `PODAERIE_*` env vars, and set missing values with `podaerie auth set <name>`.
   - `management_auth_failed` (HTTP 401): verify the active profile and update `admin_token` with `podaerie auth set admin_token`.
   - `management_capabilities_missing` (HTTP 404): verify `management_url`; brand-new `workers.dev` routes can briefly return `404` for 30–60 seconds while propagating.
-  - `management_protocol_mismatch`: align CLI and Worker versions (`npm install -g @podaerie/cli@latest` and `podaerie setup --update`).
+  - `management_protocol_mismatch`: align CLI and Worker versions (`npm install -g @podaerie/cli@latest` and `podaerie upgrade` / `podaerie setup --update`).
+  - `worker_version_outdated` / `worker_version_unknown` (non-fatal `warning`, exit `0`): run `podaerie upgrade --check` and then `podaerie upgrade` (or `podaerie setup --update`) on your deployment machine to deploy a matching Worker version (`PodAerie-Worker-Version`).
+  - `cli_version_outdated` (non-fatal `warning`, exit `0`): update the local CLI with `npm install -g @podaerie/cli@latest`.
   - `r2_access_denied`: verify the R2 API token's bucket scope and read/list permission for `management_bucket`.
 
 You can also confirm remote Show listing:
@@ -218,19 +220,27 @@ Upgrading from v0.8.0 preserves your workspace and credentials and requires no W
 
 ### Routine updates
 
-To update the CLI across all operating systems:
+Inspect local CLI, npm latest, deployed vs. bundled Worker versions, and optional local tools (`cf`, `podaerie-transcribe`) without modifying anything or requiring `cf`:
 
 ```sh
-npm install -g @podaerie/cli@latest
-podaerie --version
+podaerie upgrade --check
+podaerie upgrade --check --json
 ```
 
-To redeploy the matching pre-bundled Workers in place without touching R2 buckets or rotating credentials:
+`podaerie upgrade --check` never executes `npm install` or `npx skills update` automatically; instead it prints the exact ordered commands to run. Pass `--skip-npm-check` when offline.
 
-```sh
-podaerie setup --update --workspace ~/podaerie-workspace --dry-run
-podaerie setup --update --workspace ~/podaerie-workspace
-```
+1. Update the CLI manually if a newer release is available:
+   ```sh
+   npm install -g @podaerie/cli@latest
+   podaerie --version
+   ```
+2. Preview and apply the matching in-place Worker update (preserves R2 buckets, secrets, runtime variables, custom domains, and local `credentials.toml`, and records non-secret `deployed_version` and `deployed_at` in `.podaerie/installation.json`):
+   ```sh
+   podaerie upgrade --workspace ~/podaerie-workspace --dry-run
+   podaerie upgrade --workspace ~/podaerie-workspace
+   ```
+   `podaerie upgrade` blocks if pending receipts or interrupted local recovery exist, if your local CLI is behind npm (pass `--skip-npm-check` to deploy the current local bundle intentionally), or if the deployed Worker is newer than your CLI. It exits `0` as a no-op when Workers already match (use `podaerie setup --update` for forced redeployments or custom-domain changes). Add `--yes --json` for non-interactive/JSON runs after reviewing `--dry-run`.
+3. Optionally update AI agent skills (`npx skills update`) and `@podaerie/transcribe` (`npm install -g @podaerie/transcribe@latest`).
 
 ## Managing from another computer
 

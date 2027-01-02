@@ -37,6 +37,12 @@ import { claimMedia, completeMedia } from "./media-cleanup";
 import { readInventory, registerInventory } from "./inventory";
 import { sendFailureNotice, type FailureNotice } from "./notification";
 
+declare const __PODAERIE_VERSION__: string | undefined;
+
+const WORKER_VERSION = typeof __PODAERIE_VERSION__ === "string" && __PODAERIE_VERSION__.trim()
+  ? __PODAERIE_VERSION__.trim()
+  : "dev";
+
 /** Private service entrypoint; no recipient or sender is supplied by the caller. */
 export class Notifier extends WorkerEntrypoint<Env> {
   send(notice: FailureNotice) {
@@ -483,7 +489,15 @@ export default {
     if (!(await isAuthorized(request, env.ADMIN_TOKEN))) return issue(401, "unauthorized", "Authentication required");
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/v1/capabilities") {
-      return Response.json({ protocol_version: MANAGEMENT_PROTOCOL }, { headers: { "Cache-Control": "no-store" } });
+      return Response.json(
+        { protocol_version: MANAGEMENT_PROTOCOL },
+        {
+          headers: {
+            "Cache-Control": "no-store",
+            "PodAerie-Worker-Version": WORKER_VERSION,
+          },
+        },
+      );
     }
     if (request.headers.get("PodAerie-Protocol") !== String(MANAGEMENT_PROTOCOL))
       return issue(409, "unsupported_client", "Use a matching PodAerie CLI and Worker (protocol 4).");
