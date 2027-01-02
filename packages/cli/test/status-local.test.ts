@@ -119,14 +119,39 @@ test("inspectLocalShows reports unavailable baselines without losing local Show 
   await initWorkspace(root);
   const showId = await newShow(root);
 
-  // Missing state.json
+  // Missing state.json points to podaerie pull without creating state.json
   await unlink(join(root, ".podaerie", "state.json"));
+  const beforeMissing = await snapshotTree(root);
   const missing = await inspectLocalShows(root);
+  expect(await snapshotTree(root)).toEqual(beforeMissing);
   expect(missing.baseline).toBe("unavailable");
   expect(missing.shows[showId]).toEqual({ present: true, baseline: "unavailable", changes: null });
   expect(missing.issues).toEqual([
-    expect.objectContaining({ code: "baseline_unavailable", severity: "error", path: ".podaerie/state.json" }),
+    expect.objectContaining({
+      code: "baseline_unavailable",
+      severity: "error",
+      path: ".podaerie/state.json",
+      message: expect.stringContaining("missing"),
+      next_action: "Run podaerie pull to initialize the local baseline.",
+    }),
   ]);
+
+  // Unreadable state.json (e.g. symlink) reports read failure with inspect guidance without leaking target
+  const linkTarget = join(root, "link-secret.json");
+  await writeFile(linkTarget, "SENTINEL_SYMLINK_STATE_SECRET");
+  await symlink(linkTarget, join(root, ".podaerie", "state.json"));
+  const unreadable = await inspectLocalShows(root);
+  expect(unreadable.baseline).toBe("unavailable");
+  expect(JSON.stringify(unreadable)).not.toContain("SENTINEL_SYMLINK_STATE_SECRET");
+  expect(unreadable.issues).toEqual([
+    expect.objectContaining({
+      code: "baseline_unavailable",
+      severity: "error",
+      path: ".podaerie/state.json",
+      next_action: expect.stringContaining("Inspect .podaerie/state.json"),
+    }),
+  ]);
+  await unlink(join(root, ".podaerie", "state.json"));
 
   // Corrupt JSON in state.json (must not leak raw contents)
   const sentinel = "SENTINEL_CORRUPT_STATE_SECRET";
@@ -136,6 +161,7 @@ test("inspectLocalShows reports unavailable baselines without losing local Show 
   expect(corrupt.shows[showId]).toEqual({ present: true, baseline: "unavailable", changes: null });
   expect(JSON.stringify(corrupt)).not.toContain(sentinel);
   expect(corrupt.issues[0]?.code).toBe("baseline_unavailable");
+  expect(corrupt.issues[0]?.next_action).toContain("Inspect .podaerie/state.json");
 
   // Schema-invalid state.json
   await writeFile(join(root, ".podaerie", "state.json"), JSON.stringify({ version: 99, shows: {} }));

@@ -190,11 +190,72 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-produce` for Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`)
 ```
 
+## Workspace .gitignore (private Git backup)
+
+`podaerie init` and new deployments with `podaerie setup` also create `.gitignore` beside `.podaerie/` and `AGENTS.md` if absent. Existing `.gitignore` files are never rewritten automatically. Use a **private** Git repository when tracking your workspace: `.podaerie/config.toml` and `.podaerie/installation.json` contain non-secret Cloudflare account/URL identifiers, and `production/` may hold unpublished drafts or transcripts.
+
+On a second computer, clone your private repository, configure credentials (`podaerie auth set`, `~/.config/podaerie/credentials.toml`, or `PODAERIE_*` env vars), verify with `podaerie doctor`, and run `podaerie pull` to initialize the machine-local `.podaerie/state.json` baseline. See [Git backup and second-machine setup](operations.md#git-backup-and-second-machine-setup) for details.
+
+For an existing workspace, copy the template below into `.gitignore`:
+
+```gitignore
+# PodAerie workspace .gitignore
+# Recommended for a PRIVATE Git repository (.podaerie/config.toml and installation.json
+# contain non-secret Cloudflare account/URL identifiers; drafts and transcripts may be unpublished).
+
+# Machine-local PodAerie state, sync baseline, recovery journals, and import staging
+.podaerie/state.json
+.podaerie/pending/
+.podaerie/abandoned/
+.podaerie/reidentify.json
+.podaerie/import/
+
+# Defense-in-depth against accidentally placed credentials or secrets
+# (PodAerie stores credentials outside the workspace in ~/.config/podaerie/credentials.toml)
+credentials.toml
+.env
+.env.*
+*.pem
+*.key
+
+# CLI backup and temporary files
+*.bak
+*.bak.*
+*.tmp
+
+# Local transcription temporary working directories (from --keep-temp)
+podaerie-transcribe-*
+
+# Large audio and artwork binaries (Cloudflare R2 stores published media; keep originals backed up separately)
+*.mp3
+*.m4a
+*.wav
+*.aac
+*.ogg
+*.opus
+*.flac
+*.aif
+*.aiff
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.original
+
+# Local ONNX model cache if placed inside the workspace
+*.onnx
+*.tar.bz2
+
+# OS metadata
+.DS_Store
+Thumbs.db
+```
+
 ## Next steps
 
 - Add another Episode with `podaerie episode create` (or `podaerie episode new <show-id>`).
 - Record confirmed Show tone, naming, title, show-notes, and cadence conventions in `production/<show-id>/GUIDE.md` with the [editorial skill](../skills/podaerie-editorial/SKILL.md).
-- Keep per-Episode BYO or optional local transcripts (`@podaerie/transcribe`) and editorial drafts under `production/<show-id>/episodes/<episode-key>/` using the [production skill](../skills/podaerie-produce/SKILL.md). Consider adding local audio files or `production/` working drafts to `.gitignore` if you use Git in your workspace.
-- Use `podaerie pull --show <show-id>` before editing metadata on another computer.
+- Keep per-Episode BYO or optional local transcripts (`@podaerie/transcribe`) and editorial drafts under `production/<show-id>/episodes/<episode-key>/` using the [production skill](../skills/podaerie-produce/SKILL.md). The generated `.gitignore` excludes large local media files and machine-local `.podaerie/` state while keeping `GUIDE.md`, `draft.md`, and transcripts trackable in a private repository (add `production/**/transcript.*` or `production/` to `.gitignore` if you prefer to exclude them).
+- On another computer, `git clone` your private repository, set up credentials, run `podaerie doctor`, and run `podaerie pull` before editing metadata.
 - See the [operations guide](operations.md) for editing, replacing audio, withdrawing Episodes, recovery, and backups.
 - [Compare delivery domains](delivery-domains.md) before submitting your feed to directories.

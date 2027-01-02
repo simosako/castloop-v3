@@ -14,6 +14,7 @@ podaerie episode info <show> <episode>
 
 | I want to… | What to do |
 | --- | --- |
+| Back up a workspace in Git or set up a second computer | [Git backup and second-machine setup](#git-backup-and-second-machine-setup) |
 | Verify this computer, credentials and Cloudflare access | [Diagnose your environment](#diagnose-your-environment) |
 | See what needs attention across Shows | [Inspect workspace status](#inspect-workspace-status) |
 | Edit a title or schedule a release | [Preview and apply an edit](#inspect-and-change-a-release) |
@@ -28,9 +29,83 @@ podaerie episode info <show> <episode>
 
 ## Workspace and credentials
 
-For a new workspace, follow the [installation guide](installation.md). On another computer, install Node.js `>=22.23.0` and run `npm install -g @podaerie/cli` (`cf` is not needed for day-to-day CLI operations), copy `.podaerie/config.toml` and `~/.config/podaerie/credentials.toml` (or set credentials with `podaerie auth set` / `PODAERIE_*` env vars), and run `podaerie pull --show <show>`. This downloads the editable metadata. Keep your original audio and images separately.
+For a new workspace, follow the [installation guide](installation.md). Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `podaerie auth set <name>` (or `--profile <name>`) in an interactive terminal. Alternatively supply `PODAERIE_ADMIN_TOKEN`, `PODAERIE_CLI_R2_ACCESS_KEY_ID` and `PODAERIE_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/podaerie/credentials.toml`, or `~/.config/podaerie/credentials.toml` when the variable is unset. Workspaces can isolate credentials across installations by setting `profile` in `.podaerie/config.toml` (written automatically as `[profiles.<prefix>]` by `podaerie setup`, or overridden with `PODAERIE_PROFILE`). Run `podaerie auth list` to inspect configured profiles and key presence without printing secret values. Environment variables take precedence, even when empty. When a workspace contains a single Show, `<show>` can be omitted on Show, Episode, recovery, redirect, and delivery commands. Keep secrets out of Show and Episode TOML.
 
-Set `admin_token`, `r2_access_key_id` and `r2_secret_access_key` using `podaerie auth set <name>` (or `--profile <name>`) in an interactive terminal. Alternatively supply `PODAERIE_ADMIN_TOKEN`, `PODAERIE_CLI_R2_ACCESS_KEY_ID` and `PODAERIE_CLI_R2_SECRET_ACCESS_KEY` as environment variables. Credentials are stored separately from workspace TOML under `$XDG_CONFIG_HOME/podaerie/credentials.toml`, or `~/.config/podaerie/credentials.toml` when the variable is unset. Workspaces can isolate credentials across installations by setting `profile` in `.podaerie/config.toml` (written automatically as `[profiles.<prefix>]` by `podaerie setup`, or overridden with `PODAERIE_PROFILE`). Run `podaerie auth list` to inspect configured profiles and key presence without printing secret values. Environment variables take precedence, even when empty. When a workspace contains a single Show, `<show>` can be omitted on Show, Episode, recovery, redirect, and delivery commands. Keep secrets out of Show and Episode TOML.
+### Git backup and second-machine setup
+
+Use a **private** Git repository if you back up your workspace or sync it across computers. `.podaerie/config.toml` and `.podaerie/installation.json` contain non-secret Cloudflare account/URL identifiers, and `production/` may contain unpublished drafts or transcripts that should not be public. Never commit `~/.config/podaerie/credentials.toml` or any secret tokens.
+
+`podaerie init` and new deployments with `podaerie setup` create `.gitignore` alongside `.podaerie/` and `AGENTS.md` if absent (existing `.gitignore` files are never overwritten). The default template keeps `AGENTS.md`, `.gitignore`, `.podaerie/config.toml`, `.podaerie/installation.json`, `<show-id>/**/*.toml`, `production/<show-id>/GUIDE.md`, and `production/<show-id>/episodes/<episode-key>/{draft.md,transcript.*}` trackable while excluding machine-local `.podaerie/` state (`state.json`, `pending/`, `abandoned/`, `reidentify.json`, `import/`), accidentally placed credentials, `.bak`/`.tmp` files, transcription temp directories, large media binaries, and ONNX caches. If you prefer a smaller repository without transcripts, add `production/**/transcript.*` to `.gitignore`.
+
+To resume work on a second computer (install Node.js `>=22.23.0` and run `npm install -g @podaerie/cli`; `cf` is not needed for day-to-day CLI operations):
+
+```sh
+git clone <private-repo-url> my-podcast-workspace
+cd my-podcast-workspace
+# Configure credentials (or copy ~/.config/podaerie/credentials.toml, or export PODAERIE_* env vars)
+podaerie auth set admin_token
+podaerie auth set r2_access_key_id
+podaerie auth set r2_secret_access_key
+podaerie doctor
+podaerie pull
+```
+
+Without Git, copy `.podaerie/config.toml`, configure credentials, and run `podaerie pull` (or `podaerie pull --show <show>`). Because `.podaerie/state.json` is excluded from Git, running `podaerie pull` initializes the local baseline atomically from Cloudflare without overwriting matching local TOML files (divergent local TOML files are backed up to `.bak` first). Baseline-dependent write commands (`push`, `show new`, `episode new`, and direct Show/Episode mutations) refuse to run until `podaerie pull` initializes `.podaerie/state.json`. Keep your original audio and images backed up separately.
+
+For an existing workspace created before `.gitignore` generation was added, copy the template below into `.gitignore`:
+
+```gitignore
+# PodAerie workspace .gitignore
+# Recommended for a PRIVATE Git repository (.podaerie/config.toml and installation.json
+# contain non-secret Cloudflare account/URL identifiers; drafts and transcripts may be unpublished).
+
+# Machine-local PodAerie state, sync baseline, recovery journals, and import staging
+.podaerie/state.json
+.podaerie/pending/
+.podaerie/abandoned/
+.podaerie/reidentify.json
+.podaerie/import/
+
+# Defense-in-depth against accidentally placed credentials or secrets
+# (PodAerie stores credentials outside the workspace in ~/.config/podaerie/credentials.toml)
+credentials.toml
+.env
+.env.*
+*.pem
+*.key
+
+# CLI backup and temporary files
+*.bak
+*.bak.*
+*.tmp
+
+# Local transcription temporary working directories (from --keep-temp)
+podaerie-transcribe-*
+
+# Large audio and artwork binaries (Cloudflare R2 stores published media; keep originals backed up separately)
+*.mp3
+*.m4a
+*.wav
+*.aac
+*.ogg
+*.opus
+*.flac
+*.aif
+*.aiff
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.original
+
+# Local ONNX model cache if placed inside the workspace
+*.onnx
+*.tar.bz2
+
+# OS metadata
+.DS_Store
+Thumbs.db
+```
 
 ## Publishing
 
@@ -253,7 +328,7 @@ Keep per-Episode drafting artifacts under `production/<show-id>/episodes/<episod
 
 - Place bring-your-own (BYO) transcripts (`transcript.md`, `transcript.txt`, `transcript.srt`, `transcript.vtt`, or `transcript.json`) in that directory to reuse them directly with [`podaerie-produce`](../skills/podaerie-produce/SKILL.md).
 - For optional CPU-only local transcription and speaker diarization, run `podaerie-transcribe` / `npx @podaerie/transcribe` (requires system `ffmpeg`; models are cached outside the workspace under `~/.cache/podaerie/transcribe/models/` or `PODAERIE_TRANSCRIBE_CACHE_DIR` with explicit download consent). See [`packages/transcribe/THIRD_PARTY_NOTICES.md`](../packages/transcribe/THIRD_PARTY_NOTICES.md).
-- Add large local media files or `production/` drafts to `.gitignore` if you track your workspace in Git.
+- The workspace `.gitignore` generated by `podaerie init` and `podaerie setup` already excludes large local media binaries and `podaerie-transcribe-*` temp directories while keeping `GUIDE.md`, `draft.md`, and `transcript.*` trackable in a **private** Git repository. Add `production/**/transcript.*` or `production/` to `.gitignore` if you prefer not to commit them.
 - Full verbatim transcript publication is out of scope for v0.9.0; transcripts are used strictly as unproofread drafting material for titles, summaries, show notes, and chapter suggestions.
 
 ## Delivery changes

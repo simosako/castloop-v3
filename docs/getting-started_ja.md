@@ -168,11 +168,72 @@ The administrator can install skills separately with `npx skills add simosako/po
 - `podaerie-produce` for Episode production drafts and optional local transcription (`production/<show-id>/episodes/<episode-key>/`)
 ```
 
+## ワークスペースの .gitignore（プライベート Git リポジトリでのバックアップ）
+
+`podaerie init` または `podaerie setup` での新規構築時には、`.podaerie/` や `AGENTS.md` と同じ階層に `.gitignore` もなければ作成されます。既存の `.gitignore` は自動で書き換えられません。ワークスペースを Git で管理・バックアップする場合は、必ず**プライベート**リポジトリを使ってください（`.podaerie/config.toml` や `.podaerie/installation.json` には秘密ではない Cloudflare のアカウント・URL 識別子が含まれ、`production/` 配下には未公開の下書きや文字起こしが入るためです）。
+
+別のパソコンで作業を引き継ぐときは、プライベートリポジトリを `git clone` し、認証情報（`podaerie auth set`、`~/.config/podaerie/credentials.toml`、または `PODAERIE_*` 環境変数）を設定したうえで、`podaerie doctor` で接続を確認し、`podaerie pull` を実行して端末ローカルの `.podaerie/state.json` を初期化します。詳しくは[運用ガイドの Git バックアップと別端末セットアップ（英語）](operations.md#git-backup-and-second-machine-setup)を参照してください。
+
+既存の作業フォルダーでは、以下のテンプレートを `.gitignore` にコピーして利用できます。
+
+```gitignore
+# PodAerie workspace .gitignore
+# Recommended for a PRIVATE Git repository (.podaerie/config.toml and installation.json
+# contain non-secret Cloudflare account/URL identifiers; drafts and transcripts may be unpublished).
+
+# Machine-local PodAerie state, sync baseline, recovery journals, and import staging
+.podaerie/state.json
+.podaerie/pending/
+.podaerie/abandoned/
+.podaerie/reidentify.json
+.podaerie/import/
+
+# Defense-in-depth against accidentally placed credentials or secrets
+# (PodAerie stores credentials outside the workspace in ~/.config/podaerie/credentials.toml)
+credentials.toml
+.env
+.env.*
+*.pem
+*.key
+
+# CLI backup and temporary files
+*.bak
+*.bak.*
+*.tmp
+
+# Local transcription temporary working directories (from --keep-temp)
+podaerie-transcribe-*
+
+# Large audio and artwork binaries (Cloudflare R2 stores published media; keep originals backed up separately)
+*.mp3
+*.m4a
+*.wav
+*.aac
+*.ogg
+*.opus
+*.flac
+*.aif
+*.aiff
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.original
+
+# Local ONNX model cache if placed inside the workspace
+*.onnx
+*.tar.bz2
+
+# OS metadata
+.DS_Store
+Thumbs.db
+```
+
 ## 次に読むもの
 
 - 次の回を追加するには `podaerie episode create`（または `podaerie episode new <show-id>`）を実行します。
 - 番組ごとの口調、表記、タイトル形式、配信曜日の目安などを `production/<show-id>/GUIDE.md` に整理するには、[編集ガイドスキル](../skills/podaerie-editorial/SKILL.md)を使えます。
-- 各回の持ち込み文字起こし（BYO）や任意のローカル文字起こし（`@podaerie/transcribe`）、および下書き（`draft.md`）は `production/<show-id>/episodes/<episode-key>/` にまとめられます（[制作・文字起こしスキル](../skills/podaerie-produce/SKILL.md)）。ワークスペースで Git を使う場合は、大容量の音声ファイルや `production/` 配下の下書きを `.gitignore` に追加することを検討してください。
-- 別のパソコンで番組情報を編集する前に `podaerie pull --show <show-id>` を実行してください。
+- 各回の持ち込み文字起こし（BYO）や任意のローカル文字起こし（`@podaerie/transcribe`）、および下書き（`draft.md`）は `production/<show-id>/episodes/<episode-key>/` にまとめられます（[制作・文字起こしスキル](../skills/podaerie-produce/SKILL.md)）。自動生成される `.gitignore` は大容量の音源・画像や端末ローカルの `.podaerie/` 状態を除外しつつ、`GUIDE.md`、`draft.md`、文字起こしをプライベートリポジトリで追跡可能に保ちます（除外したい場合は `production/**/transcript.*` や `production/` を `.gitignore` に追記してください）。
+- 別のパソコンではプライベートリポジトリを `git clone` し、認証情報を設定して `podaerie doctor` と `podaerie pull` を実行してからメタデータを編集してください。
 - 編集、音源の差し替え、公開停止、復旧、バックアップは[運用ガイド（英語）](operations.md)を参照してください。
 - 番組をディレクトリに登録する前に[配信ドメインの選び方](delivery-domains_ja.md)を確認しましょう。

@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { episodeSchema } from "@podaerie/domain";
 import { localObservation } from "./metadata";
-import { assertNoPendingOperations } from "./workspace";
+import { assertNoPendingOperations, readWorkspaceState } from "./workspace";
 import { createInterface } from "node:readline/promises";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -114,6 +114,7 @@ export async function uploadAudio(root: string, explicitShowId: string | undefin
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !config.account_id || !config.management_bucket || !secrets.admin_token || !secrets.r2_access_key_id || !secrets.r2_secret_access_key) throw new Error("Management URL, account ID, bucket and credentials must be configured");
+  await readWorkspaceState(root);
   await requireGuards(config.management_url,secrets.admin_token);
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   try {
@@ -159,6 +160,7 @@ export async function deleteEntity(root: string, explicitShowId: string | undefi
   const config = await readConfig(root);
   const secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
+  await readWorkspaceState(root);
   await requireGuards(config.management_url,secrets.admin_token,showId);
   const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
   if (json && !yes) throw new CancelledOperation("Confirmation required; pass --yes in JSON mode");
@@ -201,7 +203,7 @@ export async function uploadCover(root: string, explicitShowId: string | undefin
   const client = createR2Client({ accountId: config.account_id, bucket: config.management_bucket, endpoint: config.r2_endpoint, accessKeyId: secrets.r2_access_key_id, secretAccessKey: secrets.r2_secret_access_key });
   try {
     await assertNoPendingOperations(root,[showId]);
-    const observed = episodeId ? await localObservation(root,showId,episodeId+"/episode.toml") : undefined;
+    const observed = episodeId ? await localObservation(root,showId,episodeId+"/episode.toml") : (await readWorkspaceState(root), undefined);
     const snapshot = await detail(config.management_url,secrets.admin_token,showId,episodeId);
     if (observed && observed.local !== null && observed.local !== (observed.baseline ?? snapshot.sha256))
       throw new RejectedOperationError("Unpushed changes. Push or discard your edits first.",409,"local_changes");
@@ -361,6 +363,7 @@ export async function changeDelivery(root: string, explicitShowId: string | unde
   showId = await resolveShowId(root, explicitShowId);
   const config = await readConfig(root), secrets = await readSecrets(credentialsDirectory(), process.env, config.profile);
   if (!config.management_url || !secrets.admin_token) throw new Error("Management URL and token must be configured");
+  await readWorkspaceState(root);
   await requireGuards(config.management_url,secrets.admin_token,showId);
   const check = await fetchCheck(config.management_url, secrets.admin_token, showId);
   const destination = target ?? (check.pending_delivery_base ? check.delivery_base : check.previous_delivery_base);

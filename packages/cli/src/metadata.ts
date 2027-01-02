@@ -5,7 +5,16 @@ import { dirname, join } from "node:path";
 import { MANAGEMENT_PROTOCOL, MAX_TOML_BYTES, metadataV4Schema, canonicalToml, newGuid, episodeIdPattern, episodeSchema, newId, parseToml, showIdPattern, showSchema, stringifyToml, type MutationV4 as Operation } from "@podaerie/domain";
 import { collectSnapshot, operationBody } from "./api";
 import { UsageError } from "./errors";
-import { decidePull, installPulledFile, reservedDraftIds } from "./workspace";
+import {
+  decidePull,
+  installPulledFile,
+  MISSING_PUSH_BASELINE_MESSAGE,
+  readWorkspaceState,
+  reservedDraftIds,
+  type FileBaseline,
+  type ShowBaseline,
+} from "./workspace";
+export type { FileBaseline, ShowBaseline };
 
 export interface MetadataFile { path: string; kind: "show" | "episode"; showId: string; episodeId?: string }
 export interface CheckedMetadata extends MetadataFile { bytes: Uint8Array }
@@ -213,9 +222,6 @@ export async function reidentifyShowDraft(root: string, showId: string, expected
   throw new Error("Could not allocate an unused show ID");
 }
 
-export interface FileBaseline { sha256: string; local_sha256?: string; deleted: boolean }
-export interface ShowBaseline { revision: number; files: Record<string, FileBaseline> }
-interface WorkspaceState { version: 1; shows: Record<string, ShowBaseline> }
 interface PullDependencies {
   getPage(cursor?: string): Promise<unknown>;
 
@@ -224,23 +230,6 @@ function digest(bytes: Uint8Array): string { return createHash("sha256").update(
 async function readOptional(path: string): Promise<Buffer | null> {
   try { return await readFile(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-}
-function parseState(value: unknown): WorkspaceState {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid workspace state");
-  const state = value as Record<string, unknown>;
-  if (state.version !== 1 || !state.shows || typeof state.shows !== "object" || Array.isArray(state.shows)) throw new Error("Invalid workspace state");
-  for (const [id, value] of Object.entries(state.shows)) {
-    if (!showIdPattern.test(id) || !value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid workspace show state");
-    const show = value as Record<string, unknown>;
-    if (!Number.isSafeInteger(show.revision) || (show.revision as number) < 0 || !show.files || typeof show.files !== "object" || Array.isArray(show.files)) throw new Error("Invalid workspace show state");
-    for (const [path, item] of Object.entries(show.files)) {
-      if (!(path === "show.toml" || /^e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/episode\.toml$/.test(path)) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid workspace file state");
-      const file = item as Record<string, unknown>;
-      if (file.local_sha256 !== undefined && (typeof file.local_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.local_sha256))) throw new Error("Invalid local baseline");
-      if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) || typeof file.deleted !== "boolean" || file.ref !== undefined) throw new Error("Invalid workspace file state");
-    }
-  }
-  return state as unknown as WorkspaceState;
 }
 
 export interface ShowPushPlan { showId: string; baseline: ShowBaseline | undefined; show: CheckedMetadata | null; showSource: CheckedMetadata | null; episodes: CheckedMetadata[] }
@@ -281,7 +270,7 @@ export function prepareMetadataBatch(plan: ShowPushPlan,
 /** Preflight every targeted TOML before returning any upload plan. */
 export async function planMetadataPush(root: string, onlyShow?: string): Promise<ShowPushPlan[]> {
   if (onlyShow !== undefined && !showIdPattern.test(onlyShow)) throw new UsageError("Invalid show ID");
-  const state = parseState(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")));
+  const state = await readWorkspaceState(root, { allowMissing: false, missingMessage: MISSING_PUSH_BASELINE_MESSAGE });
   let activeImportShowId: string | null = null;
   try {
     const raw = JSON.parse(await readFile(join(root, ".podaerie", "import", "inventory.json"), "utf8")) as { show_id?: unknown };
@@ -332,7 +321,7 @@ export async function planMetadataPush(root: string, onlyShow?: string): Promise
 /** Pull one consistent metadata snapshot; media bodies are never downloaded. */
 export async function pullShow(root: string, showId: string, deps: PullDependencies): Promise<{ revision: number; backups: string[]; tombstones: string[] }> {
   const statePath = join(root, ".podaerie", "state.json");
-  const state = parseState(JSON.parse(await readFile(statePath, "utf8")));
+  const state = await readWorkspaceState(root, { allowMissing: true });
   const snapshot = await collectSnapshot(showId, deps.getPage);
   const previous = state.shows[showId];
   const downloads = snapshot.entries.map(entry=>{
@@ -410,7 +399,7 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
     (guarded ? acceptedRevision < operation.expected_revision : acceptedRevision !== operation.expected_revision + 1)) throw new Error("Accepted operation identity or revision is invalid");
 
   const path = join(root, ".podaerie", "state.json");
-  const state = parseState(JSON.parse(await readFile(path, "utf8")));
+  const state = await readWorkspaceState(root, { allowMissing: false });
   const old = state.shows[showId];
   // An operation based on a fresh remote snapshot must not make an older local
   // TOML baseline look current. The administrator must pull that snapshot first.
@@ -450,7 +439,7 @@ export async function recordAcceptedOperation(root: string, showId: string, oper
 
 export async function localObservation(root: string, showId: string, relative: string) {
   const bytes = await readOptional(join(root, showId, relative));
-  const state = parseState(JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8")));
+  const state = await readWorkspaceState(root, { allowMissing: false });
   const prior = state.shows[showId]?.files[relative];
   return { local: bytes ? digest(bytes) : null, baseline: prior?.local_sha256 ?? prior?.sha256 };
 }
@@ -477,7 +466,7 @@ export async function refreshTarget(path: string, initial: string, contents: str
 
 export async function saveImportBaseline(root: string, id: string, baseline: ShowBaseline) {
   const path = join(root, ".podaerie", "state.json");
-  const state = parseState(JSON.parse(await readFile(path, "utf8")));
+  const state = await readWorkspaceState(root, { allowMissing: false });
   if ((state.shows[id]?.revision ?? 0) > baseline.revision) throw Error("Local Show baseline advanced during verification");
   state.shows[id] = baseline;
   await installPulledFile(path, Buffer.from(JSON.stringify(state)), false);

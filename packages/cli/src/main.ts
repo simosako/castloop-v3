@@ -7,7 +7,8 @@ import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { resolvePublicationTime, episodeSchema, parseToml, showIdPattern, showSchema } from "@podaerie/domain";
 import { writeWorkspaceGuide } from "./agents";
-import { abandonPendingOperation, assertNoPendingOperations, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
+import { writeWorkspaceGitignore } from "./gitignore";
+import { abandonPendingOperation, assertNoPendingOperations, ensureEmptyStateFile, initWorkspace, newEpisode, newShow, readPendingOperation, RejectedReceiptCleanupError, removeRejectedReceipt, resolveShowId, savePendingOperation } from "./workspace";
 import { credentialsDirectory, feedUrlFor, listSecretProfiles, promptSecret, readConfig, readSecrets, resolveDeliveryBase, resolveProfile, setConfigValue, setSecret } from "./config";
 import { requireGuards, discoverShows, detail, fetchShows, fetchSnapshotPage, RejectedOperationError, submitOperation, UncertainOperationError, type SubmissionResult } from "./api";
 import { type PreparedEpisode, prepareMetadataBatch, applyTimezoneNormalization, hasInterruptedReidentification, MetadataPreflightError, planMetadataPush, prepareTimezoneNormalization, pullShow, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "./metadata";
@@ -62,6 +63,7 @@ program.command("setup")
 program.command("init").description("Initialize a local workspace").action(async () => {
   await initWorkspace(process.cwd());
   await writeWorkspaceGuide(process.cwd());
+  await writeWorkspaceGitignore(process.cwd());
   console.log("Initialized workspace.");
 });
 program.command("status")
@@ -194,6 +196,9 @@ program.command("pull").description("Fetch accepted TOML metadata without downlo
   if (options.show) await requireGuards(config.management_url,secrets.admin_token,options.show);
   {
     const shows = options.show ? [options.show] : await discoverShows(config.management_url,secrets.admin_token);
+    if (!shows.length && !options.show) {
+      await ensureEmptyStateFile(root);
+    }
     let failures = 0;
     for (const showId of shows) {
       try {

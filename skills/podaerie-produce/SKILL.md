@@ -80,7 +80,7 @@ Using `production/<show-id>/GUIDE.md` (tone, language, naming conventions, title
 
 If a correction during drafting suggests a reusable Show-wide convention, keep the suggestion in the current session only and offer to hand it off to `podaerie-editorial` at the end. Do **not** edit `GUIDE.md` directly or create a persistent candidate list on disk.
 
-Remind the administrator to exclude large local media and draft working files from Git when appropriate (for example adding `production/*/episodes/*/*.mp3`, `*.m4a`, `*.wav`, or `production/` to `.gitignore` depending on whether they want to version drafts).
+The workspace `.gitignore` created by `podaerie init` and `podaerie setup` already excludes large audio/image binaries, `podaerie-transcribe-*` temporary directories, ONNX caches, and machine-local `.podaerie/` state while keeping `GUIDE.md`, `draft.md`, and `transcript.*` trackable in a **private** Git repository. Remind the administrator to use a private repository (or add `production/**/transcript.*` / `production/` to `.gitignore` if they prefer not to version transcripts or drafts).
 
 ## 6. Clean handoff to PodAerie operations
 
