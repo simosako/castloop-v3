@@ -1,3 +1,14 @@
+# PodAerie v0.9.2
+
+Patch release for PodAerie `v0.9.x`. Protocol 4, SQLite schema 4, and editable TOML `schema_version = 1` remain unchanged. Update the CLI with `npm install -g @podaerie/cli@latest` and verify that `podaerie --version` prints `0.9.2` (and optionally `npm install -g @podaerie/transcribe@latest`). Existing v0.9.1 deployments remain fully compatible; run `podaerie upgrade` (with `cf` installed) when you want to deploy versioned Workers that expose `PodAerie-Worker-Version`.
+
+## What's new
+
+- **Backward-compatible Worker version visibility.** Prebuilt Worker bundles now embed the release version and emit `PodAerie-Worker-Version` on `GET /v1/capabilities` without modifying the `{"protocol_version":4}` JSON body, keeping strict v0.9.x clients compatible. `podaerie setup` (create and `--update`) also records non-secret `deployed_version` and `deployed_at` metadata in `.podaerie/installation.json`.
+- **CLI-to-Worker drift warnings in `podaerie doctor`.** `podaerie doctor` now inspects `PodAerie-Worker-Version` during its existing capabilities check (zero extra requests, no npm lookups) and reports non-fatal `warning` findings (`worker_version_outdated`, `worker_version_unknown`, `cli_version_outdated`) with actionable next steps while preserving `exit_code: 0` for protocol-compatible environments.
+- **Upgrade inspection and confirmation-gated Worker updates (`podaerie upgrade`).** Adds read-only `podaerie upgrade --check` (no `cf` required, `--json` and `--skip-npm-check` supported) to compare local CLI, npm latest, deployed vs. bundled Workers, and optional local `cf` / `podaerie-transcribe` tools and print ordered manual commands (`npm install -g ...`, `podaerie upgrade`, `npx skills update`). Running `podaerie upgrade` guards against pending receipts, interrupted local recovery, stale local CLI releases, downgrades, and missing `cf`, previews changes with `--dry-run`, asks for explicit confirmation (`--yes` required in JSON mode), and delegates in-place Worker redeployment to `podaerie setup --update` without ever self-modifying global npm packages or skills.
+- **Updated lifecycle skills and maintenance tooling.** Updates `podaerie-setup`, `podaerie`, and English/Japanese guides (`docs/installation.md`, `docs/installation_ja.md`, `docs/operations.md`) for the upgrade workflow, and adds Dependabot, weekly CI/audit maintenance, repository hygiene checks (`npm run check:repo`), and lockstep version bumping (`npm run version:bump`).
+
 # PodAerie v0.9.1
 
 Patch release for PodAerie `v0.9.x`. Update with `npm install -g @podaerie/cli@latest` and verify that `podaerie --version` prints `0.9.1` (and optionally `npm install -g @podaerie/transcribe@latest`). Existing v0.9.0 deployments need no Worker update or data migration.

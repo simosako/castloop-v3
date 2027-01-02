@@ -1,9 +1,14 @@
 {
   "name": "@podaerie/domain",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./origin": "./src/origin.ts", "./identity": "./src/identity.ts", "./contracts": "./src/contracts.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./origin": "./src/origin.ts",
+    "./identity": "./src/identity.ts",
+    "./contracts": "./src/contracts.ts"
+  },
   "dependencies": {
     "@js-temporal/polyfill": "^0.5.1",
     "fast-xml-parser": "^5.5.0",
