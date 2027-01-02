@@ -650,3 +650,68 @@ test("CLI status online makes only GET requests, handles partial failures, missi
     server.stop(true);
   }
 }, 30000);
+
+test("CLI status and status --local stay read-only on a fresh clone without state.json and guide to podaerie pull", async () => {
+  const root = await mkdtemp(join(tmpdir(), "podaerie-cli-status-fresh-clone-"));
+  dirs.push(root);
+  await initWorkspace(root);
+  const showId = await newShow(root);
+  await rm(join(root, ".podaerie", "state.json"));
+
+  const server = await serveFetch({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
+      if (url.pathname === "/v1/shows") {
+        return Response.json({ protocol_version: 4, shows: [], issues: [], incomplete: false, next_cursor: null });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  try {
+    await setConfigValue(root, "management_url", server.url.origin);
+    const before = await snapshotTree(root);
+
+    const localJson = await runCli(root, {}, "status", "--local", "--json");
+    const localText = await runCli(root, {}, "status", "--local");
+    const onlineJson = await runCli(root, { PODAERIE_ADMIN_TOKEN: "test-token" }, "status", "--json");
+    const onlineText = await runCli(root, { PODAERIE_ADMIN_TOKEN: "test-token" }, "status");
+
+    // Read-only guarantee: state.json must NOT be created.
+    expect(await snapshotTree(root)).toEqual(before);
+
+    for (const res of [localJson, onlineJson]) {
+      expect(res.code).toBe(1);
+      expect(res.stderr).toBe("");
+      const parsed = JSON.parse(res.stdout);
+      expect(parsed).toMatchObject({
+        version: 1,
+        command: "status",
+        exit_code: 1,
+        data: {
+          local: { baseline: "unavailable" },
+          shows: [expect.objectContaining({ show_id: showId })],
+        },
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            code: "baseline_unavailable",
+            severity: "error",
+            path: ".podaerie/state.json",
+            next_action: "Run podaerie pull to initialize the local baseline.",
+          }),
+        ]),
+      });
+    }
+
+    for (const res of [localText, onlineText]) {
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("baseline_unavailable");
+      expect(res.stderr).toContain("Run podaerie pull to initialize the local baseline.");
+    }
+  } finally {
+    server.stop(true);
+  }
+}, 20000);

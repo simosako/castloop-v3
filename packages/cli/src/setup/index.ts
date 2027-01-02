@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { writeWorkspaceGuide } from "../agents";
+import { writeWorkspaceGitignore } from "../gitignore";
 import { credentialsDirectory, readSecrets } from "../config";
 import {
   deriveResourceNames,
@@ -387,6 +388,7 @@ export async function runSetup(argv: readonly string[], deps: SetupDependencies 
         askConfirm(`Existing credentials found for profile "${names.prefix}" in ${path}. Overwrite with the new installation credentials?`),
     });
     await writeWorkspaceGuide(options.workspace, errorLog);
+    await writeWorkspaceGitignore(options.workspace, errorLog);
 
     log(
       formatSetupSummary({

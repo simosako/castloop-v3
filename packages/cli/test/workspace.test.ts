@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { episodeSchema, parseToml, showSchema } from "@podaerie/domain";
-import { abandonPendingOperation, assertNoPendingOperations, decidePull, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, resolveShowId, resolveWorkspaceShows, savePendingOperation } from "../src/workspace";
-import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft } from "../src/metadata";
+import { abandonPendingOperation, assertNoPendingOperations, decidePull, ensureEmptyStateFile, initWorkspace, installPulledFile, newEpisode, newShow, readPendingOperation, removePendingOperation, resolveShowId, resolveWorkspaceShows, savePendingOperation } from "../src/workspace";
+import { prepareMetadataBatch, refreshTarget, applyTimezoneNormalization, localObservation, planMetadataPush, preflightMetadata, prepareTimezoneNormalization, pullShow, recordAcceptedOperation, recoverReidentification, reidentifyEpisodeDraft, reidentifyShowDraft, saveImportBaseline } from "../src/metadata";
 import type { MutationV4 as Operation } from "@podaerie/domain";
 
 const dirs: string[] = [];
@@ -440,4 +440,128 @@ test("resolveShowId omits <show> only when the workspace unambiguously contains 
   const second = await newShow(root);
   expect((await resolveWorkspaceShows(root)).sort()).toEqual([first, second].sort());
   await expect(resolveShowId(root)).rejects.toThrow("Multiple Shows found in workspace");
+});
+
+test("pullShow hydrates missing state.json on a fresh clone without clobbering divergent TOML or overwriting corrupt state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "podaerie-fresh-clone-")); dirs.push(root);
+  await initWorkspace(root);
+  const statePath = join(root, ".podaerie", "state.json");
+  await rm(statePath);
+
+  const matchingShow = "s-11111111";
+  const divergentShow = "s-22222222";
+  const matchingToml = `schema_version = 1\nid = "${matchingShow}"\ntitle = "Same"\n`;
+  const remoteDivergentToml = `schema_version = 1\nid = "${divergentShow}"\ntitle = "Remote"\n`;
+  const localDivergentToml = `schema_version = 1\nid = "${divergentShow}"\ntitle = "Local"\n`;
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+  await mkdir(join(root, matchingShow), { recursive: true });
+  await writeFile(join(root, matchingShow, "show.toml"), matchingToml);
+  await mkdir(join(root, divergentShow), { recursive: true });
+  await writeFile(join(root, divergentShow, "show.toml"), localDivergentToml);
+
+  const matchingResult = await pullShow(root, matchingShow, {
+    async getPage() {
+      return {
+        protocol_version: 4,
+        show_id: matchingShow,
+        revision: 3,
+        entries: [{ episode_id: null, deleted: false, toml: matchingToml, sha256: sha(matchingToml) }],
+        next_cursor: null,
+      };
+    },
+  });
+  expect(matchingResult.backups).toEqual([]);
+  expect(await readdir(join(root, matchingShow))).toEqual(["show.toml"]);
+  expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({
+    version: 1,
+    shows: {
+      [matchingShow]: {
+        revision: 3,
+        files: { "show.toml": { sha256: sha(matchingToml), local_sha256: sha(matchingToml), deleted: false } },
+      },
+    },
+  });
+
+  // Remove state.json again to verify divergent TOML hydration creates .bak and installs remote copy.
+  await rm(statePath);
+  const divergentResult = await pullShow(root, divergentShow, {
+    async getPage() {
+      return {
+        protocol_version: 4,
+        show_id: divergentShow,
+        revision: 5,
+        entries: [{ episode_id: null, deleted: false, toml: remoteDivergentToml, sha256: sha(remoteDivergentToml) }],
+        next_cursor: null,
+      };
+    },
+  });
+  expect(divergentResult.backups).toEqual([join(root, divergentShow, "show.toml.bak")]);
+  expect(await readFile(join(root, divergentShow, "show.toml"), "utf8")).toBe(remoteDivergentToml);
+  expect(await readFile(join(root, divergentShow, "show.toml.bak"), "utf8")).toBe(localDivergentToml);
+
+  // Corrupt JSON and invalid schema must never be overwritten by pullShow.
+  for (const corrupt of ["{not-json", JSON.stringify({ version: 99, shows: {} })]) {
+    await writeFile(statePath, corrupt);
+    await expect(pullShow(root, matchingShow, {
+      async getPage() {
+        return {
+          protocol_version: 4,
+          show_id: matchingShow,
+          revision: 4,
+          entries: [{ episode_id: null, deleted: false, toml: matchingToml, sha256: sha(matchingToml) }],
+          next_cursor: null,
+        };
+      },
+    })).rejects.toThrow();
+    expect(await readFile(statePath, "utf8")).toBe(corrupt);
+  }
+});
+
+test("ensureEmptyStateFile initializes absent state.json and refuses corrupt state.json", async () => {
+  const root = await mkdtemp(join(tmpdir(), "podaerie-empty-state-")); dirs.push(root);
+  await initWorkspace(root);
+  const statePath = join(root, ".podaerie", "state.json");
+  await rm(statePath);
+
+  await ensureEmptyStateFile(root);
+  expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ version: 1, shows: {} });
+
+  // Preserves valid existing state.
+  const existing = JSON.stringify({
+    version: 1,
+    shows: { "s-11111111": { revision: 2, files: { "show.toml": { sha256: "a".repeat(64), deleted: false } } } },
+  });
+  await writeFile(statePath, existing);
+  await ensureEmptyStateFile(root);
+  expect(await readFile(statePath, "utf8")).toBe(existing);
+
+  // Rejects corrupt state without overwriting.
+  await writeFile(statePath, "{broken");
+  await expect(ensureEmptyStateFile(root)).rejects.toThrow();
+  expect(await readFile(statePath, "utf8")).toBe("{broken");
+});
+
+test("baseline-dependent write helpers fail clearly with pull guidance when state.json is absent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "podaerie-missing-baseline-")); dirs.push(root);
+  await initWorkspace(root);
+  const showId = await newShow(root);
+  const statePath = join(root, ".podaerie", "state.json");
+  await rm(statePath);
+
+  await expect(planMetadataPush(root)).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull before pushing.");
+  await expect(newShow(root)).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull first.");
+  await expect(newEpisode(root, showId)).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull first.");
+  await expect(localObservation(root, showId, "show.toml")).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull first.");
+  const op: Operation = {
+    protocol_version: 4,
+    operation_id: "12345678-1234-4234-8234-123456789abc",
+    expected_revision: 0,
+    action: "show.delete",
+    payload: { confirmed: true },
+  };
+  await expect(recordAcceptedOperation(root, showId, op, 1)).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull first.");
+  await expect(saveImportBaseline(root, showId, { revision: 1, files: {} })).rejects.toThrow("Local baseline (.podaerie/state.json) is missing; run podaerie pull first.");
+  // Missing baseline must not create new local draft directories.
+  expect((await readdir(root)).sort()).toEqual([".podaerie", showId].sort());
 });

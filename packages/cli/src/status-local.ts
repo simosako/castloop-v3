@@ -133,15 +133,27 @@ async function readBoundedRegularFile(path: string, maxBytes: number): Promise<
 async function readLocalBaseline(root: string): Promise<{ state: WorkspaceState | null; issue: StatusIssue | null }> {
   const path = join(root, ".podaerie", "state.json");
   const file = await readBoundedRegularFile(path, MAX_STATE_BYTES);
-  if (file.status !== "ok") {
+  if (file.status === "missing") {
     return {
       state: null,
       issue: {
         code: "baseline_unavailable",
         severity: "error",
         path: ".podaerie/state.json",
-        message: "Local push baseline is unavailable; local TOML changes cannot be verified.",
-        next_action: "Confirm this is an initialized workspace or run podaerie pull --show <show>.",
+        message: "Local push baseline (.podaerie/state.json) is missing; local TOML changes cannot be verified yet.",
+        next_action: "Run podaerie pull to initialize the local baseline.",
+      },
+    };
+  }
+  if (file.status === "error") {
+    return {
+      state: null,
+      issue: {
+        code: "baseline_unavailable",
+        severity: "error",
+        path: ".podaerie/state.json",
+        message: "Local push baseline could not be read; local TOML changes cannot be verified.",
+        next_action: "Inspect .podaerie/state.json or check file permissions.",
       },
     };
   }

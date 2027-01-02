@@ -62,6 +62,7 @@ test("offline retry reuses the snapshot, verified media and generated identities
     expect(retry.issues.filter(i => i.severity === "error")).toEqual([]);
     expect(retry.exit_code).toBe(0);
     expect(await readdir(root)).not.toContain("AGENTS.md");
+    expect(await readdir(root)).not.toContain(".gitignore");
     expect(calls).toEqual(["https://example.org/audio2"]);
     expect(retry.plan.items[0]).toEqual(one);
     expect(retry.plan.items[1].audio!.path).toMatch(/\/audio\.m4a$/);
@@ -294,6 +295,8 @@ test("linkWorkspaceConfig copies non-secret installation settings and refuses co
     await setConfigValue(configured, "profile", "staging");
 
     await linkWorkspaceConfig(offline, configured);
+    expect(await readdir(offline)).not.toContain("AGENTS.md");
+    expect(await readdir(offline)).not.toContain(".gitignore");
     const linked = await readConfig(offline);
     expect(linked).toEqual({
       management_url: "https://mgmt.example",

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceGuide } from "../src/agents";
+import { workspaceGitignore } from "../src/gitignore";
 import { initWorkspace, newEpisode, newShow, savePendingOperation } from "../src/workspace";
 import { setConfigValue, setSecret } from "../src/config";
 import { recordAcceptedOperation } from "../src/metadata";
@@ -58,16 +59,22 @@ test("CLI reports usage errors and refuses to overwrite workspace configuration"
     expect((await run("no-such-command")).code).toBe(2);
     expect(await run("init")).toEqual({ code: 0, output: "Initialized workspace.\n", error: "" });
     const guide = join(root, "AGENTS.md");
+    const ignore = join(root, ".gitignore");
     expect(await readFile(guide, "utf8")).toBe(workspaceGuide);
+    expect(await readFile(ignore, "utf8")).toBe(workspaceGitignore);
     await rm(guide);
+    await rm(ignore);
     const config = join(root, ".podaerie/config.toml");
     await writeFile(config, "# user configuration");
     expect((await run("init")).code).not.toBe(0);
     expect(await readdir(root)).not.toContain("AGENTS.md");
+    expect(await readdir(root)).not.toContain(".gitignore");
     const existing = await mkdtemp(join(root, "existing-"));
     await writeFile(join(existing, "AGENTS.md"), "custom");
+    await writeFile(join(existing, ".gitignore"), "custom-ignore\n");
     expect((await runCli(existing, {}, "init")).code).toBe(0);
     expect(await readFile(join(existing, "AGENTS.md"), "utf8")).toBe("custom");
+    expect(await readFile(join(existing, ".gitignore"), "utf8")).toBe("custom-ignore\n");
     expect(await readFile(config, "utf8")).toBe("# user configuration");
     expect((await run("config", "set", "account_id", "invalid")).code).toBe(2);
     expect((await run("episode", "new", "bad")).code).toBe(2);
@@ -1488,3 +1495,134 @@ test("phase 2 CLI UX: profiles, auth list, feed URLs, single-Show omission, and 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("fresh clone without state.json blocks write commands until pull hydrates baseline and refuses corrupt state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "podaerie-clone-hydrate-"));
+  const showMatch = "s-11111111";
+  const showDiverge = "s-22222222";
+  const matchToml = `schema_version = 1\nid = "${showMatch}"\ntitle = "Matching Show"\n`;
+  const remoteDivergeToml = `schema_version = 1\nid = "${showDiverge}"\ntitle = "Remote Show"\n`;
+  const localDivergeToml = `schema_version = 1\nid = "${showDiverge}"\ntitle = "Local Show"\n`;
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  let remoteShows: string[] = [showMatch, showDiverge];
+  let mutationRequests = 0;
+
+  const server = await serveFetch({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (request.method !== "GET") mutationRequests++;
+      if (url.pathname === "/v1/capabilities") return Response.json({ protocol_version: 4 });
+      if (url.pathname === "/v1/shows") {
+        return Response.json({
+          protocol_version: 4,
+          shows: remoteShows.map(show_id => ({ show_id, revision: 2, deleted: false, restore_hold: false })),
+          issues: [],
+          incomplete: false,
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === `/v1/shows/${showMatch}/info`) return info(showMatch, 2, undefined, matchToml);
+      if (url.pathname === `/v1/shows/${showMatch}/snapshot`) {
+        return Response.json({
+          protocol_version: 4,
+          show_id: showMatch,
+          revision: 2,
+          entries: [{ episode_id: null, deleted: false, toml: matchToml, sha256: sha(matchToml) }],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === `/v1/shows/${showDiverge}/snapshot`) {
+        return Response.json({
+          protocol_version: 4,
+          show_id: showDiverge,
+          revision: 2,
+          entries: [{ episode_id: null, deleted: false, toml: remoteDivergeToml, sha256: sha(remoteDivergeToml) }],
+          next_cursor: null,
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  try {
+    await initWorkspace(root);
+    await setConfigValue(root, "management_url", server.url.origin);
+    await mkdir(join(root, showMatch), { recursive: true });
+    await writeFile(join(root, showMatch, "show.toml"), matchToml);
+    await mkdir(join(root, showDiverge), { recursive: true });
+    await writeFile(join(root, showDiverge, "show.toml"), localDivergeToml);
+
+    const statePath = join(root, ".podaerie", "state.json");
+    await rm(statePath);
+
+    // Push, draft creation, and direct mutations must abort before sending remote mutations.
+    const pushBefore = await runCli(root, adminEnv, "push", "--json");
+    expect(pushBefore.code).toBe(1);
+    expect(JSON.parse(pushBefore.output).error.message).toContain("podaerie pull");
+
+    const showNewBefore = await runCli(root, adminEnv, "show", "new");
+    expect(showNewBefore.code).toBe(1);
+    expect(showNewBefore.error).toContain("podaerie pull");
+
+    const epNewBefore = await runCli(root, adminEnv, "episode", "new", showMatch);
+    expect(epNewBefore.code).toBe(1);
+    expect(epNewBefore.error).toContain("podaerie pull");
+
+    const directUpdateBefore = await runCli(root, adminEnv, "show", "update", showMatch, "--title", "Changed", "--json");
+    expect(directUpdateBefore.code).toBe(1);
+    expect(JSON.parse(directUpdateBefore.output).issues[0].message).toContain("podaerie pull");
+
+    const deleteBefore = await runCli(root, adminEnv, "show", "delete", showMatch, "--yes", "--json");
+    expect(deleteBefore.code).toBe(1);
+    expect(JSON.parse(deleteBefore.output).error.message).toContain("podaerie pull");
+
+    expect(mutationRequests).toBe(0);
+
+    // Full pull hydrates state.json, keeps matching TOML without .bak, and backs up divergent TOML.
+    const pullRes = await runCli(root, adminEnv, "pull", "--json");
+    expect(pullRes.code).toBe(0);
+    expect(JSON.parse(pullRes.output)).toMatchObject({
+      version: 1,
+      exit_code: 0,
+      shows: [
+        { show_id: showMatch, revision: 2, backups: [] },
+        { show_id: showDiverge, revision: 2, backups: [join(root, showDiverge, "show.toml.bak")] },
+      ],
+    });
+    expect(await readdir(join(root, showMatch))).toEqual(["show.toml"]);
+    expect(await readFile(join(root, showDiverge, "show.toml"), "utf8")).toBe(remoteDivergeToml);
+    expect(await readFile(join(root, showDiverge, "show.toml.bak"), "utf8")).toBe(localDivergeToml);
+    const hydrated = JSON.parse(await readFile(statePath, "utf8"));
+    expect(Object.keys(hydrated.shows).sort()).toEqual([showMatch, showDiverge]);
+
+    // After hydration, push detects no changes.
+    const pushAfter = await runCli(root, adminEnv, "push");
+    expect(pushAfter.code).toBe(0);
+    expect(pushAfter.output).toContain("No changed metadata.");
+
+    // Zero remote Shows on a fresh clone initializes an empty baseline.
+    remoteShows = [];
+    await rm(statePath);
+    const emptyPull = await runCli(root, adminEnv, "pull");
+    expect(emptyPull.code).toBe(0);
+    expect(emptyPull.output).toContain("No Shows found.");
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ version: 1, shows: {} });
+
+    // Corrupt state.json must fail without being overwritten on both 0-Show and non-empty pulls.
+    const corrupt = "{corrupt-state-json";
+    await writeFile(statePath, corrupt);
+    const corruptEmptyPull = await runCli(root, adminEnv, "pull", "--json");
+    expect(corruptEmptyPull.code).toBe(1);
+    expect(await readFile(statePath, "utf8")).toBe(corrupt);
+
+    remoteShows = [showMatch];
+    const corruptNonEmptyPull = await runCli(root, adminEnv, "pull", "--json");
+    expect(corruptNonEmptyPull.code).toBe(1);
+    expect(await readFile(statePath, "utf8")).toBe(corrupt);
+  } finally {
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);

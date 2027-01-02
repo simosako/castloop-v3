@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import * as agents from "../../packages/cli/src/agents";
+import * as gitignore from "../../packages/cli/src/gitignore";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -863,6 +864,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
 
     expect(code).toBe(0);
     expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(workspace, ".gitignore"))).toBe(false);
     expect(logs.join("\n")).toContain("dry-run");
     expect(logs.join("\n")).toContain("my-pod-m (management)");
     expect(mock.calls.some((c) => c[0] === "deploy" || c.includes("create") || c.includes("replace"))).toBe(false);
@@ -878,14 +880,22 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     const errors: string[] = [];
     const generatedAdmin = "a".repeat(64);
     const guidePath = join(workspace, "AGENTS.md");
+    const ignorePath = join(workspace, ".gitignore");
     const originalWrite = agents.writeWorkspaceGuide;
+    const originalIgnoreWrite = gitignore.writeWorkspaceGitignore;
     const writer = vi.spyOn(agents, "writeWorkspaceGuide");
-    onTestFinished(() => { writer.mockRestore(); });
+    const ignoreWriter = vi.spyOn(gitignore, "writeWorkspaceGitignore");
+    onTestFinished(() => {
+      writer.mockRestore();
+      ignoreWriter.mockRestore();
+    });
     if (scenario === "existing") {
       await mkdir(workspace);
       await writeFile(guidePath, "custom");
+      await writeFile(ignorePath, "custom-ignore\n");
     } else if (scenario === "failure") {
       writer.mockImplementationOnce((root, warn) => originalWrite(join(root, "secret-path"), warn));
+      ignoreWriter.mockImplementationOnce((root, warn) => originalIgnoreWrite(join(root, "secret-path"), warn));
     }
     const expectedCliSecret = deriveR2SecretAccessKey("cli-raw-token-value-xyz");
 
@@ -907,14 +917,21 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
 
     expect(writer).toHaveBeenCalledExactlyOnceWith(workspace, expect.any(Function));
+    expect(ignoreWriter).toHaveBeenCalledExactlyOnceWith(workspace, expect.any(Function));
     const guide = scenario === "failure" ? "" : await readFile(guidePath, "utf8");
+    const ignore = scenario === "failure" ? "" : await readFile(ignorePath, "utf8");
     if (scenario === "failure") {
-      expect(errors).toEqual([expect.stringContaining("AGENTS.md")]);
-      expect(errors[0]).not.toContain("secret-path");
+      expect(errors).toEqual([
+        expect.stringContaining("AGENTS.md"),
+        expect.stringContaining(".gitignore"),
+      ]);
+      for (const message of errors) expect(message).not.toContain("secret-path");
       expect(logs.join("\n")).not.toContain("AGENTS.md");
+      expect(logs.join("\n")).not.toContain(".gitignore");
     } else {
       expect(errors).toEqual([]);
       expect(guide).toBe(scenario === "existing" ? "custom" : agents.workspaceGuide);
+      expect(ignore).toBe(scenario === "existing" ? "custom-ignore\n" : gitignore.workspaceGitignore);
     }
     expect(code).toBe(0);
     expect(mock.deployedRoles.map((d) => d.role)).toEqual(["placeholder", "copier", "management", "delivery"]);
@@ -1078,6 +1095,7 @@ describe("end-to-end runSetup flows (dry-run, create, overwrite guard, update)",
     });
 
     expect(existsSync(join(workspace, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(workspace, ".gitignore"))).toBe(false);
     expect(errors).toEqual([]);
     expect(code).toBe(0);
     expect(mock.deployedRoles.map((d) => d.role)).toEqual(["copier", "management", "delivery"]);

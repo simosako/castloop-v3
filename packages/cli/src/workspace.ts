@@ -19,22 +19,75 @@ export async function initWorkspace(root: string): Promise<void> {
   await writeFile(join(root, ".podaerie", "state.json"), '{"version":1,"shows":{}}\n', { flag: "wx" });
 }
 
-/** IDs remain reserved even if their local directories were removed. */
-export async function reservedDraftIds(root: string, showId?: string): Promise<Set<string>> {
-  const raw: unknown = JSON.parse(await readFile(join(root, ".podaerie", "state.json"), "utf8"));
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid workspace state");
-  const state = raw as Record<string, unknown>;
+export interface FileBaseline { sha256: string; local_sha256?: string; deleted: boolean }
+export interface ShowBaseline { revision: number; files: Record<string, FileBaseline> }
+export interface WorkspaceState { version: 1; shows: Record<string, ShowBaseline> }
+
+export const MISSING_BASELINE_MESSAGE = "Local baseline (.podaerie/state.json) is missing; run podaerie pull first.";
+export const MISSING_PUSH_BASELINE_MESSAGE = "Local baseline (.podaerie/state.json) is missing; run podaerie pull before pushing.";
+
+export function parseWorkspaceState(value: unknown): WorkspaceState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid workspace state");
+  const state = value as Record<string, unknown>;
   if (state.version !== 1 || !state.shows || typeof state.shows !== "object" || Array.isArray(state.shows)) throw new Error("Invalid workspace state");
-  const ids = new Set<string>();
   for (const [id, value] of Object.entries(state.shows)) {
     if (!showIdPattern.test(id) || !value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid workspace show state");
-    const files = (value as Record<string, unknown>).files;
-    if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Invalid workspace show state");
+    const show = value as Record<string, unknown>;
+    if (!Number.isSafeInteger(show.revision) || (show.revision as number) < 0 || !show.files || typeof show.files !== "object" || Array.isArray(show.files)) throw new Error("Invalid workspace show state");
+    for (const [path, item] of Object.entries(show.files)) {
+      if (!(path === "show.toml" || /^e-[0-9abcdefghjkmnpqrstvwxyz]{8}\/episode\.toml$/.test(path)) || !item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid workspace file state");
+      const file = item as Record<string, unknown>;
+      if (file.local_sha256 !== undefined && (typeof file.local_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.local_sha256))) throw new Error("Invalid local baseline");
+      if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256) || typeof file.deleted !== "boolean" || file.ref !== undefined) throw new Error("Invalid workspace file state");
+    }
+  }
+  return state as unknown as WorkspaceState;
+}
+
+export async function readWorkspaceState(
+  root: string,
+  options: { allowMissing?: boolean; missingMessage?: string } = {},
+): Promise<WorkspaceState> {
+  const statePath = join(root, ".podaerie", "state.json");
+  let rawText: string;
+  try {
+    rawText = await readFile(statePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (options.allowMissing) {
+        await assertWorkspace(root);
+        return { version: 1, shows: {} };
+      }
+      throw new Error(options.missingMessage ?? MISSING_BASELINE_MESSAGE);
+    }
+    throw error;
+  }
+  return parseWorkspaceState(JSON.parse(rawText));
+}
+
+export async function ensureEmptyStateFile(root: string): Promise<void> {
+  await assertWorkspace(root);
+  const statePath = join(root, ".podaerie", "state.json");
+  try {
+    await writeFile(statePath, '{"version":1,"shows":{}}\n', { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      await readWorkspaceState(root, { allowMissing: false });
+      return;
+    }
+    throw error;
+  }
+}
+
+/** IDs remain reserved even if their local directories were removed. */
+export async function reservedDraftIds(root: string, showId?: string): Promise<Set<string>> {
+  const state = await readWorkspaceState(root);
+  const ids = new Set<string>();
+  for (const [id, value] of Object.entries(state.shows)) {
     if (!showId) ids.add(id);
-    else if (id === showId) for (const key of Object.keys(files)) {
+    else if (id === showId) for (const key of Object.keys(value.files)) {
       const match = /^(e-[0-9abcdefghjkmnpqrstvwxyz]{8})\/episode\.toml$/.exec(key);
       if (match) ids.add(match[1]!);
-      else if (key !== "show.toml") throw new Error("Invalid workspace file state");
     }
   }
   let files: string[];
