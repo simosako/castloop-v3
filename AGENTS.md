@@ -30,9 +30,10 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Handle routine fixes, tests, documentation clarifications and triage independently. Consult the maintainer before changing user-facing behavior, architecture, dependencies, external services, operating costs or security, or adding substantial complexity.
 
 ## CodeGraph in Git worktrees
-- The `.codegraph/` index is local and untracked; only `.codegraph/.gitignore` is tracked. Initialize each newly created worktree with `codegraph init -y` before agent work.
-- Never symlink/copy the database from another checkout or query that checkout's index for code being edited here. Index contents and daemon files belong to their worktree.
-- The index is removed with its worktree; no separate cleanup is needed.
+- `.codegraph/` (and `.codegraph-*/`) is local and gitignored; each worktree owns its own index and daemon files.
+- When you create a Git worktree or start working in a worktree that does not yet have `.codegraph/codegraph.db`, run `codegraph init -y` inside that worktree before exploring or editing code.
+- Never symlink or copy `.codegraph/` from another checkout, and never query another checkout's index for code being edited in the current worktree.
+- Removing the worktree removes its index; no separate cleanup is needed.
 
 ## Browser verification
 - When verifying web pages, HTML output, or UI changes, browser verification is encouraged; use an available integrated browser tool (rather than downloading standalone browsers) when one is present.
