@@ -25,17 +25,19 @@
     "verify:bundles": "wrangler deploy --dry-run -c packages/worker/wrangler.copier.jsonc && wrangler deploy --dry-run -c packages/worker/wrangler.jsonc && wrangler deploy --dry-run -c packages/delivery/wrangler.jsonc",
     "verify:deployed": "tsx scripts/deployed-smoke.ts",
     "setup": "npm run build:cli && node dist/podaerie.mjs setup",
-    "test:setup": "vitest run --config vitest.config.ts scripts/setup"
+    "test:setup": "vitest run --config vitest.config.ts scripts/setup",
+    "check:repo": "node scripts/check-repo-hygiene.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "latest",
-    "@cloudflare/workers-types": "latest",
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261227.1",
     "@types/node": "^22.0.0",
     "cf": "1.1.0",
-    "esbuild": "latest",
-    "tsx": "latest",
-    "typescript": "latest",
-    "vitest": "latest",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
     "wrangler": "4.173.1"
   }
 }

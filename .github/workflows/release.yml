@@ -38,8 +38,11 @@ jobs:
             exit 1
           fi
 
-      - name: Test npm release decisions offline
-        run: node --test scripts/publish-packages.test.mjs
+      - name: Check repository hygiene
+        run: npm run check:repo
+
+      - name: Test release and maintenance scripts
+        run: node --test scripts/publish-packages.test.mjs scripts/check-repo-hygiene.test.mjs scripts/bump-version.test.mjs
 
       - name: Test domain package
         run: npm run test:domain

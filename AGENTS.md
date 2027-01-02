@@ -44,6 +44,12 @@ Design for one administrator running a lightweight podcast service on Cloudflare
 - Keep `cf` and `wrangler` strictly outside published runtime `dependencies`, `optionalDependencies`, and `peerDependencies`; users install `cf` globally themselves (`npm install -g cf`).
 - For a disposable end-to-end Cloudflare check, follow the [automated live test instructions](docs/verification.md#automated-cloudflare-test) and run `npm run test:live`. This creates real resources and briefly publishes test media.
 
+## Dependency and release maintenance
+- Use explicit semver ranges or exact pins in every `package.json`; never use `"latest"` (enforced by `npm run check:repo`).
+- Keep `compatibility_date` aligned across all three Worker Wrangler configs (`packages/worker/wrangler.jsonc`, `packages/worker/wrangler.copier.jsonc`, `packages/delivery/wrangler.jsonc`).
+- Bump release versions in lockstep across the root, versioned workspaces, and `package-lock.json` with `npm run version:bump -- <x.y.z>`, then verify with `npm run check:repo`.
+- Dependabot (`.github/dependabot.yml`) opens weekly grouped PRs for npm and GitHub Actions updates (keeping `sherpa-onnx-node` separate), and `.github/workflows/maintenance.yml` runs weekly Node 22/24 verification, pack smoke tests, and `npm audit --omit=dev --audit-level=high`.
+
 ## Project documentation
 - Keep `README.md` and `README_ja.md` at the repository root as user-facing entry points.
 - Keep installation, deployment, operations and verification guides in `docs/`.
