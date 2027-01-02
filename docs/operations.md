@@ -280,7 +280,7 @@ Resolve unpushed edits first. Review the preview and repeat the chosen command w
 
 ### Diagnostics
 
-In Workers Logs, `publication_preparation_failed` and `publication_failed` include `scheduled_at_ms` in Unix milliseconds. For an Episode this is its publication time. For a feed batch it is the earliest applicable outstanding release time. A batch failure may involve several Episodes. The field is null when no time can be identified.
+In Workers Logs, `publication_failed` records `show_id`, `revision`, `trigger`, `target`, `stage` and `message` as JSON. Alarm and executor exceptions log `publication_alarm_failed` and `publication_executor_unavailable`, which can be correlated with Show state and event timestamps.
 
 Direct edits and dry runs check Worker support before fetching the target. For `unsupported_worker`, check the management URL and match the CLI and Workers to the installation. A preview exceeding 256 KiB per TOML file or 1 MiB for the entire request returns `preview_too_large` (exit 2). Both limits count UTF-8 bytes. If an interrupted ID change blocks an edit, `local_recovery_required` (exit 1) directs you to run `podaerie operation recover-local` first.
 

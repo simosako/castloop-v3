@@ -4,16 +4,6 @@ These items follow the [release criteria](../AGENTS.md#development-and-release-d
 
 Episode credits, artwork and import diagnostics are implemented in [v0.5.0](release-notes.md#castloop-v050). See the [design](designs/episode-metadata.md) for the accepted requirements.
 
-## Deferred from v0.2.0
-
-The IDs refer to the [CLI management review at 9a5295b](designs/reviews/cli-management/2026-12-13_DRIFT_REPORT.md#cli-managementmd--recheck-at-9a5295b).
-
-| Priority | Finding | Impact and workaround | Revisit when |
-| --- | --- | --- | --- |
-| P2 | H1 | Interrupted `restore-resume` can leave imported Episodes marked published before delivery is rebuilt. Verify the actual feed and audio, then use [delivery recovery](operations.md) if needed. | Extending restore or investigating an interrupted rebuild. |
-| P2 | M1 | Resuming a restored Show can label a ready disabled Episode as draft. Check its metadata and audio before editing. | Updating restore readiness checks. |
-| P3 | L2 | Some withdrawal and executor failure logs lack scheduling or operation context. Correlate by Show and event time. | Improving diagnostics or investigating a failure with missing context. |
-
 ## v0.8.0 — Everyday operations and troubleshooting
 
 Completed in [v0.8.0](release-notes.md#podaerie-v080). The following three archived OpenSpec changes cover the five original release goals below.
@@ -52,15 +42,16 @@ Design principles for AI-assisted operation: support the administrator's existin
 2. **Transcription (shipped in v0.9.0, OpenSpec `episode-production-transcription`).** Standalone optional `@podaerie/transcribe` package (`podaerie-transcribe` CLI) uses `sherpa-onnx-node` (speaker-count-aware diarization) + `SenseVoice` (`2024-07-17 int8`, CPU-only, no extra accounts or Python setup) paired with the administrator's own AI agent (mid/upper-tier LLM recommended) to draft titles, summaries, show notes and chapter candidates. Full verbatim transcript publication remained out of scope for v0.9.0 and still requires a separate approved change before shipping. Supports bring-your-own (BYO) transcript files created by external tools, and keeps the core CLI (`@podaerie/cli`) publishing independent of transcription. See the [local transcription spec](../openspec/specs/local-transcription-cli/spec.md), [package README](../packages/transcribe/README.md) and the research records ([local study](designs/working-notes/transcription/local-diarization.md), [external APIs](designs/working-notes/transcription/external-apis.md), [CLI subscriptions](designs/working-notes/transcription/cli-subscriptions.md), [benchmark & license results](designs/working-notes/transcription/experiment-results.md)).
 3. **Production workspace (shipped in v0.9.0, OpenSpec `episode-production-transcription`).** Per-Episode drafts and transcripts live under `production/<show-id>/episodes/<episode-key>/` and are orchestrated by `skills/podaerie-produce/SKILL.md` (`podaerie-produce`), independent of `production/<show-id>/GUIDE.md`.
 4. **Workspace Git portability (shipped in [v0.9.1](release-notes.md#podaerie-v091), OpenSpec `workspace-git-portability`).** `podaerie init` and create-mode `podaerie setup` generate a private-repo `.gitignore` without overwriting existing files or symlinks, `podaerie pull` safely hydrates an absent `.podaerie/state.json` on fresh clones without overwriting corrupt state, and baseline-dependent mutations fail before writing with clear `podaerie pull` guidance. See the [archived change](../openspec/changes/archive/2027-01-02-workspace-git-portability/).
+5. **CLI and Worker upgrade workflow (shipped in [v0.9.2](release-notes.md#podaerie-v092), OpenSpec `cli-worker-upgrade-workflow`).** Management Workers expose `PodAerie-Worker-Version` on `GET /v1/capabilities` without breaking v4 JSON compatibility, `podaerie setup` records non-secret `deployed_version` / `deployed_at` in `.podaerie/installation.json`, `podaerie doctor` surfaces CLI-to-Worker version drift as non-fatal warnings, and `podaerie upgrade --check` / `podaerie upgrade` provide read-only version inspection and confirmation-gated Worker updates. See the [archived change](../openspec/changes/archive/2027-01-02-cli-worker-upgrade-workflow/).
 
 ## Other unscheduled candidates
 
-Candidates below are not assigned to a specific version. Prioritize with real usage evidence after v0.9.0.
+Candidates below are not assigned to a specific version. Prioritize with real usage evidence.
 
-- **Release and distribution follow-up** — verify GitHub Actions OIDC Trusted Publishing end to end on the next version tag (`v0.9.1` or later). `v0.9.0` was published manually first, so `release.yml` skipped the publish step for already-published versions and has not yet exercised OIDC publishing for `@podaerie/cli` or `@podaerie/transcribe`. Re-run `npm run test:live` if Worker code, protocol or schema changes before the next release.
 - **Production assistance** — promotional copy (social posts, episode announcements) and post-release verification. `podaerie check --delivery --episode <episode-id>` already checks feed and Range delivery; draft-based checks could compare published metadata with `draft.md` after publication. Keep publication under administrator control and obtain approval before sending private media or drafts to any external service.
 - **Podcasting 2.0 feed support** — chapters, transcripts, funding and person tags in RSS. Chapter candidates are already drafted in `production/<show-id>/episodes/<episode-key>/draft.md`; publishing them requires explicit per-asset review and a separate OpenSpec change. Full verbatim `<podcast:transcript>` publishing stays out of scope until separately approved. Treat publishing these assets separately from producing drafts.
 - **Static podcast websites** — planned extension in the [MVP design](designs/castloop-mvp.md) (see also the [working note](designs/working-notes/concepts_brief.md#planned-after-the-mvp-static-podcast-websites)). Generate static Show/Episode HTML and CSS into delivery R2 with browser audio playback and Show-timezone dates. Rebuild after content and display-timezone changes. Whether a custom domain is required remains open; never overwrite the administrator's `website` URL automatically.
+- **Durable Object SQLite forward migrations** — replace the current exact-match schema 4 guard in `packages/worker/src/storage.ts` with ordered, transactional in-place migrations (`4 -> 5 -> ...`) when a future feature (such as Podcasting 2.0) requires a storage schema change so existing installations upgrade cleanly via `podaerie upgrade` / `podaerie setup --update`.
 
 ## Completed: Standalone AI agent skills
 
