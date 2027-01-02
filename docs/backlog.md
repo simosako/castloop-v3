@@ -50,8 +50,11 @@ Candidates below are not assigned to a specific version. Prioritize with real us
 
 - **Production assistance** — promotional copy (social posts, episode announcements) and post-release verification. `podaerie check --delivery --episode <episode-id>` already checks feed and Range delivery; draft-based checks could compare published metadata with `draft.md` after publication. Keep publication under administrator control and obtain approval before sending private media or drafts to any external service.
 - **Podcasting 2.0 feed support** — chapters, transcripts, funding and person tags in RSS. Chapter candidates are already drafted in `production/<show-id>/episodes/<episode-key>/draft.md`; publishing them requires explicit per-asset review and a separate OpenSpec change. Full verbatim `<podcast:transcript>` publishing stays out of scope until separately approved. Treat publishing these assets separately from producing drafts.
-- **Static podcast websites** — planned extension in the [MVP design](designs/castloop-mvp.md) (see also the [working note](designs/working-notes/concepts_brief.md#planned-after-the-mvp-static-podcast-websites)). Generate static Show/Episode HTML and CSS into delivery R2 with browser audio playback and Show-timezone dates. Rebuild after content and display-timezone changes. Whether a custom domain is required remains open; never overwrite the administrator's `website` URL automatically.
 - **Durable Object SQLite forward migrations** — replace the current exact-match schema 4 guard in `packages/worker/src/storage.ts` with ordered, transactional in-place migrations (`4 -> 5 -> ...`) when a future feature (such as Podcasting 2.0) requires a storage schema change so existing installations upgrade cleanly via `podaerie upgrade` / `podaerie setup --update`.
+
+## Resolved (Not planned in PodAerie): Static podcast websites
+
+Removed from the PodAerie backlog. The static podcast website generator originally contemplated in the [MVP design](designs/castloop-mvp.md) (and [working note](designs/working-notes/concepts_brief.md#planned-after-the-mvp-static-podcast-websites)) is already implemented as a separate project at [simosako/rssspool](https://github.com/simosako/rssspool), so PodAerie does not need to generate or host static website HTML/CSS itself.
 
 ## Completed: Standalone AI agent skills
 
